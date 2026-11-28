@@ -1527,10 +1527,12 @@ img, svg { max-width: 100%; }
 mod tests {
     use super::*;
     use html5ever::tendril::TendrilSink;
+    use html5ever::tree_builder::QuirksMode;
     use markup5ever_rcdom::{Handle, NodeData, RcDom};
     use nsh_core::{Color, prelude::*};
 
     const DOCUMENT_POLICY: &str = r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:">"#;
+    const HOST_POLICY_CONTENT: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'self'";
 
     fn registry() -> RendererRegistry {
         RendererRegistry::with_defaults()
@@ -1818,9 +1820,20 @@ mod tests {
             1,
             "the host page runs only the relay"
         );
+        let policy = first_element_child(&only(&dom, "head"));
         assert!(
-            is_csp_meta(&first_element_child(&only(&dom, "head"))),
+            is_csp_meta(&policy),
             "the host policy is the head's first element"
+        );
+        assert_eq!(
+            attribute(&policy, "content").as_deref(),
+            Some(HOST_POLICY_CONTENT),
+            "the host carries exactly the frame policy"
+        );
+        assert_eq!(
+            dom.quirks_mode,
+            QuirksMode::NoQuirks,
+            "the host page is standards mode"
         );
         let order = element_order(&dom.document);
         let frame_at = order
@@ -1866,6 +1879,11 @@ mod tests {
         );
         for (page, author) in [(&markdown, script), (&mdx, "<div class=\"mt-mdx\">")] {
             let dom = parse(page);
+            assert_eq!(
+                dom.quirks_mode,
+                QuirksMode::NoQuirks,
+                "the generated page is standards mode: {page}"
+            );
             assert!(
                 is_csp_meta(&first_element_child(&only(&dom, "head"))),
                 "the policy is the head's first element: {page}"

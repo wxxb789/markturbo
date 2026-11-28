@@ -728,6 +728,7 @@ fn theme_row(state: AppState, language: Language) -> impl IntoElement {
                         chosen: Some(
                             (move || read_state.settings.get().theme == choice).into_reactive(),
                         ),
+                        line_height: Some(prims::UI_TEXT_BOX_H),
                         ..Default::default()
                     },
                     move || {
@@ -1040,6 +1041,7 @@ fn choice_row<T: Copy + PartialEq + 'static>(
                 chosen: Some(
                     (move || read(&current_state.settings.get()) == value).into_reactive(),
                 ),
+                line_height: Some(prims::UI_TEXT_BOX_H),
                 ..Default::default()
             },
             move || {
@@ -1226,6 +1228,50 @@ mod tests {
                         .into_element()
                 },
             ))
+    }
+
+    /// The page's real choice rows: the theme row and one `choice_row`, so a
+    /// look test observes what the page draws rather than a copy of it.
+    #[component]
+    fn ChoiceLineHeightProbe() -> impl IntoElement {
+        let state = AppState::new();
+        view()
+            .flex_col()
+            .child(theme_row(state.clone(), Language::English))
+            .child(choice_row(
+                "probe-choice-row",
+                "Probe",
+                &[
+                    ("probe-choice-one", "One", 1u8),
+                    ("probe-choice-two", "Two", 2u8),
+                ],
+                |_| 1u8,
+                state.clone(),
+                |_, _| {},
+            ))
+    }
+
+    #[test]
+    fn settings_choices_keep_their_text_box_line() {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ChoiceLineHeightProbe>(),
+        ))
+        .expect("start the probe");
+        app.wait_for("id:settings-theme").expect("the theme row");
+        for selector in [
+            "id:settings-theme-system >> text:/^System$/",
+            "id:probe-choice-one >> text:/^One$/",
+            "id:probe-choice-two >> text:/^Two$/",
+        ] {
+            assert_eq!(
+                app.screen()
+                    .span_style(selector)
+                    .expect(selector)
+                    .line_height,
+                px(prims::UI_TEXT_BOX_H),
+                "{selector}"
+            );
+        }
     }
 
     #[test]

@@ -2170,6 +2170,7 @@ mod tests {
         let switch_state = state.clone();
         let reopen_state = state.clone();
         let large_state = state.clone();
+        let sends_state = state.clone();
         view()
             .w(px(1_200.0))
             .h(px(800.0))
@@ -2211,6 +2212,10 @@ mod tests {
                 move || is_open(&state),
                 move || card(card_state.clone(), Language::English),
             ))
+            .child(
+                text(move || format!("sends: {}", sends_state.status_generation.get()))
+                    .test_id("hold-sends"),
+            )
             .child(
                 view()
                     .absolute()
@@ -2299,6 +2304,27 @@ mod tests {
         received
             .recv_timeout(Duration::from_secs(5))
             .expect("the press flushed");
+    }
+
+    /// One `PressDown` on `selector`, flushed but not settled: the hold
+    /// begins and no frame runs its charge out.
+    fn press_down_without_settling(app: &Headless, selector: &str) {
+        use std::sync::mpsc;
+
+        let id = app.screen().id(selector).expect("the control");
+        let engine = app.engine().control();
+        engine.dispatch_event(
+            id,
+            nsh_core::EventKind::PressDown,
+            nsh_core::EventPayload::Press(Default::default()),
+        );
+        let (sent, received) = mpsc::channel();
+        engine.flush(move |_| {
+            let _ = sent.send(());
+        });
+        received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the press-down flushed");
     }
 
     /// The production control carries no long-press delay: the harness holds
@@ -2594,18 +2620,10 @@ mod tests {
 
         type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static>;
 
-        struct Restore(Option<PanicHook>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                if let Some(hook) = self.0.take() {
-                    std::panic::set_hook(hook);
-                }
-            }
-        }
-
         DISPOSED_WRITES.store(0, Ordering::SeqCst);
-        let restore = Restore(Some(std::panic::take_hook()));
-        std::panic::set_hook(Box::new(|info| {
+        let original: std::sync::Arc<PanicHook> = std::sync::Arc::new(std::panic::take_hook());
+        let forwards = original.clone();
+        std::panic::set_hook(Box::new(move |info| {
             let message = info
                 .payload()
                 .downcast_ref::<&str>()
@@ -2614,47 +2632,56 @@ mod tests {
                 .unwrap_or_default();
             if message.contains("after its owner was disposed") {
                 DISPOSED_WRITES.fetch_add(1, Ordering::SeqCst);
+            } else {
+                forwards(info);
             }
         }));
 
-        // Escape on the focused card.
-        let mut app = start_harness();
-        app.press_key("escape").expect("escape");
-        app.wait_for_gone("id:consent-card", Duration::from_secs(2))
-            .expect("the card closed");
-        assert!(!app.shows("Sent"), "Escape authorized nothing");
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Escape on the focused card.
+            let mut app = start_harness();
+            app.press_key("escape").expect("escape");
+            app.wait_for_gone("id:consent-card", Duration::from_secs(2))
+                .expect("the card closed");
+            assert!(!app.shows("Sent"), "Escape authorized nothing");
 
-        // Enter with Cancel focused: the ring's first stop in this harness.
-        app.press("id:harness-reopen").expect("reopen");
-        app.wait_for("id:consent-card").expect("the card");
-        app.press_key("tab").expect("tab to Cancel");
-        app.press_key("enter").expect("enter on Cancel");
-        app.wait_for_gone("id:consent-card", Duration::from_secs(2))
-            .expect("the card closed");
+            // Enter with Cancel focused: the ring's first stop in this harness.
+            app.press("id:harness-reopen").expect("reopen");
+            app.wait_for("id:consent-card").expect("the card");
+            app.press_key("tab").expect("tab to Cancel");
+            app.press_key("enter").expect("enter on Cancel");
+            app.wait_for_gone("id:consent-card", Duration::from_secs(2))
+                .expect("the card closed");
 
-        // A hold in flight when the card leaves: its charge and its timers
-        // go with it, and its completion never fires after the close.
-        app.press("id:harness-reopen").expect("reopen");
-        app.wait_for("id:consent-card").expect("the card");
-        use nsh_core::geometry::point;
-        app.drag_and_hold(
-            "id:consent-send",
-            point(px(0.0), px(0.0)),
-            DragOptions::default(),
-        )
-        .expect("hold the send control");
-        app.press_key("escape").expect("escape mid-hold");
-        app.wait_for_gone("id:consent-card", Duration::from_secs(2))
-            .expect("the card closed");
-        app.run_for(Duration::from_millis(1_100))
-            .expect("the full charge's time passes");
-        assert!(!app.shows("Sent"), "a cancelled hold sent nothing");
+            // A hold in flight when the card leaves: its charge and its timers
+            // go with it, and its completion never fires after the close.
+            app.press("id:harness-reopen").expect("reopen");
+            app.wait_for("id:consent-card").expect("the card");
+            let cancelled_sends = send_count(&app);
+            press_down_without_settling(&app, "id:consent-send");
+            app.catch_up();
+            assert!(app.shows("Keep holding…"), "the hold is charging");
+            app.press_key("escape").expect("escape mid-hold");
+            app.wait_for_gone("id:consent-card", Duration::from_secs(2))
+                .expect("the card closed");
+            app.run_for(Duration::from_millis(1_100))
+                .expect("the full charge's time passes");
+            assert!(!app.shows("Sent"), "a cancelled hold sent nothing");
+            assert_eq!(
+                send_count(&app),
+                cancelled_sends,
+                "a cancelled hold authorized no completion"
+            );
 
-        // The engine is still answering after all three cancels.
-        app.press("id:harness-reopen").expect("reopen again");
-        app.wait_for("id:consent-card").expect("the card again");
+            // The engine is still answering after all three cancels.
+            app.press("id:harness-reopen").expect("reopen again");
+            app.wait_for("id:consent-card").expect("the card again");
+        }));
 
-        drop(restore);
+        std::panic::set_hook(Box::new(move |info| original(info)));
+        if let Err(payload) = outcome {
+            std::panic::resume_unwind(payload);
+        }
         assert_eq!(
             DISPOSED_WRITES.load(Ordering::SeqCst),
             0,

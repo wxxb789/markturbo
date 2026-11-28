@@ -212,6 +212,9 @@ pub struct ActionOptions {
     /// The underline's distance below its text, when the tone's default does
     /// not fit the control.
     pub underline_offset: Option<f32>,
+    /// The label's line box, when the tone's default line does not fit the
+    /// control.
+    pub line_height: Option<f32>,
 }
 
 /// A quiet local action: resting ink that steps to full ink with an underline
@@ -268,6 +271,7 @@ pub fn action(
         framed,
         ring,
         underline_offset,
+        line_height,
     } = options;
     let duration = press_color_duration();
     let label = label.into_reactive();
@@ -289,7 +293,7 @@ pub fn action(
             ActionTone::Danger => tokens::palette().danger,
         }
     };
-    let mut control = press_target(test_id, accessible)
+    let mut control = press_target(test_id, accessible, duration)
         .px(px(2.0))
         .py(px(4.0))
         .group();
@@ -334,7 +338,7 @@ pub fn action(
         text(label)
             .font_family(FONT_UI)
             .text_size(px(TYPE_UI))
-            .line_height(px(TYPE_UI_LINE))
+            .line_height(px(line_height.unwrap_or(TYPE_UI_LINE)))
             .h(px(UI_TEXT_BOX_H))
             .text_color(ink)
             .transition_colors()
@@ -399,7 +403,7 @@ pub fn primary_action(
 ) -> impl Interactive + ParentElement {
     let duration = press_color_duration();
     let label: SharedString = label.into();
-    press_target(test_id, label.clone())
+    press_target(test_id, label.clone(), duration)
         .px(px(tokens::SPACE_3))
         .py(px(tokens::SPACE_2))
         .border(px(HAIRLINE))
@@ -426,8 +430,12 @@ pub fn primary_action(
 /// The control both actions are: a plain view that is the button itself, so
 /// its test id — UI Automation's AutomationId — names the element a press
 /// reaches and screen readers announce, rather than a view around it.
-fn press_target(test_id: &str, name: impl IntoReactive<Option<SharedString>>) -> View {
-    press_feedback(view())
+fn press_target(
+    test_id: &str,
+    name: impl IntoReactive<Option<SharedString>>,
+    duration: Signal<f32>,
+) -> View {
+    press_feedback_with_duration(view(), duration)
         .test_id(test_id)
         .role(AccessibilityRole::Button)
         .optional_label(name)
@@ -1101,6 +1109,72 @@ mod tests {
                 .1
                 .is_none_or(|transition| transition.duration == 0.0),
             "the theme's hover plate applies without a transition: {first_dark_update:?}"
+        );
+    }
+
+    #[test]
+    fn a_theme_switch_uses_one_duration_for_the_label_and_its_plate() {
+        use std::sync::{Arc, Mutex};
+
+        use nsh_core::{MountItem, platform::ColorScheme};
+
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<Harness>().tokens(tokens::theme()));
+        config.environment.color_scheme = ColorScheme::Light;
+        config.environment.reduce_motion = false;
+        let mut app = Headless::start(config).expect("start the harness");
+        app.wait_for("id:harness-quiet").expect("the quiet action");
+        let control = node_with(&app, "harness-quiet");
+        app.engine()
+            .control()
+            .set_states(control, nsh_core::tailwind::state::HOVERED);
+        app.settle();
+        let label = app
+            .screen()
+            .id("id:harness-quiet >> text:/^Quiet$/")
+            .expect("the action's label");
+
+        let updates = Arc::new(Mutex::new(Vec::<MountItem>::new()));
+        app.observe({
+            let updates = updates.clone();
+            move |_, batch| {
+                updates
+                    .lock()
+                    .expect("lock the test record")
+                    .extend(batch.items.iter().cloned());
+            }
+        });
+        app.set_environment("system appearance becomes dark", |env| {
+            env.color_scheme = ColorScheme::Dark;
+        })
+        .expect("report OS appearance");
+
+        let updates = updates.lock().expect("lock the test record");
+        let plate = updates
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style }
+                    if *id == control && style.background_color == tokens::DARK.ink_at(0.06) =>
+                {
+                    Some(style.transition)
+                }
+                _ => None,
+            })
+            .expect("the hovered control took the dark plate");
+        let label_transition = updates
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == label => Some(style.transition),
+                _ => None,
+            })
+            .expect("the label took the theme's transition with its plate");
+        assert!(
+            plate.is_none_or(|transition| transition.duration == 0.0),
+            "the plate snaps to the theme: {plate:?}"
+        );
+        assert!(
+            label_transition.is_none_or(|transition| transition.duration == 0.0),
+            "the label snaps with its plate: {label_transition:?}"
         );
     }
 

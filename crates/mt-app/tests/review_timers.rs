@@ -1,6 +1,6 @@
-//! One UI timer never cancels another's step (A1): a fresh Review's seconds
-//! hint and the glow clock of the result on screen keep their own timers, so
-//! the light still steps while the field waits and after a Review completes.
+//! One UI timer never cancels another's step (A1): while a fresh Review's
+//! seconds hint counts on its own timer, the glow clock stays stopped with
+//! no view to light and steps again after the result lands.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -16,7 +16,7 @@ mod support;
 const RESULT: &str = "keep the document intent";
 
 #[test]
-fn the_glow_clock_keeps_stepping_while_the_field_waits_and_after_a_review() {
+fn the_hint_timer_advances_while_the_glow_clock_is_stopped_and_steps_after_the_review() {
     let output = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "document"},
@@ -138,12 +138,30 @@ fn the_glow_clock_keeps_stepping_while_the_field_waits_and_after_a_review() {
     app.press_key("ctrl+enter").expect("a tap on the card");
     app.wait_for("text:Nothing was sent.")
         .expect("the card heard the tap while the glow clock ran");
-    support::hold_send(&mut app);
+    {
+        use nsh_core::geometry::{point, px};
+        app.drag_and_hold(
+            "id:consent-send",
+            point(px(0.0), px(0.0)),
+            nsh_testing::DragOptions::default(),
+        )
+        .expect("hold the send control");
+    }
     app.wait_for("id:review-cancel")
         .expect("the waiting line is up");
-    // The seconds hint is its own timer, kept alive to its deadline.
+    app.run_for(Duration::from_millis(500))
+        .expect("the last step of the closed result's clock drains");
+    let waiting_ticks = mt_app::test_vault::glow_ticks();
     app.wait_for("text:Usually 10–30 seconds. Esc cancels.")
         .expect("the seconds hint shows while the field waits");
+    app.run_for(Duration::from_millis(400))
+        .expect("the hint timer advances with no view to light");
+    assert_eq!(
+        mt_app::test_vault::glow_ticks(),
+        waiting_ticks,
+        "the hint timer advances while the stopped glow clock stays put"
+    );
+    app.drop_held().expect("release the send control");
 
     // The answer lands: the clock still steps under the new result.
     release.send(()).expect("release the Review answer");
