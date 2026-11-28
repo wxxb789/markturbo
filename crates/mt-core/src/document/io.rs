@@ -1707,7 +1707,8 @@ fn encode(
 fn stage(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, SaveError> {
     // A sibling temporary file keeps the eventual rename/replace atomic. The
     // randomized name avoids collisions between concurrent saves.
-    let mut staged = crate::atomic_file::StagedFile::create_for(path, ".markturbo-", "")
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let mut staged = crate::atomic_file::StagedFile::create_in(parent, ".markturbo-", "")
         .map_err(SaveError::Io)?;
     staged.write_all(bytes).map_err(SaveError::Io)?;
     staged.sync_all().map_err(SaveError::Io)?;
@@ -2374,6 +2375,34 @@ mod tests {
 
         save(&file, &file.text, false).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_document_save_does_not_widen_the_group_read_access() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_file(dir.path(), "plan.md", b"old\n");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let owner = std::fs::metadata(&path).unwrap().uid();
+        let named_user = if owner == 65534 { 65533 } else { 65534 };
+        // With POSIX ACLs the group read bit is the ACL mask; a named user
+        // can be readable while the owning group itself is denied.
+        let acl = format!("u:{named_user}:r");
+        let _ = std::process::Command::new("setfacl")
+            .args(["-m", acl.as_str()])
+            .arg(&path)
+            .status();
+
+        let file = load(&path).unwrap();
+        save(&file, "new\n", false).unwrap();
+
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "the saved document must not become group-readable"
+        );
     }
 
     #[test]

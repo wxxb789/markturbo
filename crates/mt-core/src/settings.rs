@@ -383,13 +383,25 @@ impl SettingsData {
 
     /// Read from an explicit path. Anything unreadable or malformed yields
     /// defaults — a settings file must never be able to stop the app opening.
+    /// A missing file with a surviving backup is loaded from the backup and
+    /// the backup is renamed into place.
     pub fn load_from(path: &Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Self::default();
+        let (text, from_backup) = match std::fs::read_to_string(path) {
+            Ok(text) => (text, false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::read_to_string(backup_path(path)) {
+                    Ok(text) => (text, true),
+                    Err(_) => return Self::default(),
+                }
+            }
+            Err(_) => return Self::default(),
         };
         match toml::from_str::<Self>(&text) {
             Ok(mut settings) => {
                 settings.normalize_recent_targets();
+                if from_backup {
+                    let _ = std::fs::rename(backup_path(path), path);
+                }
                 settings
             }
             Err(error) => {
@@ -549,7 +561,15 @@ impl SettingsData {
         let text = toml::to_string_pretty(self).map_err(|error| {
             std::io::Error::other(format!("cannot serialize settings: {error}"))
         })?;
-        crate::atomic_file::replace(path, SETTINGS_STAGING_PREFIX, ".tmp", text.as_bytes())
+        // The backup name keeps the previous file across a failed platform
+        // replace; on success it is removed again.
+        crate::atomic_file::replace(
+            path,
+            Some(&backup_path(path)),
+            SETTINGS_STAGING_PREFIX,
+            ".tmp",
+            text.as_bytes(),
+        )
     }
 }
 
@@ -567,6 +587,15 @@ pub(crate) enum LegacyCredentialMigrationSaveError {
 }
 
 const SETTINGS_STAGING_PREFIX: &str = ".markturbo-settings-";
+
+fn backup_path(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".bak");
+    path.with_file_name(name)
+}
 
 /// Where settings live.
 ///
@@ -815,6 +844,77 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::Other);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         assert_eq!(SettingsData::load_from(&path).theme, ThemePreference::Dark);
+    }
+
+    #[test]
+    fn a_missing_settings_file_loads_and_restores_its_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let previous = SettingsData {
+            theme: ThemePreference::Dark,
+            ..SettingsData::default()
+        };
+        let bytes = toml::to_string_pretty(&previous).unwrap();
+        std::fs::write(backup_path(&path), &bytes).unwrap();
+
+        let loaded = SettingsData::load_from(&path);
+
+        assert_eq!(loaded.theme, ThemePreference::Dark);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+        assert!(
+            !backup_path(&path).exists(),
+            "the backup is renamed into place"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_failed_settings_publish_recovers_the_previous_file_from_the_backup() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        use windows::Win32::Foundation::ERROR_UNABLE_TO_MOVE_REPLACEMENT;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let previous = SettingsData {
+            theme: ThemePreference::Dark,
+            ..SettingsData::default()
+        };
+        previous.write_to(&path).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let backup = backup_path(&path);
+        let held_backup = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let held_for_hook = held_backup.clone();
+        let backup_for_hook = backup.clone();
+
+        crate::test_faults::install(
+            &crate::test_faults::WINDOWS_REPLACE_FILE,
+            move |(destination, staged)| {
+                std::fs::rename(&destination, &backup_for_hook).unwrap();
+                std::fs::remove_file(&staged).unwrap();
+                *held_for_hook.borrow_mut() = Some(
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(0)
+                        .open(&backup_for_hook)
+                        .unwrap(),
+                );
+                Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT.0 as i32)
+            },
+        );
+
+        let replacement = SettingsData {
+            theme: ThemePreference::Light,
+            ..SettingsData::default()
+        };
+        assert!(replacement.write_to(&path).is_err());
+
+        drop(held_backup.borrow_mut().take());
+
+        let loaded = SettingsData::load_from(&path);
+
+        assert_eq!(loaded.theme, ThemePreference::Dark);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     }
 
     #[test]

@@ -327,8 +327,6 @@ impl CompanionFont {
             PARTIAL_SUFFIX,
         )
         .map_err(|_| DownloadError::Disk)?;
-        part.copy_access_of(&path)
-            .map_err(|_| DownloadError::Disk)?;
         part.as_file().lock().map_err(|_| DownloadError::Disk)?;
         drop(lifecycle);
         let digest = runtime.block_on(self.fetch(part.as_file_mut(), progress, control))?;

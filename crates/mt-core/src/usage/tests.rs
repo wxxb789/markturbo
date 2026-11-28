@@ -243,6 +243,24 @@ fn exporting_through_a_dangling_link_creates_nothing() {
     );
 }
 
+#[test]
+fn exporting_through_a_looping_link_creates_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = enabled_store(directory.path());
+    let first = directory.path().join("first-summary.json");
+    let second = directory.path().join("second-summary.json");
+    if create_file_symlink(Path::new("second-summary.json"), &first).is_err() {
+        return;
+    }
+    if create_file_symlink(Path::new("first-summary.json"), &second).is_err() {
+        return;
+    }
+
+    let error = store.export_to(&first, at_day(200)).unwrap_err();
+
+    assert_eq!(error, UsageError::Io(io::ErrorKind::AlreadyExists));
+}
+
 fn create_file_symlink(target: &Path, link: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {

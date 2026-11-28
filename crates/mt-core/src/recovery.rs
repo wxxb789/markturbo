@@ -2611,8 +2611,12 @@ impl RecoveryStore {
         destination: &Path,
         ciphertext: &[u8],
     ) -> Result<crate::atomic_file::StagedFile, RecoveryError> {
+        let parent = destination
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         let mut temp =
-            crate::atomic_file::StagedFile::create_for(destination, ".markturbo-recovery-", "")?;
+            crate::atomic_file::StagedFile::create_in(parent, ".markturbo-recovery-", "")?;
         temp.write_all(ciphertext)?;
         temp.sync_all()?;
         Ok(temp)
