@@ -225,6 +225,36 @@ fn export_contains_only_version_and_aggregates_and_never_overwrites_a_file() {
 }
 
 #[test]
+fn exporting_through_a_dangling_link_creates_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = enabled_store(directory.path());
+    let target = directory.path().join("missing-summary.json");
+    let link = directory.path().join("summary.json");
+    if create_file_symlink(Path::new("missing-summary.json"), &link).is_err() {
+        return;
+    }
+
+    let error = store.export_to(&link, at_day(200)).unwrap_err();
+
+    assert_eq!(error, UsageError::Io(io::ErrorKind::AlreadyExists));
+    assert!(
+        !target.exists(),
+        "the export must not create the link target"
+    );
+}
+
+fn create_file_symlink(target: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+}
+
+#[test]
 fn clear_deletes_the_store_without_resurrecting_old_counts_or_deleting_exports() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = enabled_store(directory.path());

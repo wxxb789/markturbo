@@ -33,6 +33,16 @@ impl StagedFile {
         Ok(Self { temp })
     }
 
+    pub(crate) fn create_for(destination: &Path, prefix: &str, suffix: &str) -> io::Result<Self> {
+        let staged = Self::create_in(parent_directory(destination), prefix, suffix)?;
+        staged.copy_access_of(destination)?;
+        Ok(staged)
+    }
+
+    pub(crate) fn copy_access_of(&self, destination: &Path) -> io::Result<()> {
+        copy_access_of_existing(destination, self.temp.path())
+    }
+
     pub(crate) fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.temp.write_all(bytes)
     }
@@ -53,16 +63,17 @@ impl StagedFile {
     }
 
     /// Publish as `path`, replacing whatever entry is there.
-    pub(crate) fn persist(self, path: &Path) -> io::Result<File> {
+    pub(crate) fn persist(self, path: &Path) -> io::Result<()> {
         #[cfg(target_os = "windows")]
         {
             replace_on_windows(self.temp, path)
         }
         #[cfg(not(target_os = "windows"))]
         {
-            #[cfg(unix)]
-            copy_mode_of_existing(path, self.temp.path())?;
-            self.temp.persist(path).map_err(|error| error.error)
+            self.temp
+                .persist(path)
+                .map(|_persisted| ())
+                .map_err(|error| error.error)
         }
     }
 
@@ -81,8 +92,9 @@ impl StagedFile {
 }
 
 /// Replace `path` with `bytes`: create the parent directory, stage a sibling,
-/// fsync it, and publish it over `path`. On any failure `path` keeps its
-/// previous contents and the stage is removed.
+/// fsync it, and publish it over `path`. On failure either the previous
+/// contents stay or the replacement is moved into place, and a stage that is
+/// the only copy is kept.
 pub(crate) fn replace(path: &Path, prefix: &str, suffix: &str, bytes: &[u8]) -> io::Result<()> {
     let destination = resolve_link_destination(path)?;
     std::fs::create_dir_all(parent_directory(&destination))?;
@@ -98,8 +110,7 @@ pub(crate) fn replace_noclobber(
     suffix: &str,
     bytes: &[u8],
 ) -> io::Result<()> {
-    let destination = resolve_link_destination(path)?;
-    stage_and_publish(&destination, prefix, suffix, bytes, true)
+    stage_and_publish(path, prefix, suffix, bytes, true)
 }
 
 fn stage_and_publish(
@@ -109,7 +120,13 @@ fn stage_and_publish(
     bytes: &[u8],
     noclobber: bool,
 ) -> io::Result<()> {
-    let mut staged = StagedFile::create_in(parent_directory(destination), prefix, suffix)?;
+    let mut staged = StagedFile::create_for(destination, prefix, suffix)?;
+    #[cfg(test)]
+    crate::test_faults::fire_with(
+        &crate::test_faults::ATOMIC_WRITE_CREATED,
+        staged.temp.path().to_path_buf(),
+        Ok(()),
+    )?;
     staged.write_all(bytes)?;
     #[cfg(test)]
     crate::test_faults::fire_with(
@@ -155,7 +172,7 @@ fn resolve_link_destination(path: &Path) -> io::Result<PathBuf> {
 }
 
 #[cfg(unix)]
-fn copy_mode_of_existing(destination: &Path, staged: &Path) -> io::Result<()> {
+fn copy_access_of_existing(destination: &Path, staged: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
     match std::fs::metadata(destination) {
@@ -169,40 +186,111 @@ fn copy_mode_of_existing(destination: &Path, staged: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-fn replace_on_windows(temp: tempfile::NamedTempFile, destination: &Path) -> io::Result<File> {
+fn copy_access_of_existing(destination: &Path, staged: &Path) -> io::Result<()> {
     use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
-    use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
-    use windows::core::{HRESULT, PCWSTR};
+    use windows::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetFileSecurityW, PSECURITY_DESCRIPTOR, SetFileSecurityW,
+    };
+    use windows::core::PCWSTR;
 
-    let staged = temp.into_temp_path();
-    let replaced = wide_path(destination);
-    let replacement = wide_path(staged.as_ref());
-    // `ReplaceFileW` keeps the replaced file's security descriptor and
-    // attributes; a plain rename would take the stage's inherited ones.
-    match unsafe {
-        ReplaceFileW(
-            PCWSTR(replaced.as_ptr()),
-            PCWSTR(replacement.as_ptr()),
-            PCWSTR::null(),
-            REPLACE_FILE_FLAGS(0),
+    let destination = wide_path(destination);
+    let mut needed = 0_u32;
+    unsafe {
+        let _ = GetFileSecurityW(
+            PCWSTR(destination.as_ptr()),
+            DACL_SECURITY_INFORMATION.0,
             None,
-            None,
+            0,
+            &mut needed,
+        );
+    }
+    if needed == 0 {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) {
+            Ok(())
+        } else {
+            Err(error)
+        };
+    }
+    let mut descriptor = vec![0_u8; needed as usize];
+    let staged = wide_path(staged);
+    unsafe {
+        if !GetFileSecurityW(
+            PCWSTR(destination.as_ptr()),
+            DACL_SECURITY_INFORMATION.0,
+            Some(PSECURITY_DESCRIPTOR(descriptor.as_mut_ptr().cast())),
+            needed,
+            &mut needed,
         )
-    } {
-        Ok(()) => {}
-        Err(error) if error.code() == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) => {
-            staged.persist(destination).map_err(|error| error.error)?;
+        .as_bool()
+        {
+            return Err(io::Error::last_os_error());
         }
-        Err(error) => {
-            return Err(io::Error::from_raw_os_error(win32_error_code(
-                error.code().0,
-            )));
+        if !SetFileSecurityW(
+            PCWSTR(staged.as_ptr()),
+            DACL_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR(descriptor.as_mut_ptr().cast()),
+        )
+        .as_bool()
+        {
+            return Err(io::Error::last_os_error());
         }
     }
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(destination)
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn replace_on_windows(temp: tempfile::NamedTempFile, destination: &Path) -> io::Result<()> {
+    use windows::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
+    };
+    use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
+    use windows::core::PCWSTR;
+
+    let mut staged = temp.into_temp_path();
+    let replaced = wide_path(destination);
+    let replacement = wide_path(staged.as_ref());
+    #[cfg(test)]
+    let injected = crate::test_faults::fire_with(
+        &crate::test_faults::WINDOWS_REPLACE_FILE,
+        (
+            destination.to_path_buf(),
+            (staged.as_ref() as &Path).to_path_buf(),
+        ),
+        None::<i32>,
+    );
+    #[cfg(not(test))]
+    let injected = None::<i32>;
+    let outcome = match injected {
+        Some(code) => Err(code),
+        None => unsafe {
+            ReplaceFileW(
+                PCWSTR(replaced.as_ptr()),
+                PCWSTR(replacement.as_ptr()),
+                PCWSTR::null(),
+                REPLACE_FILE_FLAGS(0),
+                None,
+                None,
+            )
+        }
+        .map_err(|error| win32_error_code(error.code().0)),
+    };
+    // With a NULL backup path, ERROR_UNABLE_TO_MOVE_REPLACEMENT leaves the
+    // replaced file gone and the replacement at its staging name, and
+    // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 leaves the replacement there too.
+    // https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(code)
+            if code == ERROR_FILE_NOT_FOUND.0 as i32
+                || code == ERROR_UNABLE_TO_MOVE_REPLACEMENT.0 as i32
+                || code == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2.0 as i32 =>
+        {
+            staged.disable_cleanup(true);
+            staged.persist(destination).map_err(|error| error.error)
+        }
+        Err(code) => Err(io::Error::from_raw_os_error(code)),
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -309,6 +397,22 @@ mod tests {
     }
 
     #[test]
+    fn replace_noclobber_refuses_a_dangling_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("missing-export.json");
+        let link = dir.path().join("export.json");
+        if create_file_symlink(Path::new("missing-export.json"), &link).is_err() {
+            return;
+        }
+
+        let error = replace_noclobber(&link, PREFIX, ".tmp", b"new").unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(!target.exists(), "the link target must not be created");
+        assert!(staging_files(dir.path()).is_empty(), "no stage left behind");
+    }
+
+    #[test]
     fn replace_noclobber_does_not_create_a_missing_parent() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing/kept.json");
@@ -322,7 +426,8 @@ mod tests {
     fn a_staged_file_dropped_without_persist_leaves_nothing() {
         let dir = tempfile::tempdir().unwrap();
         {
-            let mut staged = StagedFile::create_in(dir.path(), PREFIX, ".tmp").unwrap();
+            let mut staged =
+                StagedFile::create_for(&dir.path().join("dropped.tmp"), PREFIX, ".tmp").unwrap();
             staged.write_all(b"unpublished").unwrap();
             staged.sync_all().unwrap();
             assert_eq!(staging_files(dir.path()).len(), 1);
@@ -349,6 +454,28 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_replacement_carries_the_destinations_mode_before_the_first_byte() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.toml");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        crate::test_faults::install(&crate::test_faults::ATOMIC_WRITE_CREATED, |staged| {
+            assert_eq!(std::fs::metadata(&staged).unwrap().len(), 0);
+            assert_eq!(
+                std::fs::metadata(&staged).unwrap().permissions().mode() & 0o777,
+                0o640,
+                "the stage must carry the destination's mode"
+            );
+            Ok(())
+        });
+        replace(&path, PREFIX, ".tmp", b"new").unwrap();
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn replace_keeps_the_destinations_own_dacl() {
@@ -370,6 +497,57 @@ mod tests {
             (before_count, before),
             "the destination's own DACL must survive the replacement"
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_staged_replacement_carries_the_destinations_dacl_before_the_first_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.toml");
+        std::fs::write(&path, "old").unwrap();
+        windows_dacl::set_owner_dacl(&path);
+        let expected = windows_dacl::read_dacl(&path);
+
+        crate::test_faults::install(&crate::test_faults::ATOMIC_WRITE_CREATED, move |staged| {
+            assert_eq!(std::fs::metadata(&staged).unwrap().len(), 0);
+            assert_eq!(
+                windows_dacl::read_dacl(&staged),
+                expected,
+                "the stage must carry the destination's DACL"
+            );
+            Ok(())
+        });
+        replace(&path, PREFIX, ".tmp", b"new").unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_replace_failure_that_removed_the_original_keeps_the_staged_replacement() {
+        use windows::Win32::Foundation::{
+            ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
+        };
+
+        for code in [
+            ERROR_UNABLE_TO_MOVE_REPLACEMENT.0,
+            ERROR_UNABLE_TO_MOVE_REPLACEMENT_2.0,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.toml");
+            std::fs::write(&path, "old").unwrap();
+
+            crate::test_faults::install(
+                &crate::test_faults::WINDOWS_REPLACE_FILE,
+                move |(destination, _staged)| {
+                    std::fs::remove_file(&destination).unwrap();
+                    Some(code as i32)
+                },
+            );
+
+            replace(&path, PREFIX, ".tmp", b"new").unwrap();
+
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+            assert!(staging_files(dir.path()).is_empty(), "no stage left behind");
+        }
     }
 
     #[test]

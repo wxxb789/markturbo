@@ -489,7 +489,7 @@ impl UsageStore {
         std::fs::create_dir_all(parent)?;
         Self::clear_staging(parent)?;
         let mut staged =
-            crate::atomic_file::StagedFile::create_in(parent, STAGING_PREFIX, STAGING_SUFFIX)?;
+            crate::atomic_file::StagedFile::create_for(path, STAGING_PREFIX, STAGING_SUFFIX)?;
         serde_json::to_writer_pretty(staged.as_file_mut(), aggregate)
             .map_err(|_| UsageError::InvalidStore)?;
         staged.sync_all()?;

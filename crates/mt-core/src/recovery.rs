@@ -1752,7 +1752,7 @@ impl RecoveryStore {
             return Ok(CheckpointWriteResult::Superseded);
         }
         if !requires_transaction {
-            let prepared = self.prepare_atomic_write(ciphertext)?;
+            let prepared = self.prepare_atomic_write(&target_path, ciphertext)?;
             #[cfg(test)]
             self.pause_checkpoint_write_for_test(&self.failures.after_checkpoint_prepare);
             if recovery_cancelled(cancelled) {
@@ -1985,7 +1985,9 @@ impl RecoveryStore {
             }
         }
 
-        let prepared = match self.prepare_atomic_write(ciphertext) {
+        let prepared = match self
+            .prepare_atomic_write(&self.root.join(&transaction.new_staged_name), ciphertext)
+        {
             Ok(prepared) => prepared,
             Err(error) => {
                 if self.rollback_transaction_locked(&transaction).is_ok() {
@@ -2240,7 +2242,7 @@ impl RecoveryStore {
         cancelled: &AtomicBool,
     ) -> Result<bool, RecoveryError> {
         let bytes = serde_json::to_vec(transaction)?;
-        let temp = self.prepare_atomic_write(&bytes)?;
+        let temp = self.prepare_atomic_write(&self.transaction_journal_path(), &bytes)?;
         #[cfg(test)]
         self.pause_checkpoint_write_for_test(&self.failures.before_transaction_journal);
         if recovery_cancelled(cancelled) {
@@ -2258,7 +2260,7 @@ impl RecoveryStore {
     }
 
     fn write_transaction_commit_marker(&self) -> Result<(), RecoveryError> {
-        let temp = self.prepare_atomic_write(b"committed")?;
+        let temp = self.prepare_atomic_write(&self.transaction_commit_path(), b"committed")?;
         self.persist_prepared_write(temp, &self.transaction_commit_path())
     }
 
@@ -2606,10 +2608,11 @@ impl RecoveryStore {
 
     fn prepare_atomic_write(
         &self,
+        destination: &Path,
         ciphertext: &[u8],
     ) -> Result<crate::atomic_file::StagedFile, RecoveryError> {
         let mut temp =
-            crate::atomic_file::StagedFile::create_in(&self.root, ".markturbo-recovery-", "")?;
+            crate::atomic_file::StagedFile::create_for(destination, ".markturbo-recovery-", "")?;
         temp.write_all(ciphertext)?;
         temp.sync_all()?;
         Ok(temp)
@@ -2625,7 +2628,7 @@ impl RecoveryStore {
             keys: keys.iter().map(|key| key.0.clone()).collect(),
         };
         let bytes = serde_json::to_vec(&contents)?;
-        let temp = self.prepare_atomic_write(&bytes)?;
+        let temp = self.prepare_atomic_write(marker, &bytes)?;
         match self.persist_prepared_write_noclobber(temp, marker) {
             Ok(()) => Ok(()),
             Err(RecoveryError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -2652,8 +2655,7 @@ impl RecoveryStore {
         if self.failures.persist.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected recovery checkpoint persist failure").into());
         }
-        let file = temp.persist(path).map_err(RecoveryError::Io)?;
-        file.sync_all()?;
+        temp.persist(path).map_err(RecoveryError::Io)?;
         Ok(())
     }
 
@@ -4007,7 +4009,7 @@ mod faults {
             path: &Path,
             ciphertext: &[u8],
         ) -> Result<(), RecoveryError> {
-            let temp = self.prepare_atomic_write(ciphertext)?;
+            let temp = self.prepare_atomic_write(path, ciphertext)?;
             self.persist_prepared_write(temp, path)
         }
 

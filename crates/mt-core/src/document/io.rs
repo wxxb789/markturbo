@@ -1707,9 +1707,8 @@ fn encode(
 fn stage(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, SaveError> {
     // A sibling temporary file keeps the eventual rename/replace atomic. The
     // randomized name avoids collisions between concurrent saves.
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let mut staged =
-        crate::atomic_file::StagedFile::create_in(dir, ".markturbo-", "").map_err(SaveError::Io)?;
+    let mut staged = crate::atomic_file::StagedFile::create_for(path, ".markturbo-", "")
+        .map_err(SaveError::Io)?;
     staged.write_all(bytes).map_err(SaveError::Io)?;
     staged.sync_all().map_err(SaveError::Io)?;
     Ok(staged.into_tempfile())
