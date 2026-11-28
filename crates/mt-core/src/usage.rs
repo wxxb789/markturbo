@@ -20,6 +20,7 @@ pub const USAGE_SCHEMA_VERSION: u32 = 1;
 pub const RETENTION_DAYS: u64 = 180;
 const SECONDS_PER_DAY: u64 = 86_400;
 const STAGING_PREFIX: &str = ".markturbo-usage-";
+const EXPORT_STAGING_PREFIX: &str = ".markturbo-export-";
 const STAGING_SUFFIX: &str = ".tmp";
 
 /// UTC day index. Times before the Unix epoch are placed in day zero.
@@ -361,7 +362,12 @@ impl UsageStore {
     /// overwritten. No destination path is retained in the aggregate or errors.
     pub fn export_to(&self, destination: &Path, now: SystemTime) -> Result<(), UsageError> {
         let bytes = self.export_json(now)?;
-        crate::atomic_file::replace_noclobber(destination, STAGING_PREFIX, STAGING_SUFFIX, &bytes)?;
+        crate::atomic_file::replace_noclobber(
+            destination,
+            EXPORT_STAGING_PREFIX,
+            STAGING_SUFFIX,
+            &bytes,
+        )?;
         Ok(())
     }
 

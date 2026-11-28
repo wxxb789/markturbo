@@ -789,6 +789,82 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path).unwrap(), malformed);
     }
 
+    #[test]
+    fn an_interrupted_settings_write_keeps_the_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let previous = SettingsData {
+            theme: ThemePreference::Dark,
+            ..SettingsData::default()
+        };
+        previous.write_to(&path).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+
+        crate::test_faults::install(&crate::test_faults::ATOMIC_WRITE_STAGED, |staged| {
+            assert!(staged.is_file(), "the interrupted write was staged");
+            Err(std::io::Error::other(
+                "injected settings write interruption",
+            ))
+        });
+        let replacement = SettingsData {
+            theme: ThemePreference::Light,
+            ..SettingsData::default()
+        };
+        let error = replacement.write_to(&path).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert_eq!(SettingsData::load_from(&path).theme, ThemePreference::Dark);
+    }
+
+    #[test]
+    fn saving_through_a_settings_symlink_updates_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("shared-settings.toml");
+        let link = dir.path().join("settings.toml");
+        let before = SettingsData {
+            theme: ThemePreference::Dark,
+            ..SettingsData::default()
+        };
+        before.write_to(&target).unwrap();
+        if create_file_symlink(Path::new("shared-settings.toml"), &link).is_err() {
+            return;
+        }
+
+        let replacement = SettingsData {
+            theme: ThemePreference::Light,
+            ..SettingsData::default()
+        };
+        replacement
+            .try_save_to_with_intent(&link, SettingsWriteIntent::General)
+            .unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the settings link must stay a link"
+        );
+        assert_eq!(
+            SettingsData::load_from(&target).theme,
+            ThemePreference::Light,
+            "the save must reach the link's target"
+        );
+        assert_eq!(SettingsData::load_from(&link).theme, ThemePreference::Light);
+    }
+
+    fn create_file_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(target, link)
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link)
+        }
+    }
+
     /// TOML cannot represent a scalar after an array table.
     #[test]
     fn the_settings_document_serializes_recent_targets_last_and_reads_back() {

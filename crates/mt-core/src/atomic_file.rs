@@ -3,8 +3,10 @@
 //! Writing a state file in place can be observed torn: `settings.toml` holds
 //! consent and credential authorization, and a torn file loads as defaults
 //! while every later save fails as malformed. One sibling temporary, an
-//! fsync, and a rename make the replacement all-or-nothing, and dropping the
-//! stage removes it when any step fails.
+//! fsync, and an atomic publish make the replacement all-or-nothing, and
+//! dropping the stage removes it when any step fails. A link at the
+//! destination is followed, so a shared target is updated under its own
+//! access control and the link stays.
 //!
 //! Callers keep their own staging prefixes and error surfaces. The document
 //! commit protocol in [`crate::document::io::commit`] stays separate: it
@@ -13,7 +15,7 @@
 
 use std::fs::File;
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A replacement staged next to its destination, removed on drop unless it is
 /// published.
@@ -52,7 +54,16 @@ impl StagedFile {
 
     /// Publish as `path`, replacing whatever entry is there.
     pub(crate) fn persist(self, path: &Path) -> io::Result<File> {
-        self.temp.persist(path).map_err(|error| error.error)
+        #[cfg(target_os = "windows")]
+        {
+            replace_on_windows(self.temp, path)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            #[cfg(unix)]
+            copy_mode_of_existing(path, self.temp.path())?;
+            self.temp.persist(path).map_err(|error| error.error)
+        }
     }
 
     /// Publish as `path` only when nothing is there. An existing entry is left
@@ -70,12 +81,12 @@ impl StagedFile {
 }
 
 /// Replace `path` with `bytes`: create the parent directory, stage a sibling,
-/// fsync it, and rename it over `path`. On any failure `path` keeps its
+/// fsync it, and publish it over `path`. On any failure `path` keeps its
 /// previous contents and the stage is removed.
 pub(crate) fn replace(path: &Path, prefix: &str, suffix: &str, bytes: &[u8]) -> io::Result<()> {
-    let parent = parent_directory(path);
-    std::fs::create_dir_all(parent)?;
-    stage_and_publish(path, prefix, suffix, bytes, false)
+    let destination = resolve_link_destination(path)?;
+    std::fs::create_dir_all(parent_directory(&destination))?;
+    stage_and_publish(&destination, prefix, suffix, bytes, false)
 }
 
 /// Like [`replace`], but refuse to overwrite an existing entry. The parent
@@ -87,25 +98,131 @@ pub(crate) fn replace_noclobber(
     suffix: &str,
     bytes: &[u8],
 ) -> io::Result<()> {
-    stage_and_publish(path, prefix, suffix, bytes, true)
+    let destination = resolve_link_destination(path)?;
+    stage_and_publish(&destination, prefix, suffix, bytes, true)
 }
 
 fn stage_and_publish(
-    path: &Path,
+    destination: &Path,
     prefix: &str,
     suffix: &str,
     bytes: &[u8],
     noclobber: bool,
 ) -> io::Result<()> {
-    let mut staged = StagedFile::create_in(parent_directory(path), prefix, suffix)?;
+    let mut staged = StagedFile::create_in(parent_directory(destination), prefix, suffix)?;
     staged.write_all(bytes)?;
+    #[cfg(test)]
+    crate::test_faults::fire_with(
+        &crate::test_faults::ATOMIC_WRITE_STAGED,
+        staged.temp.path().to_path_buf(),
+        Ok(()),
+    )?;
     staged.sync_all()?;
     if noclobber {
-        staged.persist_noclobber(path)?;
+        staged.persist_noclobber(destination)?;
     } else {
-        staged.persist(path)?;
+        staged.persist(destination)?;
     }
     Ok(())
+}
+
+/// Follow the final component's links to the entry a write should replace, so
+/// a shared target is updated and the link stays. A missing target is the
+/// entry to create.
+fn resolve_link_destination(path: &Path) -> io::Result<PathBuf> {
+    const MAX_FOLLOWED_LINKS: usize = 40;
+
+    let mut destination = path.to_path_buf();
+    for _ in 0..MAX_FOLLOWED_LINKS {
+        match std::fs::symlink_metadata(&destination) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let target = std::fs::read_link(&destination)?;
+                destination = if target.is_absolute() {
+                    target
+                } else {
+                    parent_directory(&destination).join(target)
+                };
+            }
+            Ok(_) => return Ok(destination),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(destination),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "too many levels of symbolic links",
+    ))
+}
+
+#[cfg(unix)]
+fn copy_mode_of_existing(destination: &Path, staged: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    match std::fs::metadata(destination) {
+        Ok(metadata) => std::fs::set_permissions(
+            staged,
+            std::fs::Permissions::from_mode(metadata.permissions().mode() & 0o7777),
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn replace_on_windows(temp: tempfile::NamedTempFile, destination: &Path) -> io::Result<File> {
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
+    use windows::core::{HRESULT, PCWSTR};
+
+    let staged = temp.into_temp_path();
+    let replaced = wide_path(destination);
+    let replacement = wide_path(staged.as_ref());
+    // `ReplaceFileW` keeps the replaced file's security descriptor and
+    // attributes; a plain rename would take the stage's inherited ones.
+    match unsafe {
+        ReplaceFileW(
+            PCWSTR(replaced.as_ptr()),
+            PCWSTR(replacement.as_ptr()),
+            PCWSTR::null(),
+            REPLACE_FILE_FLAGS(0),
+            None,
+            None,
+        )
+    } {
+        Ok(()) => {}
+        Err(error) if error.code() == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) => {
+            staged.persist(destination).map_err(|error| error.error)?;
+        }
+        Err(error) => {
+            return Err(io::Error::from_raw_os_error(win32_error_code(
+                error.code().0,
+            )));
+        }
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(destination)
+}
+
+#[cfg(target_os = "windows")]
+fn wide_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt as _;
+
+    path.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn win32_error_code(code: i32) -> i32 {
+    let raw = code as u32;
+    if raw & 0xFFFF_0000 == 0x8007_0000 {
+        (raw & 0xFFFF) as i32
+    } else {
+        code
+    }
 }
 
 fn parent_directory(path: &Path) -> &Path {
@@ -211,5 +328,225 @@ mod tests {
             assert_eq!(staging_files(dir.path()).len(), 1);
         }
         assert!(staging_files(dir.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_keeps_the_destinations_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.toml");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        replace(&path, PREFIX, ".tmp", b"new").unwrap();
+
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "the destination's mode must survive the replacement"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn replace_keeps_the_destinations_own_dacl() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.toml");
+        std::fs::write(&path, "old").unwrap();
+        windows_dacl::set_owner_dacl(&path);
+        let (before_count, before) = windows_dacl::read_dacl(&path);
+        assert_eq!(
+            before_count, 1,
+            "the fixture has an explicit single-ACE DACL"
+        );
+
+        replace(&path, PREFIX, ".tmp", b"new").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(
+            windows_dacl::read_dacl(&path),
+            (before_count, before),
+            "the destination's own DACL must survive the replacement"
+        );
+    }
+
+    #[test]
+    fn replace_updates_a_links_target_and_keeps_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("shared.toml");
+        let link = dir.path().join("state.toml");
+        std::fs::write(&target, "old").unwrap();
+        if create_file_symlink(Path::new("shared.toml"), &link).is_err() {
+            return;
+        }
+
+        replace(&link, PREFIX, ".tmp", b"new").unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link must stay a link"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert!(staging_files(dir.path()).is_empty(), "no stage left behind");
+    }
+
+    fn create_file_symlink(target: &Path, link: &Path) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(target, link)
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link)
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    mod windows_dacl {
+        use std::path::Path;
+
+        use windows::Win32::{
+            Foundation::{CloseHandle, HANDLE},
+            Security::{
+                ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, ACL_SIZE_INFORMATION, AclSizeInformation,
+                AddAccessAllowedAce, DACL_SECURITY_INFORMATION, GetAclInformation,
+                GetFileSecurityW, GetLengthSid, GetSecurityDescriptorDacl, GetTokenInformation,
+                InitializeAcl, InitializeSecurityDescriptor, PSECURITY_DESCRIPTOR, PSID,
+                SECURITY_DESCRIPTOR, SetFileSecurityW, SetSecurityDescriptorDacl, TOKEN_QUERY,
+                TOKEN_USER, TokenUser,
+            },
+            Storage::FileSystem::FILE_ALL_ACCESS,
+            System::Threading::{GetCurrentProcess, OpenProcessToken},
+        };
+        use windows::core::{BOOL, PCWSTR};
+
+        fn wide(path: &Path) -> Vec<u16> {
+            use std::os::windows::ffi::OsStrExt as _;
+            path.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        }
+
+        fn current_user_sid() -> Vec<u8> {
+            let mut token = HANDLE::default();
+            unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).unwrap() };
+            let mut length = 0_u32;
+            unsafe {
+                let _ = GetTokenInformation(token, TokenUser, None, 0, &mut length);
+            }
+            let mut buffer = vec![0_u8; length as usize];
+            unsafe {
+                GetTokenInformation(
+                    token,
+                    TokenUser,
+                    Some(buffer.as_mut_ptr().cast()),
+                    length,
+                    &mut length,
+                )
+                .unwrap();
+                let _ = CloseHandle(token);
+                let user: &TOKEN_USER = &*buffer.as_ptr().cast();
+                let length = GetLengthSid(user.User.Sid) as usize;
+                std::slice::from_raw_parts(user.User.Sid.0.cast::<u8>(), length).to_vec()
+            }
+        }
+
+        pub(super) fn set_owner_dacl(path: &Path) {
+            let sid = current_user_sid();
+            let acl_length = (std::mem::size_of::<ACL>()
+                + std::mem::size_of::<ACCESS_ALLOWED_ACE>()) as u32
+                + sid.len() as u32
+                + 16;
+            let mut acl_buffer = vec![0_u8; acl_length as usize];
+            let acl = acl_buffer.as_mut_ptr().cast::<ACL>();
+            unsafe {
+                InitializeAcl(acl, acl_length, ACL_REVISION).unwrap();
+                AddAccessAllowedAce(
+                    acl,
+                    ACL_REVISION,
+                    FILE_ALL_ACCESS.0,
+                    PSID(sid.as_ptr().cast_mut().cast()),
+                )
+                .unwrap();
+            }
+            let mut sd_buffer = vec![0_u8; std::mem::size_of::<SECURITY_DESCRIPTOR>() + 64];
+            let wide_path = wide(path);
+            unsafe {
+                let descriptor = PSECURITY_DESCRIPTOR(sd_buffer.as_mut_ptr().cast());
+                InitializeSecurityDescriptor(descriptor, 1).unwrap();
+                SetSecurityDescriptorDacl(descriptor, true, Some(acl), false).unwrap();
+                assert!(
+                    SetFileSecurityW(
+                        PCWSTR(wide_path.as_ptr()),
+                        DACL_SECURITY_INFORMATION,
+                        descriptor
+                    )
+                    .as_bool(),
+                    "SetFileSecurityW failed: {:?}",
+                    std::io::Error::last_os_error()
+                );
+            }
+        }
+
+        pub(super) fn read_dacl(path: &Path) -> (u32, Vec<u8>) {
+            let wide_path = wide(path);
+            let mut needed = 0_u32;
+            unsafe {
+                let _ = GetFileSecurityW(
+                    PCWSTR(wide_path.as_ptr()),
+                    DACL_SECURITY_INFORMATION.0,
+                    None,
+                    0,
+                    &mut needed,
+                );
+            }
+            assert!(needed > 0, "the file has no readable DACL");
+            let mut buffer = vec![0_u8; needed as usize];
+            unsafe {
+                let mut written = 0_u32;
+                assert!(
+                    GetFileSecurityW(
+                        PCWSTR(wide_path.as_ptr()),
+                        DACL_SECURITY_INFORMATION.0,
+                        Some(PSECURITY_DESCRIPTOR(buffer.as_mut_ptr().cast())),
+                        needed,
+                        &mut written,
+                    )
+                    .as_bool(),
+                    "GetFileSecurityW failed: {:?}",
+                    std::io::Error::last_os_error()
+                );
+                let mut present = BOOL(0);
+                let mut dacl = std::ptr::null_mut::<ACL>();
+                let mut defaulted = BOOL(0);
+                GetSecurityDescriptorDacl(
+                    PSECURITY_DESCRIPTOR(buffer.as_mut_ptr().cast()),
+                    &mut present,
+                    &mut dacl,
+                    &mut defaulted,
+                )
+                .unwrap();
+                assert!(present.as_bool() && !dacl.is_null());
+                let mut size = ACL_SIZE_INFORMATION::default();
+                GetAclInformation(
+                    dacl,
+                    (&raw mut size).cast(),
+                    std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                    AclSizeInformation,
+                )
+                .unwrap();
+                (
+                    size.AceCount,
+                    std::slice::from_raw_parts(dacl.cast::<u8>(), size.AclBytesInUse as usize)
+                        .to_vec(),
+                )
+            }
+        }
     }
 }

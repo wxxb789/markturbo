@@ -1690,6 +1690,28 @@ mod tests {
         drop(crate::process_lock::credential_operation().unwrap());
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_held_credential_lock_reports_unavailable_to_callers() {
+        let store = Arc::new(FakeStore::default());
+        let vault = CredentialVault::with_store(store);
+        assert!(vault.uses_isolated_test_lock());
+        let scope = Arc::as_ptr(&vault.secure) as *const () as usize;
+        let held = crate::process_lock::credential_operation_for_test(scope).unwrap();
+
+        let contender = vault.clone();
+        let error = std::thread::spawn(move || {
+            contender
+                .replace_persistent("markturbo:model:lock-visibility", "synthetic".into())
+                .expect_err("the held lock refuses the write")
+        })
+        .join()
+        .unwrap();
+
+        drop(held);
+        assert_eq!(error.kind(), CredentialErrorKind::Unavailable);
+    }
+
     fn windows_credential_round_trip_enabled(
         required: bool,
         disposable: bool,

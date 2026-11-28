@@ -251,6 +251,32 @@ fn clear_deletes_the_store_without_resurrecting_old_counts_or_deleting_exports()
     );
 }
 
+#[test]
+fn clearing_usage_never_deletes_an_export_staged_beside_the_store() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = enabled_store(directory.path());
+    store
+        .record(UsageEvent::ArtifactOpened, at_day(200))
+        .unwrap();
+    let destination = directory.path().join("export.json");
+
+    let data_root = directory.path().to_path_buf();
+    let consent = directory.path().join("settings.toml");
+    crate::test_faults::install(&crate::test_faults::ATOMIC_WRITE_STAGED, move |_staged| {
+        UsageStore::open_in(&data_root, &consent, true)
+            .clear()
+            .expect("the concurrent clear");
+        Ok(())
+    });
+
+    store.export_to(&destination, at_day(200)).unwrap();
+
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&destination).unwrap()).unwrap();
+    assert_eq!(json["days"]["200"]["events"]["artifact_opened"], 1);
+    assert!(!directory.path().join("usage.json").exists());
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn a_read_failure_on_a_regular_file_is_deleted() {

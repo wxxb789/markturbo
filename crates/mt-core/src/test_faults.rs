@@ -9,6 +9,7 @@
 #[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::io;
 use std::path::PathBuf;
 use std::thread::LocalKey;
 
@@ -65,6 +66,10 @@ pub(crate) fn fire_with<A, R>(
 }
 
 thread_local! {
+    /// After a staged replacement's bytes were written, before its publish.
+    /// A hook that returns an error interrupts the replacement there.
+    pub(crate) static ATOMIC_WRITE_STAGED: FaultSlot<PathBuf, io::Result<()>> =
+        const { FaultSlot::new() };
     /// Between a read and the verification that follows it, so a test can
     /// rename a file over the path while the snapshot is live.
     pub(crate) static READ_RACE: FaultSlot<()> = const { FaultSlot::new() };

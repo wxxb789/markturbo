@@ -52,7 +52,7 @@ impl LockError {
     fn into_settings_io(self) -> io::Error {
         match self {
             Self::Busy => io::Error::new(io::ErrorKind::WouldBlock, SETTINGS_BUSY_MESSAGE),
-            Self::Os(code) => io::Error::from_raw_os_error(code),
+            Self::Os(code) => io::Error::from_raw_os_error(win32_error_code(code)),
         }
     }
 
@@ -63,6 +63,18 @@ impl LockError {
             Self::Busy => None,
             Self::Os(code) => Some(code),
         }
+    }
+}
+
+/// A `CreateMutexW` failure is an `HRESULT`; `GetLastError` is already a
+/// Win32 code. `from_raw_os_error` needs the Win32 spelling.
+#[cfg(target_os = "windows")]
+fn win32_error_code(code: i32) -> i32 {
+    let raw = code as u32;
+    if raw & 0xFFFF_0000 == 0x8007_0000 {
+        (raw & 0xFFFF) as i32
+    } else {
+        code
     }
 }
 
@@ -280,6 +292,25 @@ mod tests {
                 .unwrap();
 
         assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn access_denied_reaches_settings_as_a_win32_code_and_credentials_as_an_hresult() {
+        const HRESULT_ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
+
+        let error = LockError::Os(HRESULT_ACCESS_DENIED).into_settings_io();
+        assert_eq!(error.raw_os_error(), Some(5));
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+        let error = LockError::Os(5).into_settings_io();
+        assert_eq!(error.raw_os_error(), Some(5));
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+        assert_eq!(
+            LockError::Os(HRESULT_ACCESS_DENIED).platform_code(),
+            Some(HRESULT_ACCESS_DENIED),
+        );
     }
 
     #[test]

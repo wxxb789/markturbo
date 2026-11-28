@@ -42,6 +42,8 @@ mod duplicate_guard_names;
 mod focus_after_close;
 #[path = "folder_open_token.rs"]
 mod folder_open_token;
+#[path = "g23_c_save_as_boundary.rs"]
+mod g23_c_save_as_boundary;
 #[path = "goal17_settings.rs"]
 mod goal17_settings;
 #[path = "goal20_settings_lane.rs"]
