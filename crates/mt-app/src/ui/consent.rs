@@ -235,9 +235,19 @@ fn waiting(state: &AppState) -> Waiting {
 
 /// The pending one-shot focus of an open card, kept alive until it fires: an
 /// effect runs before the commit that carries the card's node is in, so its
-/// ref reaches it only at the next step.
-fn card_focus_step() -> Signal<Option<Spawned<()>>> {
-    global::<Option<Spawned<()>>>()
+/// ref reaches it only at the next step. `global` keys on the type, so this
+/// newtype gives the card a slot of its own; the UI timers once shared one
+/// `Option<Spawned<()>>` and one timer's write displaced another timer's
+/// handle.
+#[allow(
+    dead_code,
+    reason = "a keep-alive handle: the slot's occupancy is the whole contract"
+)]
+#[derive(Default)]
+pub(crate) struct CardFocusStep(pub(crate) Option<Spawned<()>>);
+
+pub(crate) fn card_focus_step() -> Signal<CardFocusStep> {
+    global::<CardFocusStep>()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -395,9 +405,12 @@ pub fn card(state: AppState, language: Language) -> impl IntoElement {
     // node only then).
     let focus_step = card_focus_step();
     effect(move || {
-        focus_step.set(Some(set_timeout(Duration::from_millis(0), move || {
-            focus.focus();
-        })));
+        focus_step.set(CardFocusStep(Some(set_timeout(
+            Duration::from_millis(0),
+            move || {
+                focus.focus();
+            },
+        ))));
     });
     view()
         .test_id("consent-card")
@@ -917,66 +930,25 @@ fn cancel_button(
 ) -> impl IntoElement {
     let enabled = state.clone();
     let blur = hold.clone();
-    view().test_id("consent-cancel").child(cancel_action(
-        i18n::t(language, Key::Cancel),
-        move || cancel(&state, kind),
-        move || blur.release(),
-        move || !is_open(&enabled),
-        ring,
-    ))
-}
-
-/// `prims::quiet_action`'s look, as the Cancel control itself: resting ink
-/// that steps to full ink, underlined, on hover or keyboard focus (drawn by
-/// the text, which a style on the control would not reach). The control is
-/// one focusable view of its own: focus reaches it directly, and losing that
-/// focus cancels a `Ctrl+Enter` charge in flight.
-fn cancel_action(
-    label: &'static str,
-    on_press: impl Fn() + 'static,
-    on_blur: impl Fn() + 'static,
-    disabled: impl Fn() -> bool + 'static,
-    ring: Rc<CardFocus>,
-) -> AnyElement {
-    let duration = prims::press_color_duration();
     let focused = ring.clone();
-    let control = view()
-        .test_id("consent-cancel-button")
-        .flex_row()
-        .items_center()
-        .px(px(2.0))
-        .py(px(4.0))
-        .bg(Color::TRANSPARENT)
-        .cursor_pointer()
-        .group()
-        .focusable(true)
-        .disabled(disabled)
-        .element_ref(ring.at(RingStop::Cancel))
-        .role(AccessibilityRole::Button)
-        .label(SharedString::from(label))
-        .on_press(move |_: &PressEvent| on_press())
-        .on_blur(on_blur)
-        .on_focus(move || {
-            focused.land(RingStop::Cancel);
-            #[cfg(test)]
-            tests::record_focus(tests::FocusStop::Cancel);
-        });
-    prims::press_feedback_with_duration(
-        control.child(
-            text(label)
-                .font_family(tokens::FONT_UI)
-                .text_size(px(tokens::TYPE_UI))
-                .line_height(px(tokens::TYPE_UI_LINE))
-                .text_color(move || tokens::palette().ink_rest)
-                .underline_offset(px(4.0))
-                .transition_colors()
-                .duration(move || duration.get())
-                .group_hover(|s| s.text_color(|| tokens::palette().ink).underline())
-                .group_focus_visible(|s| s.text_color(|| tokens::palette().ink).underline()),
-        ),
-        duration,
-    )
-    .into_element()
+    view().test_id("consent-cancel").child(prims::action(
+        "consent-cancel-button",
+        i18n::t(language, Key::Cancel),
+        prims::ActionTone::Quiet,
+        prims::ActionOptions {
+            disabled: Some((move || !is_open(&enabled)).into_reactive()),
+            reference: Some(*ring.at(RingStop::Cancel)),
+            on_focus: Some(Rc::new(move || {
+                focused.land(RingStop::Cancel);
+                #[cfg(test)]
+                tests::record_focus(tests::FocusStop::Cancel);
+            })),
+            on_blur: Some(Rc::new(move || blur.release())),
+            underline_offset: Some(4.0),
+            ..Default::default()
+        },
+        move || cancel(&state, kind),
+    ))
 }
 
 /// Hold to send: a full [`motion::FILAMENT_CHARGE_MS`] of charge authorizes;
@@ -2198,6 +2170,7 @@ mod tests {
         let switch_state = state.clone();
         let reopen_state = state.clone();
         let large_state = state.clone();
+        let sends_state = state.clone();
         view()
             .w(px(1_200.0))
             .h(px(800.0))
@@ -2239,6 +2212,10 @@ mod tests {
                 move || is_open(&state),
                 move || card(card_state.clone(), Language::English),
             ))
+            .child(
+                text(move || format!("sends: {}", sends_state.status_generation.get()))
+                    .test_id("hold-sends"),
+            )
             .child(
                 view()
                     .absolute()
@@ -2327,6 +2304,27 @@ mod tests {
         received
             .recv_timeout(Duration::from_secs(5))
             .expect("the press flushed");
+    }
+
+    /// One `PressDown` on `selector`, flushed but not settled: the hold
+    /// begins and no frame runs its charge out.
+    fn press_down_without_settling(app: &Headless, selector: &str) {
+        use std::sync::mpsc;
+
+        let id = app.screen().id(selector).expect("the control");
+        let engine = app.engine().control();
+        engine.dispatch_event(
+            id,
+            nsh_core::EventKind::PressDown,
+            nsh_core::EventPayload::Press(Default::default()),
+        );
+        let (sent, received) = mpsc::channel();
+        engine.flush(move |_| {
+            let _ = sent.send(());
+        });
+        received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the press-down flushed");
     }
 
     /// The production control carries no long-press delay: the harness holds
@@ -2622,18 +2620,10 @@ mod tests {
 
         type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static>;
 
-        struct Restore(Option<PanicHook>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                if let Some(hook) = self.0.take() {
-                    std::panic::set_hook(hook);
-                }
-            }
-        }
-
         DISPOSED_WRITES.store(0, Ordering::SeqCst);
-        let restore = Restore(Some(std::panic::take_hook()));
-        std::panic::set_hook(Box::new(|info| {
+        let original: std::sync::Arc<PanicHook> = std::sync::Arc::new(std::panic::take_hook());
+        let forwards = original.clone();
+        std::panic::set_hook(Box::new(move |info| {
             let message = info
                 .payload()
                 .downcast_ref::<&str>()
@@ -2642,47 +2632,56 @@ mod tests {
                 .unwrap_or_default();
             if message.contains("after its owner was disposed") {
                 DISPOSED_WRITES.fetch_add(1, Ordering::SeqCst);
+            } else {
+                forwards(info);
             }
         }));
 
-        // Escape on the focused card.
-        let mut app = start_harness();
-        app.press_key("escape").expect("escape");
-        app.wait_for_gone("id:consent-card", Duration::from_secs(2))
-            .expect("the card closed");
-        assert!(!app.shows("Sent"), "Escape authorized nothing");
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Escape on the focused card.
+            let mut app = start_harness();
+            app.press_key("escape").expect("escape");
+            app.wait_for_gone("id:consent-card", Duration::from_secs(2))
+                .expect("the card closed");
+            assert!(!app.shows("Sent"), "Escape authorized nothing");
 
-        // Enter with Cancel focused: the ring's first stop in this harness.
-        app.press("id:harness-reopen").expect("reopen");
-        app.wait_for("id:consent-card").expect("the card");
-        app.press_key("tab").expect("tab to Cancel");
-        app.press_key("enter").expect("enter on Cancel");
-        app.wait_for_gone("id:consent-card", Duration::from_secs(2))
-            .expect("the card closed");
+            // Enter with Cancel focused: the ring's first stop in this harness.
+            app.press("id:harness-reopen").expect("reopen");
+            app.wait_for("id:consent-card").expect("the card");
+            app.press_key("tab").expect("tab to Cancel");
+            app.press_key("enter").expect("enter on Cancel");
+            app.wait_for_gone("id:consent-card", Duration::from_secs(2))
+                .expect("the card closed");
 
-        // A hold in flight when the card leaves: its charge and its timers
-        // go with it, and its completion never fires after the close.
-        app.press("id:harness-reopen").expect("reopen");
-        app.wait_for("id:consent-card").expect("the card");
-        use nsh_core::geometry::point;
-        app.drag_and_hold(
-            "id:consent-send",
-            point(px(0.0), px(0.0)),
-            DragOptions::default(),
-        )
-        .expect("hold the send control");
-        app.press_key("escape").expect("escape mid-hold");
-        app.wait_for_gone("id:consent-card", Duration::from_secs(2))
-            .expect("the card closed");
-        app.run_for(Duration::from_millis(1_100))
-            .expect("the full charge's time passes");
-        assert!(!app.shows("Sent"), "a cancelled hold sent nothing");
+            // A hold in flight when the card leaves: its charge and its timers
+            // go with it, and its completion never fires after the close.
+            app.press("id:harness-reopen").expect("reopen");
+            app.wait_for("id:consent-card").expect("the card");
+            let cancelled_sends = send_count(&app);
+            press_down_without_settling(&app, "id:consent-send");
+            app.catch_up();
+            assert!(app.shows("Keep holding…"), "the hold is charging");
+            app.press_key("escape").expect("escape mid-hold");
+            app.wait_for_gone("id:consent-card", Duration::from_secs(2))
+                .expect("the card closed");
+            app.run_for(Duration::from_millis(1_100))
+                .expect("the full charge's time passes");
+            assert!(!app.shows("Sent"), "a cancelled hold sent nothing");
+            assert_eq!(
+                send_count(&app),
+                cancelled_sends,
+                "a cancelled hold authorized no completion"
+            );
 
-        // The engine is still answering after all three cancels.
-        app.press("id:harness-reopen").expect("reopen again");
-        app.wait_for("id:consent-card").expect("the card again");
+            // The engine is still answering after all three cancels.
+            app.press("id:harness-reopen").expect("reopen again");
+            app.wait_for("id:consent-card").expect("the card again");
+        }));
 
-        drop(restore);
+        std::panic::set_hook(Box::new(move |info| original(info)));
+        if let Err(payload) = outcome {
+            std::panic::resume_unwind(payload);
+        }
         assert_eq!(
             DISPOSED_WRITES.load(Ordering::SeqCst),
             0,
