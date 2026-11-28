@@ -71,7 +71,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from .evidence import credential_target, nested_json_values, settings_document
+from .evidence import credential_target, request_operations, settings_document
 from .runtime import (
     REQUEST_SENT_TIMEOUT_SECONDS,
     MENU_SAVE_AUTOMATION_ID,
@@ -101,7 +101,7 @@ from .selectors import (
     REVIEW_AGAIN_AUTOMATION_ID,
     REVIEW_ANSWER_INPUT_AUTOMATION_ID,
     REVIEW_CANCEL_AUTOMATION_ID,
-    SETTINGS_PAGE_AUTOMATION_ID,
+    SETTINGS_CLOSE_AUTOMATION_ID,
     TITLE_FILE_AUTOMATION_ID,
     TITLE_REVIEW_AUTOMATION_ID,
     WEB_VIEW_AUTOMATION_ID,
@@ -665,10 +665,7 @@ class ReviewServer:
                     parsed = json.loads(body)
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     parsed = None
-                operations = (
-                    nested_json_values(parsed, "operation") if parsed is not None else []
-                )
-                if operations != ["read_only_review"]:
+                if request_operations(parsed) != ["read_only_review"]:
                     outer._refuse("REVIEW_REQUEST_NOT_READ_ONLY")
                     self._reply(409)
                     return
@@ -1100,8 +1097,8 @@ class VisualHarness(NativeHarness):
 
     def settings_page(self, app: RunningApp, *_: Any) -> list[str]:
         self.menu_command(app, MENU_SETTINGS_AUTOMATION_ID)
-        self.require(app, SETTINGS_PAGE_AUTOMATION_ID, "SETTINGS_PAGE_MISSING", "Group")
-        return [MENU_SETTINGS_AUTOMATION_ID, SETTINGS_PAGE_AUTOMATION_ID]
+        self.require(app, SETTINGS_CLOSE_AUTOMATION_ID, "SETTINGS_PAGE_MISSING")
+        return [MENU_SETTINGS_AUTOMATION_ID, SETTINGS_CLOSE_AUTOMATION_ID]
 
     def cjk_optics(
         self, app: RunningApp, _cell: Cell, _plan: Path, _server: Any
@@ -1597,7 +1594,11 @@ def capture_cell(
             cleanup_code = "CLEANUP_INTERNAL_FAILURE"
             cleanup_type = safe_exception_name(error)
         if server is not None:
-            server.close()
+            try:
+                server.close()
+            except Exception as error:  # noqa: BLE001 - the profile and receipt still must happen
+                cleanup_code = cleanup_code or "REVIEW_SERVER_CLOSE_FAILED"
+                cleanup_type = cleanup_type or safe_exception_name(error)
         try:
             remove_profile(profile)
         except HarnessFailure as error:

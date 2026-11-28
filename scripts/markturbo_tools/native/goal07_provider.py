@@ -8,7 +8,7 @@ import json
 import threading
 from typing import Any
 
-from .evidence import nested_json_values
+from .evidence import nested_json_values, request_operations
 from .runtime import HarnessFailure
 
 ANSWER_SENTINEL = "MTG07-NATIVE-ANSWER-SENTINEL"
@@ -224,14 +224,6 @@ class LoopbackRevisionServer:
             )
         return False
 
-    @staticmethod
-    def _operations(value: Any) -> list[str]:
-        return [
-            operation
-            for operation in nested_json_values(value, "operation")
-            if isinstance(operation, str)
-        ]
-
     def grant_review_consent(self) -> None:
         with self._lock:
             self._review_consent = True
@@ -306,7 +298,7 @@ class LoopbackRevisionServer:
             return None, "LOOPBACK_PATH_MISMATCH"
         if not isinstance(parsed, dict):
             return None, "LOOPBACK_REQUEST_NOT_OBJECT"
-        operations = self._operations(parsed)
+        operations = request_operations(parsed)
         if len(operations) != 1:
             return None, "LOOPBACK_OPERATION_MISSING_OR_DUPLICATE"
         operation = operations[0]

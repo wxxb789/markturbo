@@ -469,6 +469,50 @@ class SettingsDocumentTests(unittest.TestCase):
         self.assertEqual(parsed["show-welcome-on-startup"], True)
         self.assertEqual(parsed["recent-targets"], rows)
 
+    def test_request_operations_reads_only_the_request_payload(self) -> None:
+        payload = json.dumps(
+            {
+                "operation": "read_only_review",
+                "frames": [{"content": '{"operation": "revision"}'}],
+            }
+        )
+        self.assertEqual(
+            evidence.request_operations(
+                {"input": [{"role": "user", "content": payload}]}
+            ),
+            ["read_only_review"],
+        )
+        self.assertEqual(
+            evidence.request_operations({"input": payload}),
+            ["read_only_review"],
+        )
+        self.assertEqual(
+            evidence.request_operations(
+                {
+                    "input": [
+                        {
+                            "role": "user",
+                            "content": json.dumps(
+                                {
+                                    "frames": [
+                                        {"content": '{"operation": "read_only_review"}'}
+                                    ]
+                                }
+                            ),
+                        }
+                    ]
+                }
+            ),
+            [],
+        )
+        self.assertEqual(
+            evidence.request_operations(
+                {"metadata": {"operation": "read_only_review"}}
+            ),
+            [],
+        )
+        self.assertEqual(evidence.request_operations(None), [])
+
     def test_nested_json_values_walks_objects_arrays_and_json_strings(self) -> None:
         value = {
             "metadata": {"operation": "read_only_review"},

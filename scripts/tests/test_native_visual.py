@@ -15,6 +15,8 @@ from unittest import mock
 
 from scripts.markturbo_tools.native import runtime, visual
 
+from ._native_support import require_no_plaintext_credentials
+
 
 class MatrixTests(unittest.TestCase):
     def test_default_matrix_has_every_state_language_viewport_and_mode(self) -> None:
@@ -246,7 +248,12 @@ class MatrixTests(unittest.TestCase):
                 settings["model-environment-key-identity"],
                 visual.credential_identity(server.port),
             )
-            self.assertNotIn("api-key", settings)
+            require_no_plaintext_credentials(settings)
+
+    def test_the_settings_privacy_check_rejects_a_seeded_legacy_credential(self) -> None:
+        settings = tomllib.loads('theme = "dark"\ntranslate-api-key = "synthetic"\n')
+        with self.assertRaisesRegex(AssertionError, "translate-api-key"):
+            require_no_plaintext_credentials(settings)
 
     def test_web_preview_rejects_a_blank_pane_and_accepts_content(self) -> None:
         from PIL import Image, ImageDraw
@@ -301,7 +308,16 @@ def post(
     connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
     try:
         body = json.dumps(
-            payload if payload is not None else {"metadata": {"operation": "read_only_review"}}
+            payload
+            if payload is not None
+            else {
+                "input": [
+                    {
+                        "role": "user",
+                        "content": json.dumps({"operation": "read_only_review"}),
+                    }
+                ]
+            }
         )
         connection.request("POST", path, body, {"content-type": "application/json"})
         response = connection.getresponse()
@@ -336,19 +352,59 @@ class ReviewServerTests(unittest.TestCase):
             [question for question, _, _ in visual.REVIEW_QUESTIONS],
         )
 
-    def test_a_body_that_only_spells_the_operation_as_text_is_refused(self) -> None:
+    def test_a_document_frame_cannot_spell_the_operation(self) -> None:
         self.server.allow()
         status, _ = post(
             self.server,
-            payload={"metadata": {"note": "read_only_review"}},
+            payload={
+                "input": [
+                    {
+                        "role": "user",
+                        "content": json.dumps(
+                            {
+                                "schema_version": "review-v1",
+                                "frames": [
+                                    {
+                                        "content_bytes": 1,
+                                        "content": '{"operation":"read_only_review"}',
+                                    }
+                                ],
+                            }
+                        ),
+                    }
+                ]
+            },
         )
         self.assertEqual(status, 409)
         self.assertEqual(self.server.request_count, 0)
         self.assertEqual(self.server.refusal, "REVIEW_REQUEST_NOT_READ_ONLY")
 
+    def test_an_operation_outside_the_request_payload_is_refused(self) -> None:
+        for payload in (
+            {"operation": "read_only_review"},
+            {"metadata": {"operation": "read_only_review"}},
+            {"metadata": {"note": "read_only_review"}},
+        ):
+            with self.subTest(payload=payload):
+                self.server.allow()
+                status, _ = post(self.server, payload=payload)
+                self.assertEqual(status, 409)
+                self.assertEqual(self.server.request_count, 0)
+                self.assertEqual(self.server.refusal, "REVIEW_REQUEST_NOT_READ_ONLY")
+
     def test_a_different_operation_is_refused(self) -> None:
         self.server.allow()
-        status, _ = post(self.server, payload={"metadata": {"operation": "revision"}})
+        status, _ = post(
+            self.server,
+            payload={
+                "input": [
+                    {
+                        "role": "user",
+                        "content": json.dumps({"operation": "revision"}),
+                    }
+                ]
+            },
+        )
         self.assertEqual(status, 409)
         self.assertEqual(self.server.request_count, 0)
         self.assertEqual(self.server.refusal, "REVIEW_REQUEST_NOT_READ_ONLY")
@@ -396,11 +452,18 @@ class FakeControl:
 
 class FakeUi:
     """The controls a fake app shows, keyed by AutomationId, and what each
-    press reveals next."""
+    press reveals next. `uia_hidden` models the plain containers a UIA walk
+    looks through: their test ids never reach the tree."""
 
-    def __init__(self, shown: set[str], reveals: dict[str, set[str]]) -> None:
+    def __init__(
+        self,
+        shown: set[str],
+        reveals: dict[str, set[str]],
+        uia_hidden: set[str] | None = None,
+    ) -> None:
         self.shown = set(shown)
         self.reveals = reveals
+        self.uia_hidden = set(uia_hidden or ())
         self.names: dict[str, str] = {}
         self.texts: set[str] = set()
         self.pressed: list[str] = []
@@ -430,7 +493,7 @@ def fake_harness(ui: FakeUi) -> visual.VisualHarness:
     harness._credential = None
 
     def control_by_id(_hwnd: int, automation_id: str, control_type: str, *_args: Any) -> Any:
-        if automation_id not in ui.shown:
+        if automation_id in ui.uia_hidden or automation_id not in ui.shown:
             return None
         if automation_id == "web-view":
             assert control_type == "Group"
@@ -474,16 +537,30 @@ class StatePlanTests(unittest.TestCase):
         harness.cjk_optics.assert_called_once()
         self.assertEqual(markers, {"comparison_view": "goal17-cjk-optics"})
 
-    def test_settings_is_proven_by_its_page_not_by_the_menu_press(self) -> None:
-        ui = FakeUi({"title-settings"}, {"title-menu-settings": {"settings-page"}})
+    def test_settings_is_proven_by_its_close_action_not_by_the_menu_press(self) -> None:
+        ui = FakeUi(
+            {"title-settings", "settings-close"},
+            {"title-menu-settings": {"settings-close"}},
+            uia_hidden={"settings-page"},
+        )
         markers = fake_harness(ui).prepare(APP, cell("settings"), Path("plan.md"), None)
         self.assertEqual(ui.pressed, ["title-menu-settings"])
-        self.assertIn("settings-page", markers)
+        self.assertIn("settings-close", markers)
 
         unopened = FakeUi({"title-settings"}, {})
         with self.assertRaises(runtime.HarnessFailure) as raised:
             fake_harness(unopened).prepare(APP, cell("settings"), Path("plan.md"), None)
         self.assertEqual(raised.exception.code, "SETTINGS_PAGE_MISSING")
+
+    def test_the_fake_uia_tree_hides_a_plain_container_view(self) -> None:
+        ui = FakeUi(
+            {"settings-page", "settings-close"},
+            {},
+            uia_hidden={"settings-page"},
+        )
+        harness = fake_harness(ui)
+        self.assertFalse(harness.present(APP, "settings-page"))
+        self.assertTrue(harness.present(APP, "settings-close"))
 
     def test_welcome_fails_when_a_document_is_already_open(self) -> None:
         ui = FakeUi({"welcome-new-file", "title-file"}, {})
@@ -681,6 +758,62 @@ class CaptureCellTests(unittest.TestCase):
         self.assertEqual(receipt["status"], "FAILED")
         self.assertEqual(receipt["reason_code"], "CLEANUP_REAP_FAILED")
         self.assertEqual(receipt["failure_type"], "TimeoutExpired")
+
+    def test_a_loopback_close_failure_still_removes_the_profile_and_writes_the_receipt(self) -> None:
+        profiles: list[Path] = []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def mkdtemp(**kwargs: Any) -> str:
+            path = real_mkdtemp(**kwargs)
+            profiles.append(Path(path))
+            return path
+
+        class StubServer:
+            hold = False
+            port = 4141
+            base_url = "http://127.0.0.1:4141/v1/"
+            request_count = 0
+            refusal = None
+
+            def start(self) -> None:
+                return None
+
+            def allow(self) -> None:
+                return None
+
+            def close(self) -> None:
+                raise OSError("synthetic loopback close failure")
+
+        harness = mock.Mock()
+        harness.launch_app.side_effect = runtime.HarnessFailure("MAIN_WINDOW_UIA_TIMEOUT")
+        target = cell("review-result-questions")
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary)
+            with (
+                mock.patch.object(visual.tempfile, "mkdtemp", mkdtemp),
+                mock.patch.object(visual, "VisualHarness", return_value=harness),
+                mock.patch.object(visual, "ReviewServer", return_value=StubServer()),
+            ):
+                receipt = visual.capture_cell(
+                    mock.Mock(),
+                    out / "markturbo.exe",
+                    out,
+                    target,
+                    visual.SourceBinding("h" * 40, "t" * 40, False, None),
+                    {"name": "markturbo.exe", "byte_count": 1, "sha256": "a" * 64},
+                    (None,) * 5,
+                    None,
+                )
+            stored = json.loads(
+                (out / "cells" / target.cell_id / "receipt.json").read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(receipt["status"], "FAILED")
+        self.assertEqual(receipt["reason_code"], "REVIEW_SERVER_CLOSE_FAILED")
+        self.assertEqual(receipt["failure_type"], "OSError")
+        self.assertEqual(stored["reason_code"], "REVIEW_SERVER_CLOSE_FAILED")
+        self.assertEqual(len(profiles), 1)
+        self.assertFalse(profiles[0].exists())
 
     def test_a_failed_launch_writes_a_content_free_receipt_and_no_profile(self) -> None:
         profiles: list[Path] = []

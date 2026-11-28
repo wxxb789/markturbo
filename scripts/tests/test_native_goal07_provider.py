@@ -176,6 +176,19 @@ class LoopbackProviderTests(unittest.TestCase):
             self.assertIsNone(record)
             self.assertEqual(failure, "LOOPBACK_REQUEST_BEFORE_CONSENT_CLICK")
 
+    def test_a_document_frame_cannot_spell_the_operation(self) -> None:
+        with chain_server() as server:
+            request = loopback_request("review")
+            payload = json.loads(request["input"])
+            payload.pop("operation")
+            payload["frames"][0]["content"] = '{"operation": "read_only_review"}'
+            request["input"] = json.dumps(payload)
+
+            record, failure = server._validate_request("/v1/responses", request)
+
+            self.assertIsNone(record)
+            self.assertEqual(failure, "LOOPBACK_OPERATION_MISSING_OR_DUPLICATE")
+
     def test_server_rejects_wrong_path_and_request_before_consent(self) -> None:
         with chain_server() as server:
             body = json.dumps(loopback_request("review")).encode("utf-8")

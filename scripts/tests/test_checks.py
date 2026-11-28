@@ -193,6 +193,20 @@ class ReleaseArtifactTests(unittest.TestCase):
                     checks.build_release_binary()
 
 
+def tooling_list_failures(
+    modules: set[str], tooling: tuple[str, ...], native: tuple[str, ...]
+) -> list[str]:
+    """The reasons two tier lists are not one sound partition of `modules`."""
+    failures: list[str] = []
+    if set(tooling) | set(native) != modules:
+        failures.append("lists do not cover the modules")
+    if len(set(tooling)) != len(tooling) or len(set(native)) != len(native):
+        failures.append("a list repeats an entry")
+    if set(tooling) & set(native):
+        failures.append("an entry is in both lists")
+    return failures
+
+
 class ToolingListTests(unittest.TestCase):
     def test_the_two_lists_cover_every_tooling_test_module_once(self) -> None:
         # A new test module that nobody lists would never run in either tier.
@@ -200,9 +214,26 @@ class ToolingListTests(unittest.TestCase):
             f"scripts.tests.{path.stem}"
             for path in (checks.ROOT / "scripts" / "tests").glob("test_*.py")
         }
-        listed = set(checks.TOOLING_TESTS) | set(checks.NATIVE_TOOLING_TESTS)
 
-        self.assertEqual(modules, listed)
+        self.assertEqual(
+            tooling_list_failures(modules, checks.TOOLING_TESTS, checks.NATIVE_TOOLING_TESTS),
+            [],
+        )
+
+    def test_the_list_check_rejects_duplicates_and_a_shared_entry(self) -> None:
+        modules = {"a", "b", "c"}
+        self.assertEqual(
+            tooling_list_failures(modules, ("a", "a", "b"), ("c",)),
+            ["a list repeats an entry"],
+        )
+        self.assertEqual(
+            tooling_list_failures(modules, ("a", "b", "b"), ("b", "c")),
+            ["a list repeats an entry", "an entry is in both lists"],
+        )
+        self.assertEqual(
+            tooling_list_failures(modules, ("a",), ("b",)),
+            ["lists do not cover the modules"],
+        )
 
 
 class SuiteTests(unittest.TestCase):

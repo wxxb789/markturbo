@@ -576,6 +576,35 @@ def settings_document(
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def request_operations(value: Any) -> list[str]:
+    """The `operation` of every model payload a transport request carries.
+
+    The transport embeds one payload object as a JSON string: the Responses
+    `input` string itself, or a message's string `content` under `input`. Only
+    that payload level is decoded, so document content nested inside it can
+    never spell an operation field.
+    """
+    if not isinstance(value, dict):
+        return []
+    transport = value.get("input")
+    encoded: list[str] = []
+    if isinstance(transport, str):
+        encoded.append(transport)
+    elif isinstance(transport, list):
+        for message in transport:
+            if isinstance(message, dict) and isinstance(message.get("content"), str):
+                encoded.append(message["content"])
+    operations: list[str] = []
+    for payload in encoded:
+        try:
+            decoded = json.loads(payload)
+        except (json.JSONDecodeError, RecursionError):
+            continue
+        if isinstance(decoded, dict) and isinstance(decoded.get("operation"), str):
+            operations.append(decoded["operation"])
+    return operations
+
+
 def nested_json_values(value: Any, key: str) -> list[Any]:
     """Every value under `key` at any depth; a JSON string is decoded and walked."""
     found: list[Any] = []

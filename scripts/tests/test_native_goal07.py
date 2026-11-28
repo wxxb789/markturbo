@@ -25,6 +25,7 @@ from ._native_support import (
     fingerprint,
     passed_evidence,
     process_context,
+    require_no_plaintext_credentials,
 )
 from .test_native_runtime_process import OwnedKernel, launch_owned, owned_harness
 
@@ -2380,13 +2381,21 @@ class ProfileAndFixtureTests(unittest.TestCase):
             HARNESS.review_settings_document("http://127.0.0.1:4141/v1/").decode("utf-8")
         )
         self.assertEqual(settings["model-provider"], "openai-responses")
-        self.assertNotIn("api-key", settings)
+        require_no_plaintext_credentials(settings)
         self.assertEqual(
             settings["model-environment-key-identity"],
             credential_target("http://127.0.0.1:4141/v1/"),
         )
         harness = bare_harness(_credential="markturbo-goal07-loopback-key")
         self.assertEqual(harness.openai_api_key_for_child(), "markturbo-goal07-loopback-key")
+
+    def test_the_keyless_profile_check_rejects_a_seeded_legacy_credential(self) -> None:
+        settings = tomllib.loads(
+            HARNESS.review_settings_document("http://127.0.0.1:4141/v1/").decode("utf-8")
+            + 'translate-api-key = "synthetic"\n'
+        )
+        with self.assertRaisesRegex(AssertionError, "translate-api-key"):
+            require_no_plaintext_credentials(settings)
 
     def test_harness_credentials_are_fresh_uuid_values(self) -> None:
         with mock.patch.object(runtime.NativeHarness, "__init__", return_value=None):

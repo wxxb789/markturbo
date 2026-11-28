@@ -82,9 +82,10 @@ REVISION_PROPOSAL_AFTER_AUTOMATION_ID = "revision-proposal-after"
 # `ui/settings.rs`).
 CONTEXT_CLOSE_AUTOMATION_ID = "context-close"
 WEB_VIEW_AUTOMATION_ID = "web-view"
-# The Settings page proves itself by its root view; auto-save leaves no Save
-# control (`ui/settings.rs`; asserted in `goal17_settings.rs`).
-SETTINGS_PAGE_AUTOMATION_ID = "settings-page"
+# The Settings page proves itself by the close action on the page: the page
+# root is a plain `view()` Windows UIA does not expose (`ui/settings.rs`;
+# `test_native_selectors.py` flags a selector on a plain container).
+SETTINGS_CLOSE_AUTOMATION_ID = "settings-close"
 # The Goal 17 CJK optical-size comparison view (`ui/cjk_optics.rs`,
 # `ui/tokens.rs` `CJK_OPTICS_CAPTURE_VARIANTS`).
 CJK_OPTICS_AUTOMATION_ID = "goal17-cjk-optics"
