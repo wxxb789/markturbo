@@ -82,7 +82,7 @@ fn a_stale_search_never_overwrites_a_newer_result() {
         .expect("type the newer query");
     app.submit("id:palette-input")
         .expect("run the newer search");
-    app.wait_for("text:/beta/")
+    app.wait_for("id:palette-rows >> text:/beta/")
         .expect("the newer query's result");
 
     std::fs::write(&old_release, "go").expect("release the old search");
@@ -98,7 +98,9 @@ fn a_stale_search_never_overwrites_a_newer_result() {
         app.screen().texts()
     );
     assert!(
-        !app.screen().matches("text:/alpha/").expect("selector"),
+        !app.screen()
+            .matches("id:palette-rows >> text:/alpha/")
+            .expect("selector"),
         "the stale search replaced the newer result: {:?}",
         app.screen().texts()
     );
@@ -130,6 +132,11 @@ fn a_stale_search_never_refills_a_cleared_palette() {
 
     app.press_key("shift+mod+f").expect("reopen the search");
     app.wait_for("id:palette-input").expect("the search line");
+    assert!(
+        !app.screen().matches("text:/Searching/").expect("selector"),
+        "the cleared search still reads as busy: {:?}",
+        app.screen().texts()
+    );
     assert_eq!(
         app.screen().count("id:palette-row").expect("selector"),
         0,
@@ -137,7 +144,9 @@ fn a_stale_search_never_refills_a_cleared_palette() {
         app.screen().texts()
     );
     assert!(
-        !app.screen().matches("text:/alpha/").expect("selector"),
+        !app.screen()
+            .matches("id:palette-rows >> text:/alpha/")
+            .expect("selector"),
         "the stale search refilled the cleared palette: {:?}",
         app.screen().texts()
     );

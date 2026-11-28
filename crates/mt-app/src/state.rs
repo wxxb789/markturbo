@@ -2030,13 +2030,13 @@ impl AppState {
             self.reset_context();
         }
         if changed && let Some(previous) = previous {
-            self.review_open_tabs
-                .borrow_mut()
-                .insert(previous, self.review_open.get_untracked());
             if self.tabs.get().iter().any(|tab| tab.id == previous) {
+                self.review_open_tabs
+                    .borrow_mut()
+                    .insert(previous, self.review_open.get_untracked());
                 self.store_shown_revision_session(previous);
+                self.store_shown_review_unavailable(previous);
             }
-            self.store_shown_review_unavailable(previous);
             let open = self
                 .review_open_tabs
                 .borrow()
@@ -8146,6 +8146,53 @@ mod tests {
             "the closed tab's Revision session stayed in the store"
         );
         assert!(active_b, "the other tab became active");
+    }
+
+    static CLOSED_ACTIVE_TAB_OPEN_REVIEW: std::sync::Mutex<Option<(bool, bool)>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn ClosedActiveTabOpenReviewProbe() -> impl IntoElement {
+        let state = AppState::new();
+        state.new_document();
+        let mut sizes = Vec::new();
+        for _ in 0..4 {
+            state.new_document();
+            let opened = state.active.get().expect("the opened tab");
+            state.close_tab_now(opened);
+            sizes.push(state.review_open_tabs.borrow().len());
+        }
+        let grew = sizes.windows(2).any(|pair| pair[1] > pair[0]);
+        let open: Vec<u64> = state.tabs.get().iter().map(|tab| tab.id).collect();
+        let closed_entries = state
+            .review_open_tabs
+            .borrow()
+            .keys()
+            .any(|id| !open.contains(id));
+        *CLOSED_ACTIVE_TAB_OPEN_REVIEW.lock().expect("the outcome") = Some((grew, closed_entries));
+        view()
+    }
+
+    #[test]
+    fn closing_the_active_tab_leaves_no_open_review_entry() {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ClosedActiveTabOpenReviewProbe>(),
+        ))
+        .expect("start the probe");
+        app.first_render().expect("render the probe");
+        let (grew, closed_entries) = CLOSED_ACTIVE_TAB_OPEN_REVIEW
+            .lock()
+            .expect("the outcome")
+            .take()
+            .expect("the probe ran");
+        assert!(
+            !grew,
+            "the open-review map grew while active tabs were closed"
+        );
+        assert!(
+            !closed_entries,
+            "a closed tab kept an entry in the open-review map"
+        );
     }
 
     type LastTabRevisionOutcome = (bool, bool, bool, bool, bool);
