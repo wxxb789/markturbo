@@ -8,16 +8,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::model::{
-    AgentSkillContentKind, AgentSkillRequest, ConsentCapability, ConsentError, ModelOperation,
-    ModelRequestDisclosure, OutboundScope, Provider, RequestAuthorization,
-    RevisionDisclosureDetails, RevisionRequestBinding,
+    AgentSkillRequest, ConsentCapability, ConsentError, ModelOperation, ModelRequestDisclosure,
+    OutboundScope, Provider, RequestAuthorization, RevisionDisclosureDetails,
+    RevisionRequestBinding,
 };
 use crate::review as doc_review;
 use crate::review::ByteRange;
 use crate::review::revision::{
     ChangeId, RevisionChange, RevisionEdit, RevisionLimits, RevisionProposal,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::{
@@ -25,9 +25,9 @@ use super::{
     REVISION_REQUEST_TIMEOUT, REVISION_SCHEMA_VERSION, ReviewLanguage, ReviewMetadata,
     RevisionAnswer, RevisionAnswerError, RevisionAnswerRecord, RevisionAnswers, RevisionError,
     RevisionExecutionError, RevisionExecutionRecord, RevisionQuestionCoverage,
-    RevisionQuestionCoverageStatus, RevisionTransportResult, ValidatedRevisionCapture, digest_hex,
-    document_agent_skill_request, document_outbound_scope, selected_context_outbound,
-    validate_document_request,
+    RevisionQuestionCoverageStatus, RevisionTransportResult, SelectionRangePayload, SkillFrame,
+    ValidatedRevisionCapture, document_agent_skill_request, document_outbound_scope,
+    selected_context_outbound, skill_frame, validate_document_request,
 };
 
 #[cfg(all(not(feature = "model-transport"), any(test, feature = "test-support")))]
@@ -709,71 +709,30 @@ impl fmt::Debug for RevisionExecutionError {
 
 impl std::error::Error for RevisionExecutionError {}
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum RevisionCoverageWireStatus {
     Represented { change_ids: Vec<u32> },
     IntentionallyOmitted { reason: String },
-    NotAddressed,
+    // An empty struct variant, not a unit variant: `deny_unknown_fields`
+    // rejects an unexpected field only on a struct shape.
+    NotAddressed {},
 }
 
-impl<'de> Deserialize<'de> for RevisionCoverageWireStatus {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let object = value.as_object().ok_or_else(|| {
-            serde::de::Error::custom("revision coverage status must be an object")
-        })?;
-        let kind = object
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| serde::de::Error::custom("revision coverage status needs a kind"))?;
-
-        match kind {
-            "represented" => {
-                if object.len() != 2 || !object.contains_key("change_ids") {
-                    return Err(serde::de::Error::custom(
-                        "represented coverage status has unexpected or missing fields",
-                    ));
-                }
-                let change_ids = serde_json::from_value(
-                    object
-                        .get("change_ids")
-                        .cloned()
-                        .ok_or_else(|| serde::de::Error::custom("missing change_ids"))?,
-                )
-                .map_err(serde::de::Error::custom)?;
-                Ok(Self::Represented { change_ids })
-            }
-            "intentionally_omitted" => {
-                if object.len() != 2 || !object.contains_key("reason") {
-                    return Err(serde::de::Error::custom(
-                        "intentionally omitted coverage status has unexpected or missing fields",
-                    ));
-                }
-                let reason = serde_json::from_value(
-                    object
-                        .get("reason")
-                        .cloned()
-                        .ok_or_else(|| serde::de::Error::custom("missing reason"))?,
-                )
-                .map_err(serde::de::Error::custom)?;
-                Ok(Self::IntentionallyOmitted { reason })
-            }
-            "not_addressed" => {
-                if object.len() != 1 {
-                    return Err(serde::de::Error::custom(
-                        "not addressed coverage status has unexpected fields",
-                    ));
-                }
-                Ok(Self::NotAddressed)
-            }
-            _ => Err(serde::de::Error::custom(
-                "unknown revision coverage status kind",
-            )),
-        }
+/// Decode through `Value` first so duplicate JSON member names keep the
+/// previous last-member-wins behavior; the tagged derive owns every other
+/// acceptance rule.
+fn decode_coverage_status<'de, D>(deserializer: D) -> Result<RevisionCoverageWireStatus, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if !value.is_object() {
+        return Err(serde::de::Error::custom(
+            "revision coverage status must be an object",
+        ));
     }
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 
 #[derive(Debug, Deserialize)]
@@ -796,6 +755,7 @@ struct RevisionGroupWire {
 struct RevisionCoverageWire {
     question_index: usize,
     question_id: String,
+    #[serde(deserialize_with = "decode_coverage_status")]
     status: RevisionCoverageWireStatus,
 }
 
@@ -848,7 +808,7 @@ fn decode_revision_proposal(
             (
                 state,
                 RevisionCoverageWireStatus::IntentionallyOmitted { .. }
-                | RevisionCoverageWireStatus::NotAddressed,
+                | RevisionCoverageWireStatus::NotAddressed { .. },
             ) if state == "unanswered" || state == "intentionally_unspecified" => true,
             _ => false,
         };
@@ -954,7 +914,7 @@ fn decode_revision_proposal(
                 RevisionCoverageWireStatus::IntentionallyOmitted { reason } => {
                     RevisionQuestionCoverageStatus::IntentionallyOmitted { reason }
                 }
-                RevisionCoverageWireStatus::NotAddressed => {
+                RevisionCoverageWireStatus::NotAddressed {} => {
                     RevisionQuestionCoverageStatus::NotAddressed
                 }
             };
@@ -1147,42 +1107,109 @@ pub(super) fn revision_request_binding_from_bytes(
 
 fn revision_skill_frames(
     request: &AgentSkillRequest,
-) -> Result<Vec<serde_json::Value>, RevisionError> {
+) -> Result<Vec<SkillFrame<'_>>, RevisionError> {
     request
         .payload_entries()
         .iter()
-        .map(|entry| {
-            let file = entry.file();
-            let mut frame = serde_json::json!({
-                "path_bytes": file.normalized_relative_path().len(),
-                "path": file.normalized_relative_path(),
-                "content_bytes": file.byte_size(),
-                "sha256": file.sha256_hex(),
-                "inclusion_reason": file.inclusion_reason(),
-            });
-            match entry.content_kind() {
-                AgentSkillContentKind::Utf8Text => {
-                    let content = std::str::from_utf8(
-                        entry.payload_bytes().ok_or(RevisionError::InvalidRequest)?,
-                    )
-                    .map_err(|_| RevisionError::InvalidRequest)?;
-                    frame["content"] = serde_json::Value::String(content.to_owned());
-                }
-                AgentSkillContentKind::ExplicitRaw => {
-                    frame["raw_content_bytes"] = serde_json::json!(
-                        entry.payload_bytes().ok_or(RevisionError::InvalidRequest)?
-                    );
-                }
-                AgentSkillContentKind::MetadataOnly => {
-                    frame["binary_metadata"] = serde_json::json!({
-                        "byte_size": file.byte_size(),
-                        "sha256": file.sha256_hex(),
-                    });
-                }
-            }
-            Ok(frame)
-        })
+        .map(|entry| skill_frame(entry).map_err(|_| RevisionError::InvalidRequest))
         .collect()
+}
+
+#[derive(Serialize)]
+struct RevisionActiveEntrypoint<'a> {
+    content: &'a str,
+    path: &'static str,
+}
+
+#[derive(Serialize)]
+struct RevisionPayload<'a> {
+    active_entrypoint: Option<RevisionActiveEntrypoint<'a>>,
+    answers: &'a [RevisionAnswerRecord],
+    coordinate_space: &'static str,
+    effective_agent_context_resent: bool,
+    frames: Option<Vec<SkillFrame<'a>>>,
+    language: &'a str,
+    lens: &'a str,
+    operation: &'static str,
+    package_sha256: Option<String>,
+    review_context: &'a doc_review::ReviewModelOutput,
+    schema_version: &'static str,
+    scope: &'static str,
+    source: Option<&'a str>,
+    source_range: Option<SelectionRangePayload>,
+    source_sha256: String,
+    source_snapshot: doc_review::SourceSnapshot,
+}
+
+struct RevisionSourcePayload<'a> {
+    active_entrypoint: Option<RevisionActiveEntrypoint<'a>>,
+    frames: Option<Vec<SkillFrame<'a>>>,
+    package_sha256: Option<String>,
+    scope: &'static str,
+    source: Option<&'a str>,
+    source_range: Option<SelectionRangePayload>,
+    source_sha256: String,
+}
+
+fn revision_source_payload<'a>(
+    request: &'a doc_review::ReviewRequest,
+    proposal_source: &'a str,
+    agent_skill_request: Option<&'a AgentSkillRequest>,
+    source_binding_bytes: &[u8],
+) -> Result<RevisionSourcePayload<'a>, RevisionError> {
+    match (&request.scope, &request.source, agent_skill_request) {
+        (
+            doc_review::ReviewScope::Document,
+            doc_review::ReviewSource::Document { text, .. },
+            None,
+        ) => Ok(RevisionSourcePayload {
+            active_entrypoint: None,
+            frames: None,
+            package_sha256: None,
+            scope: "document",
+            source: Some(text),
+            source_range: None,
+            source_sha256: crate::hex::sha256(text.as_bytes()),
+        }),
+        (
+            doc_review::ReviewScope::Selection { range, .. },
+            doc_review::ReviewSource::Document { text, .. },
+            None,
+        ) => {
+            let selected = text
+                .get(range.start as usize..range.end as usize)
+                .ok_or(RevisionError::InvalidRequest)?;
+            Ok(RevisionSourcePayload {
+                active_entrypoint: None,
+                frames: None,
+                package_sha256: None,
+                scope: "selection",
+                source: Some(selected),
+                source_range: Some(SelectionRangePayload {
+                    start_byte: range.start,
+                    end_byte: range.end,
+                }),
+                source_sha256: crate::hex::sha256(selected.as_bytes()),
+            })
+        }
+        (
+            doc_review::ReviewScope::AgentSkillPackage,
+            doc_review::ReviewSource::AgentSkillPackage { .. },
+            Some(agent_skill_request),
+        ) => Ok(RevisionSourcePayload {
+            active_entrypoint: Some(RevisionActiveEntrypoint {
+                content: proposal_source,
+                path: "SKILL.md",
+            }),
+            frames: Some(revision_skill_frames(agent_skill_request)?),
+            package_sha256: Some(crate::hex::sha256(source_binding_bytes)),
+            scope: "agent_skill_package",
+            source: None,
+            source_range: None,
+            source_sha256: crate::hex::sha256(proposal_source.as_bytes()),
+        }),
+        _ => Err(RevisionError::InvalidRequest),
+    }
 }
 
 fn build_revision_user_payload(
@@ -1194,83 +1221,36 @@ fn build_revision_user_payload(
     source_binding_bytes: &[u8],
 ) -> Result<String, RevisionError> {
     let proposal_source = revision_proposal_source(request)?;
-    let (source, source_sha256, source_range, scope, frames, active_entrypoint, package_sha256) =
-        match (&request.scope, &request.source, agent_skill_request) {
-            (
-                doc_review::ReviewScope::Document,
-                doc_review::ReviewSource::Document { text, .. },
-                None,
-            ) => (
-                serde_json::Value::String(text.clone()),
-                serde_json::Value::String(digest_hex(text.as_bytes())),
-                serde_json::Value::Null,
-                serde_json::Value::String("document".to_owned()),
-                serde_json::Value::Null,
-                serde_json::Value::Null,
-                serde_json::Value::Null,
-            ),
-            (
-                doc_review::ReviewScope::Selection { range, .. },
-                doc_review::ReviewSource::Document { text, .. },
-                None,
-            ) => {
-                let selected = text
-                    .get(range.start as usize..range.end as usize)
-                    .ok_or(RevisionError::InvalidRequest)?
-                    .to_owned();
-                (
-                    serde_json::Value::String(selected.clone()),
-                    serde_json::Value::String(digest_hex(selected.as_bytes())),
-                    serde_json::json!({"start_byte": range.start, "end_byte": range.end}),
-                    serde_json::Value::String("selection".to_owned()),
-                    serde_json::Value::Null,
-                    serde_json::Value::Null,
-                    serde_json::Value::Null,
-                )
-            }
-            (
-                doc_review::ReviewScope::AgentSkillPackage,
-                doc_review::ReviewSource::AgentSkillPackage { .. },
-                Some(agent_skill_request),
-            ) => {
-                let frames = revision_skill_frames(agent_skill_request)?;
-                (
-                    serde_json::Value::Null,
-                    serde_json::Value::String(digest_hex(proposal_source.as_bytes())),
-                    serde_json::Value::Null,
-                    serde_json::Value::String("agent_skill_package".to_owned()),
-                    serde_json::Value::Array(frames),
-                    serde_json::json!({
-                        "path": "SKILL.md",
-                        "content": proposal_source.clone(),
-                    }),
-                    serde_json::Value::String(digest_hex(source_binding_bytes)),
-                )
-            }
-            _ => return Err(RevisionError::InvalidRequest),
-        };
-    let payload = serde_json::json!({
-        "operation": "revision",
-        "schema_version": REVISION_SCHEMA_VERSION,
-        "lens": request.lens.label(),
-        "language": language.as_str(),
-        "scope": scope,
-        "source_snapshot": request.snapshot,
-        "source_sha256": source_sha256,
-        "package_sha256": package_sha256,
-        "source_range": source_range,
-        "coordinate_space": if request.scope.is_selection() {
+    let source = revision_source_payload(
+        request,
+        &proposal_source,
+        agent_skill_request,
+        source_binding_bytes,
+    )?;
+    let payload = RevisionPayload {
+        active_entrypoint: source.active_entrypoint,
+        answers: answer_records,
+        coordinate_space: if request.scope.is_selection() {
             "selection_relative"
         } else {
             "document_absolute"
         },
-        "source": source,
-        "frames": frames,
-        "active_entrypoint": active_entrypoint,
-        "review_context": review_output,
-        "effective_agent_context_resent": false,
-        "answers": answer_records,
-    });
+        effective_agent_context_resent: false,
+        frames: source.frames,
+        language: language.as_str(),
+        lens: request.lens.label(),
+        operation: "revision",
+        package_sha256: source.package_sha256,
+        review_context: review_output,
+        schema_version: REVISION_SCHEMA_VERSION,
+        scope: source.scope,
+        source: source.source,
+        source_range: source.source_range,
+        source_sha256: source.source_sha256,
+        source_snapshot: request.snapshot,
+    };
+    let mut payload = serde_json::to_value(&payload).map_err(|_| RevisionError::InvalidRequest)?;
+    payload.sort_all_objects();
     let bytes = serde_json::to_vec(&payload).map_err(|_| RevisionError::InvalidRequest)?;
     if bytes.len() > REVISION_MAX_REQUEST_BYTES {
         return Err(RevisionError::RequestTooLarge);
@@ -1367,7 +1347,7 @@ impl GenAiReviewer {
                                 return Err(ReviewError::MalformedResponse {
                                     provider,
                                     endpoint: endpoint.clone(),
-                                    reason: super::ReviewDecodeError::UnknownOrMissingField,
+                                    reason: super::ReviewDecodeError::InvalidShape,
                                 });
                             }
                             Some(Err(_)) => {

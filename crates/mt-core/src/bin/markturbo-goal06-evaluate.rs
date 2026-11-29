@@ -28,7 +28,6 @@ use mt_core::review::{
 };
 use mt_core::settings::SettingsData;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 const CORPUS_VERSION: &str = "goal-01-v1";
 const MANIFEST_PATH: &str = "evaluation/goal-01/MANIFEST.sha256";
@@ -428,7 +427,7 @@ fn write_failed_record(
 fn verify_manifest(repo: &Path) -> Result<Manifest, &'static str> {
     let manifest_path = repo.join(MANIFEST_PATH);
     let bytes = fs::read(manifest_path).map_err(|_| "evaluation manifest is unavailable")?;
-    let manifest_sha256 = sha256(&bytes);
+    let manifest_sha256 = mt_core::hex::sha256(&bytes);
     if manifest_sha256 != APPROVED_MANIFEST_SHA256 {
         return Err("evaluation manifest digest does not match the approved corpus");
     }
@@ -468,7 +467,7 @@ fn verify_manifest(repo: &Path) -> Result<Manifest, &'static str> {
             return Err("evaluation corpus file is not a regular file");
         }
         let bytes = fs::read(path).map_err(|_| "evaluation corpus file is unavailable")?;
-        if sha256(&bytes) != *expected {
+        if mt_core::hex::sha256(&bytes) != *expected {
             return Err("evaluation corpus file digest does not match the manifest");
         }
     }
@@ -597,7 +596,7 @@ fn read_verified_utf8(
         .get(relative)
         .ok_or("evaluation artifact is not covered by the manifest")?;
     let bytes = fs::read(repo.join(relative)).map_err(|_| "evaluation artifact is unavailable")?;
-    if sha256(&bytes) != *expected {
+    if mt_core::hex::sha256(&bytes) != *expected {
         return Err("evaluation artifact changed after manifest verification");
     }
     String::from_utf8(bytes).map_err(|_| "evaluation artifact is not UTF-8")
@@ -715,10 +714,6 @@ fn write_json_new(path: &Path, value: &Value) -> Result<(), &'static str> {
         .map_err(|_| "could not write owner-local record")
 }
 
-fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -783,7 +778,7 @@ mod tests {
         );
         assert_eq!(
             inspection["canonical_sha256"],
-            serde_json::json!(sha256(&canonical))
+            serde_json::json!(mt_core::hex::sha256(&canonical))
         );
         assert!(canonical.len() > 12);
     }

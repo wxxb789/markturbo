@@ -1,0 +1,503 @@
+//! Opening folders and files, the workspace tree, recents, search and the
+//! untitled-tab creation paths.
+
+use super::*;
+
+impl AppState {
+    /// The walk runs off the UI thread; each open carries a request token,
+    /// and only the latest may commit.
+    pub fn open_folder(&self, path: PathBuf) {
+        let request = self.begin_folder_open();
+        let state = self.clone();
+        self.spawn_task(async move {
+            let _ = state.finish_folder_open(path, request, false).await;
+        });
+    }
+
+    /// The request token and the held "Opening folder…" line, both in place
+    /// before the walk starts so the status is on screen at once. The status
+    /// generation lets a cancelled open clear that line only while it is
+    /// still the one this request wrote.
+    pub(super) fn begin_folder_open(&self) -> FolderOpenRequest {
+        let token = self.folder_request.get().wrapping_add(1);
+        self.folder_request.set(token);
+        self.notify_held(SharedString::from(copy::opening_folder(
+            self.settings.get().language,
+        )));
+        FolderOpenRequest {
+            token,
+            status_generation: self.status_generation.get_untracked(),
+        }
+    }
+
+    /// Clear the "Opening folder…" line when it is still the line this
+    /// request wrote; a newer notice stays.
+    fn clear_folder_open_notice(&self, request: FolderOpenRequest) {
+        if self.status_generation.get_untracked() == request.status_generation {
+            self.clear_status();
+        }
+    }
+
+    /// The scan and its commit, once the token and the status are in place. A
+    /// superseded or blocked open writes nothing and clears its own held
+    /// notice; the answer is whether the workspace committed. The root is
+    /// registered in one absolute spelling — the same the watcher reports
+    /// events in — so a workspace opened as a relative path still matches its
+    /// own tree updates; nothing is canonicalized, because a removed path has
+    /// no canonical spelling. `from_drop` re-checks the open surfaces once
+    /// the scan returns: a card that went up while the folder was scanned
+    /// owns the interaction, and the drop commits nothing behind it.
+    pub(super) async fn finish_folder_open(
+        &self,
+        path: PathBuf,
+        request: FolderOpenRequest,
+        from_drop: bool,
+    ) -> bool {
+        let path = absolute_path(path);
+        let state = self.clone();
+        let scanned = blocking({
+            let path = path.clone();
+            move || scan_workspace_entries(&path)
+        })
+        .await;
+        if state.folder_request.get() != request.token {
+            // A superseded open writes nothing; the test harness learns
+            // the stale scan returned this way.
+            #[cfg(any(test, feature = "test-vault"))]
+            crate::test_vault::note_superseded_open(&path);
+            state.clear_folder_open_notice(request);
+            return false;
+        }
+        if from_drop && state.drop_blocked() {
+            state.clear_folder_open_notice(request);
+            return false;
+        }
+        match scanned {
+            Ok(Ok((root, entries))) => {
+                state.root.set(Some(root.clone()));
+                state.entries.set(entries);
+                state.reset_context();
+                if state.context_open.get() {
+                    state.refresh_context();
+                }
+                state.record_recent(&root, RecentTargetKind::Workspace);
+                state.watch_workspace_root(&root);
+                // The root watch is live: re-scan so an entry created after
+                // the first scan read (and before the watch, which leaves no
+                // event behind) still reaches the tree.
+                state.refresh_tree_from_disk();
+                state.notify_named(crate::i18n::Key::Opened, &root);
+                true
+            }
+            Ok(Err(error)) => {
+                state.notify_failure(crate::i18n::Key::OpenFolderFailed, &error);
+                false
+            }
+            Err(error) => {
+                state.notify_failure(crate::i18n::Key::OpenFolderFailed, &error);
+                false
+            }
+        }
+    }
+
+    // The scan shares one request counter with the watcher's tree refresh:
+    // an older scan of either kind never commits over a newer one.
+    pub(super) fn refresh_workspace_entries(&self, saved: &Path) {
+        let Some(root) = self
+            .root
+            .get_untracked()
+            .filter(|root| saved.starts_with(root))
+        else {
+            return;
+        };
+        let workspace_request = self.folder_request.get();
+        let refresh = self.tree_refresh.get().wrapping_add(1);
+        self.tree_refresh.set(refresh);
+        let state = self.clone();
+        self.spawn_task(async move {
+            let scanned = blocking({
+                let root = root.clone();
+                move || scan_workspace_entries(&root)
+            })
+            .await;
+            // A newer scan wins, but a refresh never supersedes a folder
+            // open (including one already in flight when Save As finished).
+            if state.folder_request.get() == workspace_request
+                && state.tree_refresh.get() == refresh
+                && state
+                    .root
+                    .with_untracked(|current| current.as_ref() == Some(&root))
+                && let Ok(Ok((_, entries))) = scanned
+            {
+                state.entries.set(entries);
+            }
+        });
+    }
+
+    /// Opens `path` in a tab, or activates the tab already showing it. The
+    /// path is registered in the one absolute spelling, so a relative start
+    /// path still matches the events of the directory watched for it.
+    pub fn open_file(&self, path: PathBuf) {
+        let path = absolute_path(path);
+        if let Some(tab) = self.tab_showing(&path) {
+            self.set_active(tab.id);
+            self.focus_editor();
+            return;
+        }
+
+        let state = self.clone();
+        self.spawn_task(async move {
+            let loaded = match blocking({
+                let path = path.clone();
+                move || {
+                    #[cfg(any(test, feature = "test-vault"))]
+                    crate::test_vault::wait_for_read(&path);
+                    let loaded = io::load(&path);
+                    #[cfg(any(test, feature = "test-vault"))]
+                    crate::test_vault::wait_for_commit(&path);
+                    loaded
+                }
+            })
+            .await
+            {
+                Ok(Ok(loaded)) => loaded,
+                Ok(Err(error)) => {
+                    state.notify_failure(crate::i18n::Key::OpenFailed, &error);
+                    return;
+                }
+                Err(error) => {
+                    state.notify_failure(crate::i18n::Key::OpenFailed, &error);
+                    return;
+                }
+            };
+            let opened = loaded.path.clone();
+            // Two quick opens of one path both pass the check above while
+            // their reads are in flight: the read that lands first owns the
+            // tab, and a later answer focuses it instead of inserting a
+            // duplicate no tree row could follow.
+            let existing = state.tab_showing_loaded(&loaded);
+            if let Some(tab) = existing {
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::note_duplicate_open(&opened);
+                state.set_active(tab.id);
+                state.focus_editor();
+                return;
+            }
+            state.add_tab(loaded);
+            state.record_usage(UsageEvent::ArtifactOpened);
+            state.notify_named(crate::i18n::Key::Opened, &opened);
+            state.focus_editor();
+        });
+    }
+
+    // The key covers the literal spelling, a symbolic link's resolved target
+    // and a target a read detected before the conflict resolved, so a file
+    // reached through a relative path, a link or its target is one tab. The
+    // match is by the exact spelling, so two files that differ only in case
+    // stay two tabs.
+    pub(super) fn tab_showing(&self, path: &Path) -> Option<Tab> {
+        let key = mt_core::workspace::normalize_path(path);
+        self.tabs
+            .get_untracked()
+            .iter()
+            .find(|tab| tab.reads_key_exactly(&key))
+            .cloned()
+    }
+
+    /// The tab already showing `loaded`: by the exact spelling of its path
+    /// or resolved target. A load expands its path to the file system's long
+    /// spelling, so an 8.3 short name meets the long form `canonicalize`
+    /// returns for a symbolic link's target.
+    pub(super) fn tab_showing_loaded(&self, loaded: &LoadedFile) -> Option<Tab> {
+        self.tab_showing(&loaded.path).or_else(|| {
+            loaded
+                .resolved_target()
+                .and_then(|target| self.tab_showing(target))
+        })
+    }
+
+    pub(crate) fn outside_folder(&self, tab: &Tab) -> bool {
+        tab.untitled
+            || self
+                .root
+                .with(|root| root.as_ref().is_none_or(|root| !tab.path.starts_with(root)))
+    }
+
+    /// Start an empty document that does not have a source file yet.
+    pub fn new_document(&self) {
+        self.add_untitled(String::new());
+    }
+
+    /// Create a document from the clipboard's text.
+    pub fn new_from_clipboard(&self) {
+        let state = self.clone();
+        self.spawn_task(async move {
+            let text = clipboard_string().await;
+            if text.trim().is_empty() {
+                state.notify_held(SharedString::from(
+                    crate::i18n::t(
+                        state.settings.get().language,
+                        crate::i18n::Key::ClipboardTextUnavailable,
+                    )
+                    .to_owned(),
+                ));
+                return;
+            }
+            state.add_untitled(text);
+            state.record_usage(UsageEvent::ArtifactPasted);
+        });
+    }
+
+    fn add_untitled(&self, text: String) {
+        let state = self.clone();
+        self.owner.run(move || state.add_untitled_inner(text));
+    }
+
+    /// The smallest free number, never the internal tab id (contract note,
+    /// decision 22).
+    pub(super) fn next_untitled(
+        &self,
+        language: Language,
+        exclude: Option<u64>,
+    ) -> (u64, SharedString) {
+        let used: HashSet<u64> = self
+            .tabs
+            .get()
+            .iter()
+            .filter(|tab| tab.untitled && Some(tab.id) != exclude)
+            .filter_map(|tab| untitled_number(&tab.title))
+            .collect();
+        let mut number = 1;
+        while used.contains(&number) {
+            number += 1;
+        }
+        (number, SharedString::from(copy::untitled(language, number)))
+    }
+
+    fn add_untitled_inner(&self, text: String) {
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
+        let path = PathBuf::from(format!("Untitled-{id}.md"));
+        let dirty = !text.is_empty();
+        let loaded = LoadedFile {
+            path: path.clone(),
+            text: text.clone(),
+            stamp: FileStamp {
+                modified: None,
+                len: 0,
+                digest: [0; 32],
+                object_id: None,
+            },
+            skill_origin: None,
+            newline: Newline::Lf,
+            had_bom: false,
+            encoding: encoding_rs::UTF_8,
+            decode_had_errors: false,
+            source_identity: SourceIdentity::Regular,
+        };
+        let (_, title) = self.next_untitled(self.settings.get().language, None);
+        let recovery_key = RecoveryKey::new_memory();
+        let text = signal(SharedString::from(text));
+        let watch = WatchIdentity::of(&path, None);
+        self.tabs.update(|tabs| {
+            tabs.push(Tab {
+                id,
+                path,
+                title,
+                text,
+                dirty: signal(dirty),
+                revision: signal(0),
+                pane: signal(self.chosen_pane.get()),
+                web_preference: signal(self.chosen_web.get()),
+                conflict: signal(false),
+                disk_missing: signal(false),
+                untitled: true,
+                recovery_key,
+                loaded: Rc::new(RefCell::new(loaded)),
+                watch: Rc::new(RefCell::new(watch)),
+                reload: Rc::new(Cell::new(0)),
+                disk_generation: Rc::new(Cell::new(0)),
+                detected_target: Rc::new(RefCell::new(None)),
+            });
+        });
+        if dirty {
+            self.note_edit(id);
+        }
+        self.set_active(id);
+        self.focus_editor();
+    }
+
+    pub(super) fn add_tab(&self, loaded: LoadedFile) -> u64 {
+        let id = self.add_tab_with(loaded, false);
+        // The watch is live now: re-read the document so a write between its
+        // opening read and this subscription (which leaves no event behind)
+        // still reloads it or raises the conflict. A restored buffer was
+        // never read from disk, and gets no re-check.
+        if let Some(tab) = self
+            .tabs
+            .get_untracked()
+            .into_iter()
+            .find(|tab| tab.id == id)
+        {
+            self.reload_after_subscribe(&tab);
+        }
+        id
+    }
+
+    pub(super) fn add_tab_with(&self, loaded: LoadedFile, dirty: bool) -> u64 {
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
+
+        let title = loaded
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Untitled")
+            .to_owned();
+        let text = signal(SharedString::from(loaded.text.clone()));
+        let path = loaded.path.clone();
+        let watch = WatchIdentity::of(&path, loaded.resolved_target());
+        let recovery_key = RecoveryKey::for_path(&path);
+        self.record_recent(&path, RecentTargetKind::File);
+        if dirty {
+            self.note_edit(id);
+        }
+        self.tabs.update(|tabs| {
+            tabs.push(Tab {
+                id,
+                path,
+                title: SharedString::from(title),
+                text,
+                dirty: signal(dirty),
+                revision: signal(0),
+                pane: signal(self.chosen_pane.get()),
+                web_preference: signal(self.chosen_web.get()),
+                conflict: signal(false),
+                disk_missing: signal(false),
+                untitled: false,
+                recovery_key,
+                loaded: Rc::new(RefCell::new(loaded)),
+                watch: Rc::new(RefCell::new(watch)),
+                reload: Rc::new(Cell::new(0)),
+                disk_generation: Rc::new(Cell::new(0)),
+                detected_target: Rc::new(RefCell::new(None)),
+            });
+        });
+        self.set_active(id);
+        self.sync_document_watches();
+        id
+    }
+
+    /// Reopen a Welcome recent target.
+    pub fn open_recent(&self, target: &RecentTarget) {
+        match target.kind {
+            RecentTargetKind::Workspace => self.open_folder(target.path.clone()),
+            RecentTargetKind::File => {
+                if let Some(parent) = target.path.parent() {
+                    self.open_folder(parent.to_path_buf());
+                }
+                self.open_file(target.path.clone());
+            }
+        }
+    }
+
+    pub fn open_bundled_sample(&self) {
+        let language = self.settings.get().language;
+        match crate::app_paths::bundled_sample_dir() {
+            Ok(directory) => self.open_folder(directory),
+            Err(error) => self.notify_error(copy::sample_unavailable(language, &error)),
+        }
+    }
+
+    pub fn remove_recent_target(&self, path: &Path) {
+        let mut settings = self.settings.get();
+        if settings.remove_recent_target(path) {
+            self.settings.set(settings);
+            let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
+        }
+    }
+
+    fn record_recent(&self, path: &Path, kind: RecentTargetKind) {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| path.display().to_string());
+        self.settings.update(|settings| {
+            settings.record_recent_target(RecentTarget::new(path.to_path_buf(), kind, name));
+        });
+        let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
+    }
+
+    /// Search the workspace's documents for `text`. Runs the walk and the
+    /// reads on a blocking thread; the result is content, never a file write.
+    pub fn run_search(&self, text: &str) {
+        let query = Query::new(text.to_owned());
+        let request = self.search_request.get().wrapping_add(1);
+        self.search_request.set(request);
+        let Some(root) = self.root.get() else {
+            // Nothing ran: the palette must not read as an empty result set.
+            self.notify_held(SharedString::from(copy::search_needs_folder(
+                self.settings.get().language,
+            )));
+            return;
+        };
+        self.search_ran.set(true);
+        self.search_results.set(Vec::new());
+        self.search_truncated.set(false);
+        if !query.is_runnable() {
+            self.search_busy.set(false);
+            return;
+        }
+        self.search_busy.set(true);
+        let state = self.clone();
+        self.spawn_task(async move {
+            let result = blocking(move || {
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::wait_for_read(&root);
+                let paths = search::document_paths(&root);
+                let mut results = search::Results::default();
+                search::search_files(&paths, &query, search::DEFAULT_LIMIT, &mut results);
+                results
+            })
+            .await;
+            if state.search_request.get() != request {
+                #[cfg(any(test, feature = "test-vault"))]
+                note_superseded_search();
+                return;
+            }
+            state.search_busy.set(false);
+            match result {
+                Ok(results) => {
+                    let hits = results
+                        .matches
+                        .iter()
+                        .map(|hit| SearchHit {
+                            path: hit.path.as_ref().clone(),
+                            label: format!(
+                                "{}:{}:{}  {}",
+                                hit.path.display(),
+                                hit.line,
+                                hit.column,
+                                hit.line_text.trim()
+                            ),
+                        })
+                        .collect();
+                    state.search_results.set(hits);
+                    state.search_truncated.set(results.truncated);
+                }
+                Err(error) => state.notify_error(format!("Search failed: {error}")),
+            }
+        });
+    }
+
+    pub fn clear_search(&self) {
+        self.search_request
+            .set(self.search_request.get().wrapping_add(1));
+        self.search_busy.set(false);
+        self.search_query.set(String::new());
+        self.search_results.set(Vec::new());
+        self.search_ran.set(false);
+        self.search_truncated.set(false);
+    }
+}

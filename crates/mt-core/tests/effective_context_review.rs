@@ -5,7 +5,7 @@ use mt_core::agent_artifacts::context::{
     ResolutionStatus, ResolvedContext, SourceOccurrence,
 };
 use mt_core::agent_artifacts::skill::Origin;
-use mt_core::credentials::{CredentialError, CredentialVault, Secret, SecureCredentialStore};
+use mt_core::credentials::CredentialVault;
 use mt_core::model::{
     ConsentCapability, ConsentDecision, ConsentError, EndpointIdentity, EndpointLocation,
     ModelOperation, OutboundScopeKind, Provider,
@@ -18,31 +18,12 @@ use mt_core::review::provider::{
 };
 use mt_core::review::{
     ArtifactLens, ByteRange, ReviewModelOutput, ReviewRequest, ReviewScope, ReviewSections,
-    ReviewSource, ReviewValidationError, SkillPackage, SkillPackageFile, SkillPackageOmission,
-    SourceAnchor, SourceLocation, SourceSnapshot,
+    ReviewSource, ReviewValidationError, SkillPackage, SkillPackageFile, SourceAnchor,
+    SourceLocation, SourceSnapshot,
 };
 use mt_core::settings::SettingsData;
+use mt_core::test_support::credentials::FakeCredentialStore;
 use sha2::{Digest as _, Sha256};
-
-struct EmptyStore;
-
-impl SecureCredentialStore for EmptyStore {
-    fn is_supported(&self) -> bool {
-        true
-    }
-
-    fn read(&self, _: &str) -> Result<Option<Secret>, CredentialError> {
-        Ok(None)
-    }
-
-    fn write(&self, _: &str, _: &Secret) -> Result<(), CredentialError> {
-        Ok(())
-    }
-
-    fn delete(&self, _: &str) -> Result<(), CredentialError> {
-        Ok(())
-    }
-}
 
 fn resolved() -> ResolvedContext {
     let base = std::env::current_dir().unwrap();
@@ -128,41 +109,11 @@ fn context_request(context: &ResolvedContext, indices: &[usize]) -> ReviewReques
 }
 
 fn skill_request() -> ReviewRequest {
-    let raw = vec![0xff, 0x00, 0x80];
-    ReviewRequest::agent_skill(
-        SkillPackage::new(
-            vec![
-                SkillPackageFile::text("SKILL.md", "entrypoint old", "entrypoint").unwrap(),
-                SkillPackageFile::text(
-                    "references/support.md",
-                    "supporting-sentinel",
-                    "supporting context",
-                )
-                .unwrap(),
-                SkillPackageFile::binary_raw(
-                    "assets/raw.bin",
-                    raw.clone(),
-                    format!("{:x}", Sha256::digest(raw)),
-                    "explicit raw selection",
-                )
-                .unwrap(),
-                SkillPackageFile::binary_metadata(
-                    "assets/default.bin",
-                    7,
-                    "11".repeat(32),
-                    "binary metadata only",
-                )
-                .unwrap(),
-            ],
-            vec![
-                SkillPackageOmission::symlink("links/outside.md", "outside authenticated root")
-                    .unwrap(),
-            ],
-        )
-        .unwrap(),
+    mt_core::test_support::fixtures::skill_request(
+        "supporting-sentinel",
         SourceSnapshot::new(7, 3),
+        None,
     )
-    .unwrap()
 }
 
 fn skill_context_request(context: &ResolvedContext) -> ReviewRequest {
@@ -176,7 +127,7 @@ fn prepared(provider: Provider, base_url: &str) -> PreparedReview {
     settings.model_provider = provider.key().to_owned();
     settings.model_name = "context-review-fixture".to_owned();
     settings.model_base_url = base_url.to_owned();
-    let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+    let vault = CredentialVault::with_store(Arc::new(FakeCredentialStore::default()));
     let endpoint = EndpointIdentity::parse(provider, Some(base_url)).unwrap();
     vault
         .replace_session(

@@ -10,6 +10,7 @@ pub mod credentials;
 pub mod diagnostic;
 pub mod document;
 mod fs_primitives;
+pub mod hex;
 pub mod model;
 mod process_lock;
 pub mod recovery;
@@ -21,6 +22,8 @@ pub mod settings;
 mod test_faults;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_probe;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod text_diff;
 pub mod translate;
 pub mod usage;
