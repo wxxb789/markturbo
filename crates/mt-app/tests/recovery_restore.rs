@@ -155,8 +155,11 @@ fn recovery_actions_stay_pressable_at_narrow_widths() {
 
         let column = bounds(&app, "column");
         let source = bounds(&app, "stage-source");
-        let visible_right =
+        let mut visible_right =
             (column.origin.x.0 + column.size.width.0).min(source.origin.x.0 + source.size.width.0);
+        if split {
+            visible_right = visible_right.min(bounds(&app, "stage-dock").origin.x.0);
+        }
         for id in ["recovery-restore-0", "recovery-discard-0"] {
             let selector = format!("id:{id}");
             let named = app.screen().id(&selector).expect("the action is mounted");

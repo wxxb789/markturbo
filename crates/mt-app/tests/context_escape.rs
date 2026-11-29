@@ -195,6 +195,7 @@ fn escape_cancels_a_translation_in_flight_before_closing_context() {
         .recv_timeout(Duration::from_secs(10))
         .expect("the late answer was read");
     app.settle();
+    app.idle(Duration::from_millis(500)).expect("quiesce");
     assert!(
         !app.shows("你好"),
         "the late translation was applied: {:?}",
@@ -230,6 +231,7 @@ fn an_editor_selection_collapses_before_escape_cancels_a_translation() {
         .recv_timeout(Duration::from_secs(10))
         .expect("the late answer was read");
     app.settle();
+    app.idle(Duration::from_millis(500)).expect("quiesce");
     assert!(
         !app.shows("你好"),
         "the late translation was applied: {:?}",

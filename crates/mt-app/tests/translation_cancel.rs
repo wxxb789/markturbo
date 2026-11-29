@@ -89,6 +89,7 @@ fn escape_discards_a_late_translation() {
         .recv_timeout(Duration::from_secs(10))
         .expect("the late answer was read");
     app.settle();
+    app.idle(Duration::from_millis(500)).expect("quiesce");
     assert!(
         !app.shows("你好"),
         "the late translation was discarded: {:?}",

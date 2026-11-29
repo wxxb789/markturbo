@@ -85,7 +85,9 @@ fn usage_metrics_consent_inspection_export_clear_and_localization() {
         "chosen-summary",
         config_path.as_str(),
     ];
-    for value in [&exported, &json] {
+    let store_after_export: serde_json::Value =
+        serde_json::from_str(&raw_store).expect("the store stays JSON");
+    for value in [&exported, &store_after_export] {
         assert_no_string_contains(value, &excluded);
     }
     app.press("id:usage-off").expect("disable recording");
@@ -157,6 +159,7 @@ fn usage_metrics_consent_inspection_export_clear_and_localization() {
     );
     let held: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&held_export).unwrap()).unwrap();
+    assert_no_string_contains(&held, &excluded);
     let days = held["days"].as_object().expect("the exported days");
     assert_eq!(days.len(), 1, "the export carries one day");
     let day = days.values().next().unwrap();

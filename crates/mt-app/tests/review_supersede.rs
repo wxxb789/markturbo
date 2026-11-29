@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc;
 use std::time::Duration;
 
 mod support;
@@ -28,6 +29,7 @@ fn a_second_review_replaces_the_loading_state_of_the_first() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
     let review_text = output.to_string();
+    let (release_response, response_waiting) = mpsc::channel();
     std::thread::spawn(move || {
         let Ok((mut stream, _)) = listener.accept() else {
             return;
@@ -35,7 +37,9 @@ fn a_second_review_replaces_the_loading_state_of_the_first() {
         let _ = read_http_body(&mut stream);
         // The answer is held back: the loading line must be up while the test
         // prepares the next review.
-        std::thread::sleep(Duration::from_millis(2500));
+        response_waiting
+            .recv_timeout(Duration::from_secs(20))
+            .expect("release the superseded answer");
         write_review_json(&mut stream, &review_text);
     });
 
@@ -84,12 +88,18 @@ fn a_second_review_replaces_the_loading_state_of_the_first() {
 
     // The superseded answer arrives (the loopback held it back) and changes
     // nothing: no result, and the new disclosure still waits.
+    release_response
+        .send(())
+        .expect("release the superseded answer");
     support::wait_for_marker(
         &mut app,
         "the superseded answer to reach its generation check",
         Duration::from_secs(10),
         |_| superseded_checked.load(std::sync::atomic::Ordering::SeqCst),
     );
+    // The task runs on the engine thread: the flush is handled after the
+    // current turn, so the result branch has decided before the assertions.
+    app.settle();
     let ids: Vec<String> = app
         .screen()
         .layout_nodes()
