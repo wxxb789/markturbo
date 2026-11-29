@@ -5,9 +5,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Root};
-use nsh_testing::Headless;
-
 mod support;
 
 #[test]
@@ -32,7 +29,7 @@ fn translation_requires_consent_and_quit_saves_updates_received_during_its_dialo
     });
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     let other = dir.path().join("other.md");
     std::fs::write(&document, "# Hello\n").expect("write fixture");
@@ -44,27 +41,15 @@ fn translation_requires_consent_and_quit_saves_updates_received_during_its_dialo
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"translation-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\ntranslate-to = \"zh\"\n"
         ),
     )
     .expect("write settings");
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
+    let mut app = fixture.start_with(support::Start::new().open(&document));
     app.set_viewport(nsh_core::Size::new(
         nsh_engine::Points(1280.0),
         nsh_engine::Points(800.0),

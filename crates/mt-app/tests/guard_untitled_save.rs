@@ -4,9 +4,6 @@
 
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
-
 mod support;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -14,25 +11,11 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 #[test]
 fn saving_an_untitled_close_guard_finishes_or_reports() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
-
-    // SAFETY: this binary has one test, and it starts one app at a time.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
+    let fixture = support::AppFixture::new();
 
     let destination = dir.path().join("saved-draft.md");
     {
-        let mut app =
-            Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-        app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-            .expect("wide viewport");
+        let mut app = fixture.start();
         app.wait_for("id:welcome").expect("welcome");
         app.press("label:New file").expect("new draft");
         app.wait_for("label:Markdown source")
@@ -74,14 +57,7 @@ fn saving_an_untitled_close_guard_finishes_or_reports() {
     // A failure keeps the guard open with the reason that failed it.
     let open = dir.path().join("open.md");
     std::fs::write(&open, "# Open\n").expect("write the open file");
-    // SAFETY: the previous app has stopped; this test binary is alone.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &open);
-    }
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().open(&open));
     app.wait_for("label:Markdown source")
         .expect("the open file's editor");
     app.press("id:title-settings").expect("open the menu");

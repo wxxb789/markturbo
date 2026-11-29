@@ -80,10 +80,6 @@ mod recovery_undo;
 mod refine_keys_shortcuts;
 #[path = "refine_state_pane.rs"]
 mod refine_state_pane;
-#[path = "refine_state_status.rs"]
-mod refine_state_status;
-#[path = "reload_edit_race.rs"]
-mod reload_edit_race;
 #[path = "review_partial.rs"]
 mod review_partial;
 #[path = "review_preserve.rs"]

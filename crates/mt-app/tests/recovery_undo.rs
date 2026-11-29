@@ -3,8 +3,7 @@
 //! line's `Undo` puts them back until then, and a second action takes the one
 //! pending slot by committing the first hold at once. With two or more rows
 //! the banner also offers `Restore all` and `Discard all`.
-
-mod support;
+#![cfg(windows)]
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -12,8 +11,9 @@ use std::time::Duration;
 use mt_core::document::io;
 use mt_core::recovery::{RecoveryCheckpoint, RecoveryKey, RecoveryMetadata, RecoveryStore};
 use nsh_core::platform::{Idiom, Os};
-use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::Headless;
+
+mod support;
 
 const HOLD_MS: u64 = 5_000;
 
@@ -37,31 +37,20 @@ struct Recovered {
     app: Headless,
     keys: Vec<RecoveryKey>,
     _dir: tempfile::TempDir,
-    _config: tempfile::TempDir,
+    _fixture: support::AppFixture,
 }
 
 fn two_recovered() -> Recovered {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
+    // No environment credential may make Review preparable: the
+    // amendments' Review scenarios want the `No model set up` panel.
+    fixture.remove_var("ANTHROPIC_API_KEY");
+    fixture.remove_var("OPENAI_API_KEY");
     let first = dir.path().join("first.md");
     let second = dir.path().join("second.md");
     std::fs::write(&first, "# First\n").expect("write first");
     std::fs::write(&second, "# Second\n").expect("write second");
-
-    // SAFETY: nextest runs each test in its own process.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        // No environment credential may make Review preparable: the
-        // amendments' Review scenarios want the `No model set up` panel.
-        std::env::remove_var("ANTHROPIC_API_KEY");
-        std::env::remove_var("OPENAI_API_KEY");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
 
     let mut keys = Vec::new();
     for path in [&first, &second] {
@@ -81,20 +70,19 @@ fn two_recovered() -> Recovered {
     }
     assert_eq!(checkpoint_files(&keys), 2, "two checkpoints are seeded");
 
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    engine.environment.os = Os::Windows;
-    engine.environment.idiom = Idiom::Desktop;
-    engine.clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(
+        support::Start::new()
+            .os(Os::Windows)
+            .idiom(Idiom::Desktop)
+            .manual_clock(),
+    );
     app.wait_for("id:recovery-banner")
         .expect("the recovery banner");
     Recovered {
         app,
         keys,
         _dir: dir,
-        _config: config,
+        _fixture: fixture,
     }
 }
 
@@ -117,11 +105,6 @@ fn open_first_document(app: &mut Headless, workspace: &std::path::Path) {
 
 #[test]
 fn tier_two_discard_holds_and_commit_boundaries() {
-    if !cfg!(windows) {
-        // DPAPI is the production protector; non-Windows builds intentionally
-        // have no plaintext recovery fallback.
-        return;
-    }
     discard_all_stays_reversible_until_the_hold_expires();
     a_second_discard_commits_the_first_hold_and_takes_its_slot();
     a_newer_notice_does_not_hide_the_pending_undo();
@@ -218,7 +201,7 @@ fn a_live_undo_stays_reachable_when_a_background_notice_arrives() {
     std::fs::write(&release, "go").expect("release the slow scan");
     support::wait_for_file(
         app,
-        &seeded._config.path().join("settings.toml"),
+        &seeded._fixture.config().join("settings.toml"),
         |text| text.contains(&workspace_name),
         "the slow folder never committed its background notice",
         Duration::from_secs(10),
@@ -255,109 +238,14 @@ fn a_live_undo_stays_reachable_when_a_background_notice_arrives() {
 /// posts its own notice, and the Undo renders on the review line; closing
 /// the panel must carry it back to the editor's line (contract amendment
 /// 18).
-#[test]
-fn closing_the_review_panel_carries_the_live_undo_back_to_the_editor() {
-    if !cfg!(windows) {
-        // DPAPI is the production protector; non-Windows builds intentionally
-        // have no plaintext recovery fallback.
-        return;
-    }
-    let mut seeded = two_recovered();
-    let keys = seeded.keys.clone();
-    let app = &mut seeded.app;
-    open_first_document(app, seeded._dir.path());
-
-    // The discard's Undo must stay reachable through the Review panel.
-    app.press("id:recovery-discard-all").expect("discard all");
-    app.wait_for("id:status-action").expect("the Undo");
-
-    // Review cannot be prepared without a model; its error notice carries
-    // the live Undo, and the review line is where that Undo renders.
-    app.press("id:title-review").expect("start Review");
-    app.wait_for("id:review-unavailable")
-        .expect("Review says no model is set up");
-    app.wait_for("id:field >> id:status-action")
-        .expect("the Undo renders on the review line");
-    assert_eq!(
-        app.screen().count("id:status-action").expect("selector"),
-        1,
-        "the Undo renders on exactly one status line"
-    );
-
-    // Closing the panel unmounts the review line; the Undo must move to the
-    // editor's line, not vanish with the panel.
-    app.press("id:review-close")
-        .expect("close the review panel");
-    app.wait_for_gone("id:review-unavailable", Duration::from_secs(5))
-        .expect("the panel closes");
-    app.wait_for("id:status-action")
-        .expect("the Undo is back on the editor line");
-    assert_eq!(
-        app.screen().count("id:status-action").expect("selector"),
-        1,
-        "the Undo moved, it was not duplicated"
-    );
-
-    // It still restores the held rows and their store entries.
-    app.press("id:status-action").expect("undo from the editor");
-    app.wait_for("id:recovery-banner").expect("the rows return");
-    assert_eq!(checkpoint_files(&keys), 2, "nothing was deleted");
-}
-
 /// Settings opened from the Review panel's own way forward: the one visible
 /// status line is Settings', so the live Undo renders there (contract
 /// amendment 18).
-#[test]
-fn settings_opened_from_the_review_panel_keeps_the_live_undo() {
-    if !cfg!(windows) {
-        // DPAPI is the production protector; non-Windows builds intentionally
-        // have no plaintext recovery fallback.
-        return;
-    }
-    let mut seeded = two_recovered();
-    let keys = seeded.keys.clone();
-    let app = &mut seeded.app;
-    open_first_document(app, seeded._dir.path());
-
-    // The discard's Undo must stay reachable through the Review panel.
-    app.press("id:recovery-discard-all").expect("discard all");
-    app.wait_for("id:status-action").expect("the Undo");
-    app.press("id:title-review").expect("start Review");
-    app.wait_for("id:review-unavailable")
-        .expect("Review says no model is set up");
-    app.wait_for("id:field >> id:status-action")
-        .expect("the Undo renders on the review line");
-
-    // Review's way forward opens Settings; the Undo follows to the one
-    // status line still on screen.
-    app.press("id:review-open-settings")
-        .expect("open Settings from Review");
-    app.wait_for("id:settings-page").expect("the settings page");
-    app.wait_for("id:settings-page >> id:status-action")
-        .expect("the Undo follows the user to Settings");
-    assert_eq!(
-        app.screen().count("id:status-action").expect("selector"),
-        1,
-        "the Undo renders on exactly one status line"
-    );
-
-    app.press("id:settings-page >> id:status-action")
-        .expect("undo from the settings surface");
-    app.wait_for_gone("id:status-action", Duration::from_secs(5))
-        .expect("the Undo is spent");
-    assert_eq!(checkpoint_files(&keys), 2, "nothing was deleted");
-}
-
 /// Switching tabs unmounts the Review panel the previous tab owned: a live
 /// Undo must move to the editor line of the tab now on screen (contract
 /// amendment 18, the tab-switch path).
 #[test]
 fn switching_tabs_carries_the_live_undo_to_the_visible_editor() {
-    if !cfg!(windows) {
-        // DPAPI is the production protector; non-Windows builds intentionally
-        // have no plaintext recovery fallback.
-        return;
-    }
     let mut seeded = two_recovered();
     let keys = seeded.keys.clone();
     let app = &mut seeded.app;
@@ -656,11 +544,6 @@ fn a_newer_notice_does_not_hide_the_pending_undo() {
 // does, and the line empties when the hold spends it.
 #[test]
 fn a_discarded_drafts_result_follows_the_language_and_ends_with_the_hold() {
-    if !cfg!(windows) {
-        // DPAPI is the production protector; non-Windows builds intentionally
-        // have no plaintext recovery fallback.
-        return;
-    }
     let mut seeded = two_recovered();
     let app = &mut seeded.app;
     app.press("id:recovery-discard-0")

@@ -9,35 +9,19 @@
 use std::io::Write;
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
+mod support;
 
 #[test]
 fn external_change_shows_conflict_resolution() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let path = dir.path().join("AGENTS.md");
     let mut file = std::fs::File::create(&path).expect("create fixture");
     // The same length as the external rewrite below.
     writeln!(file, "# Original header").expect("write fixture");
     drop(file);
 
-    // SAFETY: this binary has one test, so no other test reads the
-    // environment concurrently.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &path);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().open(&path));
     app.wait_for("label:Markdown source")
         .expect("source editor");
     app.type_text("label:Markdown source", "\n\nLocal edit.")

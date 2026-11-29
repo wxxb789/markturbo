@@ -11,7 +11,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 
 mod support;
@@ -46,7 +45,7 @@ fn the_slot_keeps_a_reviewed_tab_that_is_not_on_screen() {
     });
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let startup = dir.path().join("b.md");
     let reviewed = dir.path().join("a.md");
     let later = dir.path().join("c.md");
@@ -60,27 +59,15 @@ fn the_slot_keeps_a_reviewed_tab_that_is_not_on_screen() {
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\n"
         ),
     )
     .expect("write settings");
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &startup);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
+    let mut app = fixture.start_with(support::Start::new().open(&startup));
     app.set_viewport(nsh_core::Size::new(
         nsh_engine::Points(1440.0),
         nsh_engine::Points(900.0),

@@ -7,9 +7,6 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Root};
-use nsh_testing::Headless;
-
 mod support;
 
 const SKILL: &str = "---\nname: tool\ndescription: Runs the tool.\n---\n# Tool\n\nFollow [the guide](references/guide.md).\n";
@@ -48,7 +45,7 @@ fn a_package_missing_a_referenced_file_is_reviewed_as_partial() {
     });
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let skill_root = dir.path().join("tool");
     std::fs::create_dir_all(skill_root.join("references")).expect("skill directory");
     let skill = skill_root.join("SKILL.md");
@@ -60,27 +57,15 @@ fn a_package_missing_a_referenced_file_is_reviewed_as_partial() {
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\n"
         ),
     )
     .expect("write settings");
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &skill);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
+    let mut app = fixture.start_with(support::Start::new().open(&skill));
     app.set_viewport(nsh_core::Size::new(
         nsh_engine::Points(1280.0),
         nsh_engine::Points(800.0),

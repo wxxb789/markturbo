@@ -5,9 +5,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Root};
-use nsh_testing::Headless;
-
 mod support;
 
 #[test]
@@ -43,7 +40,7 @@ fn a_second_review_replaces_the_loading_state_of_the_first() {
     });
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     std::fs::write(&document, "# Plan\nA document under review.\n").expect("write fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
@@ -53,27 +50,15 @@ fn a_second_review_replaces_the_loading_state_of_the_first() {
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\n"
         ),
     )
     .expect("write settings");
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
+    let mut app = fixture.start_with(support::Start::new().open(&document));
     app.set_viewport(nsh_core::Size::new(
         nsh_engine::Points(1280.0),
         nsh_engine::Points(800.0),
@@ -83,6 +68,11 @@ fn a_second_review_replaces_the_loading_state_of_the_first() {
         .expect("source editor");
     app.press("id:title-review").expect("open Review");
     app.wait_for("id:consent-card").expect("Review disclosure");
+    let superseded_checked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let checked = superseded_checked.clone();
+    mt_app::test_vault::on_review_generation_checked(move || {
+        checked.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
     support::hold_send(&mut app);
     app.wait_for("id:review-cancel").expect("the loading line");
 
@@ -94,8 +84,12 @@ fn a_second_review_replaces_the_loading_state_of_the_first() {
 
     // The superseded answer arrives (the loopback held it back) and changes
     // nothing: no result, and the new disclosure still waits.
-    app.wait(Duration::from_millis(3200))
-        .expect("the superseded answer lands");
+    support::wait_for_marker(
+        &mut app,
+        "the superseded answer to reach its generation check",
+        Duration::from_secs(10),
+        |_| superseded_checked.load(std::sync::atomic::Ordering::SeqCst),
+    );
     let ids: Vec<String> = app
         .screen()
         .layout_nodes()

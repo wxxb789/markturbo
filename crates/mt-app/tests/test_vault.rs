@@ -2,8 +2,7 @@
 //! stored through Settings lands in the test build's in-memory store. A test
 //! build is refused by the shipped binary's start gate.
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
+mod support;
 
 /// The start gate refuses a `test-vault` build: the copy `cargo test` leaves
 /// in `target/<profile>/` keeps keys in memory only, and must never pass for
@@ -23,12 +22,12 @@ fn the_binary_refuses_the_test_vault_feature() {
 
 #[test]
 fn a_key_stored_through_settings_lands_in_the_test_store() {
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let base_url = "http://127.0.0.1:9/v1";
     // A custom endpoint with no environment identity: the status comes from
     // the store alone.
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!("model-provider = \"openai-chat\"\nmodel-base-url = \"{base_url}\"\n"),
     )
     .expect("write settings");
@@ -41,20 +40,7 @@ fn a_key_stored_through_settings_lands_in_the_test_store() {
     .to_string();
     assert_eq!(mt_app::test_vault::stored(&target), None);
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start();
     app.wait_for("id:shell").expect("shell");
     app.press("id:title-settings").expect("open the menu");
     app.press("id:title-menu-settings").expect("open settings");
