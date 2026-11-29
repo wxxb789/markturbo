@@ -10,6 +10,33 @@ from typing import Any
 HASH = "a" * 64
 
 
+PLAINTEXT_CREDENTIAL_KEYS = frozenset({"api-key", "translate-api-key"})
+
+
+def plaintext_credential_keys(document: Any) -> frozenset[str]:
+    """Every recognized plaintext credential key a parsed document carries,
+    at any depth. `translate-api-key` is the legacy credential field
+    `crates/mt-core/src/settings.rs` reads; `api-key` is the generic name the
+    keyless-profile assertion has always rejected."""
+    found: set[str] = set()
+    stack: list[Any] = [document]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, dict):
+            found.update(value.keys() & PLAINTEXT_CREDENTIAL_KEYS)
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+    return frozenset(found)
+
+
+def require_no_plaintext_credentials(document: Any) -> None:
+    """Fail when a parsed settings document carries a plaintext credential."""
+    found = plaintext_credential_keys(document)
+    if found:
+        raise AssertionError(f"plaintext credential keys present: {sorted(found)}")
+
+
 def fingerprint(value: bytes) -> dict[str, int | str]:
     return {"byte_count": len(value), "sha256": hashlib.sha256(value).hexdigest()}
 

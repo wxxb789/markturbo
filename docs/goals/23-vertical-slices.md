@@ -45,6 +45,10 @@ Ordering: this goal starts after Goal 22 lane 22-B merges, and Goal 21 starts af
 5. **Translation's model stays.** One global dispatcher for the API request (at most one in flight). Results are bound
    to their origin tab and are independent per tab. A3's state machine keeps exactly this split.
 6. **CI does not run the native harness unit tier.**
+7. **Every candidate is in scope (2026-11-28).** The owner chose all 48 improvements in the review (A1–A48),
+   including the Speculative A26, A46 and A48 and every Low-harm item. A candidate leaves scope only when evidence
+   shows it would change behaviour or break an invariant. Such a candidate is recorded with that evidence in the
+   findings document.
 
 ## Done when
 
@@ -58,7 +62,10 @@ Ordering: this goal starts after Goal 22 lane 22-B merges, and Goal 21 starts af
 2. **Live bugs fixed first, each with a test that fails before its fix:**
    - A1: the shared timer global slot;
    - A8: the search ticket;
-   - A9: the atomic `settings.toml` write;
+   - A9, the atomic `settings.toml` write, is deferred by owner decision (2026-11-29). An atomic replace lost the
+     file's ACL, POSIX ACL, symlink and backup semantics, and its staged copy held the legacy plaintext key. The
+     in-place write stays, and its torn-write risk is an accepted residual in `docs/TODO.md`. A9 returns after the
+     legacy plaintext key is migrated out of `settings.toml`;
    - A28: the two vacuous privacy assertions;
    - A5: the `close_tab_now` leak.
 3. **Slices exist.**
@@ -115,7 +122,8 @@ the slice layout of decision 2.
 | T app integration tests | `mt-app/tests/**`, `test_vault.rs`, `test_env.rs` | delete the fragile tests, A28 (usage), A32 |
 | P Python tooling | `scripts/**` | delete the fragile tests, A39, A31, A29, A40, A41 |
 
-Waves 2 and 3 follow the findings document.
+Waves 2 and 3 follow the findings document. A48, which the findings document does not place in a wave, joins lane U
+in wave 3, after A26.
 
 The conductor owns `docs/architecture.md` (the slice map) and `CONCEPTS.md`.
 

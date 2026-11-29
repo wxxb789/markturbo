@@ -7,8 +7,7 @@
 
 use std::{
     collections::BTreeMap,
-    fmt,
-    io::{self, Write},
+    fmt, io,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -21,6 +20,7 @@ pub const USAGE_SCHEMA_VERSION: u32 = 1;
 pub const RETENTION_DAYS: u64 = 180;
 const SECONDS_PER_DAY: u64 = 86_400;
 const STAGING_PREFIX: &str = ".markturbo-usage-";
+const EXPORT_STAGING_PREFIX: &str = ".markturbo-export-";
 const STAGING_SUFFIX: &str = ".tmp";
 
 /// UTC day index. Times before the Unix epoch are placed in day zero.
@@ -366,12 +366,20 @@ impl UsageStore {
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        temporary.write_all(&bytes)?;
-        temporary.as_file().sync_all()?;
-        temporary
-            .persist_noclobber(destination)
-            .map_err(|error| UsageError::from(error.error))?;
+        let mut staged = crate::atomic_file::StagedFile::create_in(
+            parent,
+            EXPORT_STAGING_PREFIX,
+            STAGING_SUFFIX,
+        )?;
+        staged.write_all(&bytes)?;
+        #[cfg(test)]
+        crate::test_faults::fire_with(
+            &crate::test_faults::ATOMIC_WRITE_STAGED,
+            staged.path().to_path_buf(),
+            Ok(()),
+        )?;
+        staged.sync_all()?;
+        staged.persist_noclobber(destination)?;
         Ok(())
     }
 
@@ -427,12 +435,12 @@ impl UsageStore {
         Self::save(path, &aggregate)
     }
 
-    fn lock_settings_writes(&self) -> io::Result<crate::settings::SettingsWriteGuard> {
+    fn lock_settings_writes(&self) -> io::Result<crate::process_lock::Guard> {
         #[cfg(test)]
         if let Some(path) = self.consent_path.as_deref() {
-            return crate::settings::lock_settings_writes_for_path(path);
+            return crate::process_lock::settings_write_for_path(path);
         }
-        crate::settings::lock_settings_writes()
+        crate::process_lock::settings_write()
     }
 
     fn persisted_consent(&self) -> bool {
@@ -492,16 +500,12 @@ impl UsageStore {
         let parent = path.parent().ok_or(UsageError::DataDirectoryUnavailable)?;
         std::fs::create_dir_all(parent)?;
         Self::clear_staging(parent)?;
-        let mut temporary = tempfile::Builder::new()
-            .prefix(STAGING_PREFIX)
-            .suffix(STAGING_SUFFIX)
-            .tempfile_in(parent)?;
-        serde_json::to_writer_pretty(&mut temporary, aggregate)
+        let mut staged =
+            crate::atomic_file::StagedFile::create_in(parent, STAGING_PREFIX, STAGING_SUFFIX)?;
+        serde_json::to_writer_pretty(staged.as_file_mut(), aggregate)
             .map_err(|_| UsageError::InvalidStore)?;
-        temporary.as_file().sync_all()?;
-        temporary
-            .persist(path)
-            .map_err(|error| UsageError::from(error.error))?;
+        staged.sync_all()?;
+        staged.persist(path)?;
         Ok(())
     }
 }
