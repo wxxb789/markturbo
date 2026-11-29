@@ -1,0 +1,211 @@
+use super::*;
+
+/// Whether a Review-unavailable reason stays with the tab that failed.
+static REVIEW_UNAVAILABLE_TABS: std::sync::Mutex<Option<(bool, bool, bool)>> =
+    std::sync::Mutex::new(None);
+
+#[component]
+fn ReviewUnavailablePerTabProbe() -> impl IntoElement {
+    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    state.new_document();
+    let a = state.active.get().expect("A");
+    state.set_review_unavailable(ReviewUnavailable::NotSetUp);
+    state.new_document();
+    let b = state.active.get().expect("B");
+    let other_clean = state.review_unavailable.get().is_none();
+    state.set_review_unavailable(ReviewUnavailable::Unpreparable);
+    state.set_active(a);
+    let a_reason = state.review_unavailable.get() == Some(ReviewUnavailable::NotSetUp);
+    state.set_active(b);
+    let b_reason = state.review_unavailable.get() == Some(ReviewUnavailable::Unpreparable);
+    *REVIEW_UNAVAILABLE_TABS.lock().expect("the outcome") = Some((other_clean, a_reason, b_reason));
+    view()
+}
+
+#[test]
+fn a_review_unavailable_reason_stays_with_its_tab() {
+    let mut app =
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ReviewUnavailablePerTabProbe,
+        >()))
+        .expect("start the probe");
+    app.first_render().expect("render the probe");
+    let (other_clean, a_reason, b_reason) = REVIEW_UNAVAILABLE_TABS
+        .lock()
+        .expect("the outcome")
+        .take()
+        .expect("the probe ran");
+    assert!(other_clean, "a new tab starts with no failure of another");
+    assert!(a_reason, "returning to A shows A's own reason");
+    assert!(b_reason, "B keeps its own reason");
+}
+
+static CLOSED_TAB_SESSION: std::sync::Mutex<Option<(bool, bool)>> = std::sync::Mutex::new(None);
+
+#[component]
+fn ClosedTabSessionProbe() -> impl IntoElement {
+    let state = AppState::new();
+    state.new_document();
+    let a = state.active.get().expect("A");
+    state.write_revision_session(
+        a,
+        RevisionSession {
+            status: Some(SharedString::from("A's revision")),
+            ..RevisionSession::default()
+        },
+    );
+    state.new_document();
+    let b = state.active.get().expect("B");
+    state.set_active(a);
+    state.close_tab_now(a);
+    let still_stored = state.revision_sessions.borrow().contains_key(&a);
+    *CLOSED_TAB_SESSION.lock().expect("the outcome") =
+        Some((still_stored, state.active.get() == Some(b)));
+    view()
+}
+
+#[test]
+fn closing_a_tab_releases_its_revision_session() {
+    let mut app =
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ClosedTabSessionProbe,
+        >()))
+        .expect("start the probe");
+    app.first_render().expect("render the probe");
+    let (still_stored, active_b) = CLOSED_TAB_SESSION
+        .lock()
+        .expect("the outcome")
+        .take()
+        .expect("the probe ran");
+    assert!(
+        !still_stored,
+        "the closed tab's Revision session stayed in the store"
+    );
+    assert!(active_b, "the other tab became active");
+}
+
+static CLOSED_ACTIVE_TAB_OPEN_REVIEW: std::sync::Mutex<Option<(bool, bool)>> =
+    std::sync::Mutex::new(None);
+
+#[component]
+fn ClosedActiveTabOpenReviewProbe() -> impl IntoElement {
+    let state = AppState::new();
+    state.new_document();
+    let mut sizes = Vec::new();
+    for _ in 0..4 {
+        state.new_document();
+        let opened = state.active.get().expect("the opened tab");
+        state.close_tab_now(opened);
+        sizes.push(state.review_open_tabs.borrow().len());
+    }
+    let grew = sizes.windows(2).any(|pair| pair[1] > pair[0]);
+    let open: Vec<u64> = state.tabs.get().iter().map(|tab| tab.id).collect();
+    let closed_entries = state
+        .review_open_tabs
+        .borrow()
+        .keys()
+        .any(|id| !open.contains(id));
+    *CLOSED_ACTIVE_TAB_OPEN_REVIEW.lock().expect("the outcome") = Some((grew, closed_entries));
+    view()
+}
+
+#[test]
+fn closing_the_active_tab_leaves_no_open_review_entry() {
+    let mut app =
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ClosedActiveTabOpenReviewProbe,
+        >()))
+        .expect("start the probe");
+    app.first_render().expect("render the probe");
+    let (grew, closed_entries) = CLOSED_ACTIVE_TAB_OPEN_REVIEW
+        .lock()
+        .expect("the outcome")
+        .take()
+        .expect("the probe ran");
+    assert!(
+        !grew,
+        "the open-review map grew while active tabs were closed"
+    );
+    assert!(
+        !closed_entries,
+        "a closed tab kept an entry in the open-review map"
+    );
+}
+
+type LastTabRevisionOutcome = (bool, bool, bool, bool, bool);
+
+static LAST_TAB_REVISION: std::sync::Mutex<Option<LastTabRevisionOutcome>> =
+    std::sync::Mutex::new(None);
+
+#[component]
+fn LastTabRevisionProbe() -> impl IntoElement {
+    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    state.new_document();
+    let tab = state.active_tab().expect("the only tab");
+    tab.text.set(SharedString::from(SOURCE));
+    let snapshot = SourceSnapshot::new(tab.revision.get(), 0);
+    let request = ReviewRequest::document(ArtifactLens::default_lens(), SOURCE, snapshot)
+        .expect("a review request");
+    state.set_revision_context(
+        ReviewOrigin {
+            tab_id: tab.id,
+            snapshot,
+        },
+        request,
+        revision_output("keep the plan", "Which one?"),
+        ReviewLanguage::English,
+    );
+    let start = SOURCE.find("compiles but").expect("in the source") as u64;
+    let range = ByteRange::new(start, start + 12).expect("a range");
+    let change = RevisionChange::new(
+        "Tighten.",
+        vec![RevisionEdit::new(range, "compiles but", "compiles, but")],
+    );
+    let proposal = RevisionProposal::validate(
+        SOURCE,
+        SourceSnapshot::new(0, 0),
+        vec![change],
+        RevisionLimits::default(),
+    )
+    .expect("a valid proposal");
+    state.present_revision(proposal);
+    let open_before = crate::ui::revision::is_open(&state);
+
+    state.close_tab_now(tab.id);
+    let open_after = crate::ui::revision::is_open(&state);
+    let context_cleared = state.revision_context.borrow().is_none();
+    let hunks_cleared = state.revision_hunks.get_untracked().is_empty();
+    let ledger_cleared = state.revision_ledger.borrow().is_none();
+    *LAST_TAB_REVISION.lock().expect("the outcome") = Some((
+        open_before,
+        open_after,
+        context_cleared,
+        hunks_cleared,
+        ledger_cleared,
+    ));
+    view()
+}
+
+#[test]
+fn closing_the_last_tab_clears_the_shown_revision() {
+    let mut app =
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            LastTabRevisionProbe,
+        >()))
+        .expect("start the probe");
+    app.first_render().expect("render the probe");
+    let (open_before, open_after, context_cleared, hunks_cleared, ledger_cleared) =
+        LAST_TAB_REVISION
+            .lock()
+            .expect("the outcome")
+            .take()
+            .expect("the probe ran");
+    assert!(open_before, "the probe never showed a Revision");
+    assert!(
+        !open_after,
+        "closing the last tab left the Revision field open"
+    );
+    assert!(context_cleared, "the Review's output stayed in memory");
+    assert!(hunks_cleared, "the hunks stayed on screen");
+    assert!(ledger_cleared, "the decision stack stayed in memory");
+}

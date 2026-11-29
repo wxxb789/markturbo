@@ -234,7 +234,7 @@ impl AppState {
                 may_publish_skipped = state.finish_folder_open(folder, request, true).await;
             }
             if skipped > 0 && may_publish_skipped && state.folder_request.get() == notice_request {
-                state.notify_held(SharedString::from(s::skipped_files(language, skipped)));
+                state.notify_held(SharedString::from(copy::skipped_files(language, skipped)));
             }
         });
     }
