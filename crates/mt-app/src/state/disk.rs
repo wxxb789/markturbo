@@ -347,7 +347,7 @@ impl AppState {
                 return;
             }
             state.adopt_disk_version(&current, loaded);
-            state.notify(SharedString::from(s::updated_from_disk(
+            state.notify(SharedString::from(copy::updated_from_disk(
                 state.settings.get().language,
             )));
         });
