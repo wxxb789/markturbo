@@ -163,7 +163,7 @@ pub fn revision_question_id(
     } else {
         digest.update([0]);
     }
-    format!("{:x}", digest.finalize())
+    crate::hex::encode(&digest.finalize())
 }
 
 fn revision_answer_records(
@@ -417,7 +417,7 @@ fn document_request_inspection(
     DocumentReviewRequestInspection {
         source_byte_size: source_byte_size as u64,
         canonical_byte_size: canonical_bytes.len() as u64,
-        canonical_sha256: digest_hex(&canonical_bytes),
+        canonical_sha256: crate::hex::sha256(&canonical_bytes),
     }
 }
 
@@ -1166,29 +1166,24 @@ impl std::error::Error for ReviewError {}
 /// Validation failure for a source snapshot before transport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewRequestError {
-    EffectiveAgentContextNotSupported,
-    UnsupportedScope,
     EmptySource,
-    FileTooLarge { byte_size: u64, limit: usize },
-    SourceTooLarge { byte_size: usize, limit: usize },
-    InvalidRelativePath,
-    EmptyInclusionReason,
+    FileTooLarge {
+        byte_size: u64,
+        limit: usize,
+    },
+    SourceTooLarge {
+        byte_size: usize,
+        limit: usize,
+    },
     InvalidDigest,
-    ScopeFrameMismatch,
-    MissingPackageFrame,
-    DuplicatePackagePath,
+    /// The frozen request frame does not satisfy the Review contract.
+    InvalidFrozenFrame,
     BinaryDocumentSource,
 }
 
 impl fmt::Display for ReviewRequestError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EffectiveAgentContextNotSupported => {
-                formatter.write_str("Review requires a frozen selected-context request binding")
-            }
-            Self::UnsupportedScope => formatter.write_str(
-                "Review supports only a document, selection, or Agent Skill package scope",
-            ),
             Self::EmptySource => formatter.write_str("Review source cannot be empty"),
             Self::FileTooLarge { byte_size, limit } => {
                 write!(
@@ -1202,22 +1197,11 @@ impl fmt::Display for ReviewRequestError {
                     "Review source is {byte_size} bytes, over the {limit}-byte aggregate limit"
                 )
             }
-            Self::InvalidRelativePath => {
-                formatter.write_str("Review package paths must be normalized relative paths")
-            }
-            Self::EmptyInclusionReason => {
-                formatter.write_str("Review package files require an inclusion reason")
-            }
             Self::InvalidDigest => {
                 formatter.write_str("Review binary metadata requires a SHA-256 digest")
             }
-            Self::ScopeFrameMismatch => formatter
-                .write_str("Review scope byte size does not match its frozen source frames"),
-            Self::MissingPackageFrame => {
-                formatter.write_str("Review package scope does not match its frozen file frames")
-            }
-            Self::DuplicatePackagePath => {
-                formatter.write_str("Review package paths must be unique")
+            Self::InvalidFrozenFrame => {
+                formatter.write_str("The frozen Review request frame is invalid")
             }
             Self::BinaryDocumentSource => {
                 formatter.write_str("document and selection Review sources must be UTF-8 text")
@@ -1233,28 +1217,49 @@ impl std::error::Error for ReviewRequestError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewDecodeError {
     InvalidJson,
-    UnknownOrMissingField,
-    EmptyRequiredText,
-    TooManyQuestions,
-    InvalidQuestionPriority,
-    DuplicateQuestionPriority,
+    InvalidShape,
     InvalidAnchor,
-    AnchorOutOfRange,
-    AnchorTargetsBinaryFile,
+}
+
+impl ReviewDecodeError {
+    /// One content-free classification of a domain decode failure.
+    fn from_domain(error: doc_review::ReviewDecodeError) -> Self {
+        match error {
+            doc_review::ReviewDecodeError::Serde(category) => match category {
+                serde_json::error::Category::Syntax | serde_json::error::Category::Eof => {
+                    Self::InvalidJson
+                }
+                serde_json::error::Category::Data | serde_json::error::Category::Io => {
+                    Self::InvalidShape
+                }
+            },
+            doc_review::ReviewDecodeError::Validation(error) => Self::from_validation(error),
+        }
+    }
+
+    /// Anchor resolution failures keep their own class; every other schema or
+    /// limit failure is a shape failure.
+    fn from_validation(error: doc_review::ReviewValidationError) -> Self {
+        use doc_review::ReviewValidationError as Validation;
+        match error {
+            Validation::AnchorOutsideSelection
+            | Validation::AnchorOutsideSource
+            | Validation::AnchorQuoteAbsent
+            | Validation::AnchorQuoteAmbiguous
+            | Validation::SourceFindingRequiresQuote
+            | Validation::AnchorPathNotInPackage(_)
+            | Validation::AnchorPathNotNormalized => Self::InvalidAnchor,
+            _ => Self::InvalidShape,
+        }
+    }
 }
 
 impl fmt::Display for ReviewDecodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
             Self::InvalidJson => "response was not one complete JSON value",
-            Self::UnknownOrMissingField => "response fields did not match the Review schema",
-            Self::EmptyRequiredText => "response contained an empty required text field",
-            Self::TooManyQuestions => "response contained more than five clarification questions",
-            Self::InvalidQuestionPriority => "response contained an invalid question priority",
-            Self::DuplicateQuestionPriority => "response contained duplicate question priorities",
+            Self::InvalidShape => "response did not match the Review schema or limits",
             Self::InvalidAnchor => "response contained an invalid source anchor",
-            Self::AnchorOutOfRange => "response contained an out-of-range source anchor",
-            Self::AnchorTargetsBinaryFile => "response anchored a binary metadata-only file range",
         };
         formatter.write_str(message)
     }
@@ -1460,7 +1465,7 @@ fn validate_document_request(request: &doc_review::ReviewRequest) -> Result<(), 
     request
         .validate()
         .map_err(|_| ReviewError::InvalidRequest {
-            reason: ReviewRequestError::ScopeFrameMismatch,
+            reason: ReviewRequestError::InvalidFrozenFrame,
         })?;
     if request.outbound_text().is_some_and(str::is_empty) {
         return Err(ReviewError::InvalidRequest {
@@ -1491,7 +1496,7 @@ fn document_outbound_scope(
                 .map(|source| source.occurrence().path.to_string_lossy().into_owned()),
         )
         .map_err(|_| ReviewError::InvalidRequest {
-            reason: ReviewRequestError::ScopeFrameMismatch,
+            reason: ReviewRequestError::InvalidFrozenFrame,
         })?;
         let digest: [u8; 32] =
             Sha256::digest(canonical_review_source(request, request.outbound_bytes())?).into();
@@ -1519,7 +1524,7 @@ fn canonical_review_source(
     let context = selected_context_outbound(context)
         .and_then(|context| serde_json::to_vec(&context))
         .map_err(|_| ReviewError::InvalidRequest {
-            reason: ReviewRequestError::ScopeFrameMismatch,
+            reason: ReviewRequestError::InvalidFrozenFrame,
         })?;
     let mut framed = b"markturbo-effective-context-review-v1\0".to_vec();
     framed.extend_from_slice(&(source.len() as u64).to_be_bytes());
@@ -1538,7 +1543,7 @@ fn canonical_review_source(
         inventory.sort_all_objects();
         let inventory =
             serde_json::to_vec(&inventory).map_err(|_| ReviewError::InvalidRequest {
-                reason: ReviewRequestError::ScopeFrameMismatch,
+                reason: ReviewRequestError::InvalidFrozenFrame,
             })?;
         framed.extend_from_slice(&(inventory.len() as u64).to_be_bytes());
         framed.extend_from_slice(&inventory);
@@ -1568,7 +1573,7 @@ fn bind_agent_skill_context(
             digest,
         )
         .map_err(|_| ReviewError::InvalidRequest {
-            reason: ReviewRequestError::ScopeFrameMismatch,
+            reason: ReviewRequestError::InvalidFrozenFrame,
         })
 }
 
@@ -1622,7 +1627,7 @@ fn document_source_byte_size(request: &doc_review::ReviewRequest) -> Result<usiz
             .expect("validated package sizes fit in usize"),
         _ => {
             return Err(ReviewError::InvalidRequest {
-                reason: ReviewRequestError::ScopeFrameMismatch,
+                reason: ReviewRequestError::InvalidFrozenFrame,
             });
         }
     };
@@ -1677,7 +1682,7 @@ fn document_agent_skill_request(
 ) -> Result<AgentSkillRequest, ReviewError> {
     let doc_review::ReviewSource::AgentSkillPackage { package } = &request.source else {
         return Err(ReviewError::InvalidRequest {
-            reason: ReviewRequestError::ScopeFrameMismatch,
+            reason: ReviewRequestError::InvalidFrozenFrame,
         });
     };
     let mut entries = Vec::with_capacity(package.files().len());
@@ -1703,7 +1708,7 @@ fn document_agent_skill_request(
             }
         }
         .map_err(|_| ReviewError::InvalidRequest {
-            reason: ReviewRequestError::ScopeFrameMismatch,
+            reason: ReviewRequestError::InvalidFrozenFrame,
         })?;
         entries.push(entry);
     }
@@ -1713,14 +1718,98 @@ fn document_agent_skill_request(
         .map(|omission| {
             AgentSkillOmission::new(&omission.path, &omission.reason).map_err(|_| {
                 ReviewError::InvalidRequest {
-                    reason: ReviewRequestError::ScopeFrameMismatch,
+                    reason: ReviewRequestError::InvalidFrozenFrame,
                 }
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
     AgentSkillRequest::new(entries, omissions).map_err(|_| ReviewError::InvalidRequest {
-        reason: ReviewRequestError::ScopeFrameMismatch,
+        reason: ReviewRequestError::InvalidFrozenFrame,
     })
+}
+
+/// One frame of an Agent Skill Review or Revision payload. Fields appear in
+/// sorted-key order, the order the object form serialized before it was
+/// typed, so the outbound bytes stay identical.
+#[derive(Serialize)]
+struct SkillFrame<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binary_metadata: Option<BinaryMetadata>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<&'a str>,
+    content_bytes: u64,
+    inclusion_reason: &'a str,
+    path: &'a str,
+    path_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raw_content_bytes: Option<&'a [u8]>,
+    sha256: String,
+}
+
+#[derive(Serialize)]
+struct BinaryMetadata {
+    byte_size: u64,
+    sha256: String,
+}
+
+/// The byte range carried by selection payloads.
+#[derive(Serialize)]
+struct SelectionRangePayload {
+    start_byte: u64,
+    end_byte: u64,
+}
+
+fn skill_frame(entry: &AgentSkillRequestEntry) -> Result<SkillFrame<'_>, ReviewError> {
+    let file = entry.file();
+    let invalid_frame = || ReviewError::InvalidRequest {
+        reason: ReviewRequestError::InvalidFrozenFrame,
+    };
+    let mut frame = SkillFrame {
+        binary_metadata: None,
+        content: None,
+        content_bytes: file.byte_size(),
+        inclusion_reason: file.inclusion_reason(),
+        path: file.normalized_relative_path(),
+        path_bytes: file.normalized_relative_path().len(),
+        raw_content_bytes: None,
+        sha256: file.sha256_hex(),
+    };
+    match entry.content_kind() {
+        AgentSkillContentKind::Utf8Text => {
+            let content = std::str::from_utf8(entry.payload_bytes().ok_or_else(invalid_frame)?)
+                .map_err(|_| invalid_frame())?;
+            frame.content = Some(content);
+        }
+        AgentSkillContentKind::ExplicitRaw => {
+            frame.raw_content_bytes = Some(entry.payload_bytes().ok_or_else(invalid_frame)?);
+        }
+        AgentSkillContentKind::MetadataOnly => {
+            frame.binary_metadata = Some(BinaryMetadata {
+                byte_size: file.byte_size(),
+                sha256: file.sha256_hex(),
+            });
+        }
+    }
+    Ok(frame)
+}
+
+#[cfg(any(test, feature = "model-transport"))]
+#[derive(Serialize)]
+struct AgentSkillReviewPayload<'a> {
+    canonical_source_bytes: usize,
+    canonical_source_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effective_agent_context: Option<serde_json::Value>,
+    frames: Vec<SkillFrame<'a>>,
+    language: &'a str,
+    lens: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    omissions: Option<&'a [doc_review::SkillPackageOmission]>,
+    operation: &'static str,
+    schema_version: &'static str,
+    scope: &'static str,
+    selection_context_omitted: bool,
+    selection_source_range: Option<SelectionRangePayload>,
 }
 
 #[cfg(any(test, feature = "model-transport"))]
@@ -1731,81 +1820,67 @@ fn build_agent_skill_user_payload(
 ) -> Result<String, ReviewError> {
     if !matches!(request.scope, doc_review::ReviewScope::AgentSkillPackage) {
         return Err(ReviewError::InvalidRequest {
-            reason: ReviewRequestError::ScopeFrameMismatch,
+            reason: ReviewRequestError::InvalidFrozenFrame,
         });
     }
     let canonical_frames = canonical_review_source(request, provider_request.framed_payload())?;
     let frames = provider_request
         .entries()
         .iter()
-        .map(|entry| {
-            let file = entry.file();
-            let mut frame = serde_json::json!({
-                "path_bytes": file.normalized_relative_path().len(),
-                "path": file.normalized_relative_path(),
-                "content_bytes": file.byte_size(),
-                "sha256": file.sha256_hex(),
-                "inclusion_reason": file.inclusion_reason(),
-            });
-            match entry.content_kind() {
-                AgentSkillContentKind::Utf8Text => {
-                    let content = std::str::from_utf8(entry.payload_bytes().ok_or({
-                        ReviewError::InvalidRequest {
-                            reason: ReviewRequestError::ScopeFrameMismatch,
-                        }
-                    })?)
-                    .map_err(|_| ReviewError::InvalidRequest {
-                        reason: ReviewRequestError::ScopeFrameMismatch,
-                    })?;
-                    frame["content"] = serde_json::Value::String(content.to_owned());
-                }
-                AgentSkillContentKind::ExplicitRaw => {
-                    frame["raw_content_bytes"] =
-                        serde_json::json!(entry.payload_bytes().ok_or({
-                            ReviewError::InvalidRequest {
-                                reason: ReviewRequestError::ScopeFrameMismatch,
-                            }
-                        })?);
-                }
-                AgentSkillContentKind::MetadataOnly => {
-                    frame["binary_metadata"] = serde_json::json!({
-                        "byte_size": file.byte_size(),
-                        "sha256": file.sha256_hex(),
-                    });
-                }
-            }
-            Ok(frame)
-        })
+        .map(skill_frame)
         .collect::<Result<Vec<_>, ReviewError>>()?;
-    let mut payload = serde_json::json!({
-        "operation": "read_only_review",
-        "schema_version": doc_review::REVIEW_SCHEMA_VERSION,
-        "canonical_source_bytes": canonical_frames.len(),
-        "canonical_source_sha256": digest_hex(&canonical_frames),
-        "lens": request.lens.label(),
-        "language": language.as_str(),
-        "scope": "agent_skill_package",
-        "selection_context_omitted": false,
-        "selection_source_range": serde_json::Value::Null,
-        "frames": frames,
+    let effective_agent_context =
+        match &request.effective_agent_context {
+            Some(context) => Some(selected_context_outbound(context).map_err(|_| {
+                ReviewError::InvalidRequest {
+                    reason: ReviewRequestError::InvalidFrozenFrame,
+                }
+            })?),
+            None => None,
+        };
+    let omissions = request.effective_agent_context.as_ref().map(|_| {
+        request
+            .source
+            .package()
+            .expect("validated Agent Skill source")
+            .omissions()
     });
-    if let Some(context) = &request.effective_agent_context {
-        payload["effective_agent_context"] =
-            selected_context_outbound(context).map_err(|_| ReviewError::InvalidRequest {
-                reason: ReviewRequestError::ScopeFrameMismatch,
-            })?;
-        payload["omissions"] = serde_json::to_value(
-            request
-                .source
-                .package()
-                .expect("validated Agent Skill source")
-                .omissions(),
-        )
-        .map_err(|_| ReviewError::InvalidRequest {
-            reason: ReviewRequestError::ScopeFrameMismatch,
-        })?;
-    }
-    serialize_review_user_payload(payload)
+    serialize_review_user_payload(AgentSkillReviewPayload {
+        canonical_source_bytes: canonical_frames.len(),
+        canonical_source_sha256: crate::hex::sha256(&canonical_frames),
+        effective_agent_context,
+        frames,
+        language: language.as_str(),
+        lens: request.lens.label(),
+        omissions,
+        operation: "read_only_review",
+        schema_version: doc_review::REVIEW_SCHEMA_VERSION,
+        scope: "agent_skill_package",
+        selection_context_omitted: false,
+        selection_source_range: None,
+    })
+}
+
+#[derive(Serialize)]
+struct DocumentReviewFrame<'a> {
+    content: &'a str,
+    content_bytes: usize,
+}
+
+#[derive(Serialize)]
+struct DocumentReviewPayload<'a> {
+    canonical_source_bytes: u64,
+    canonical_source_sha256: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effective_agent_context: Option<serde_json::Value>,
+    frames: Vec<DocumentReviewFrame<'a>>,
+    language: &'a str,
+    lens: &'a str,
+    operation: &'static str,
+    schema_version: &'static str,
+    scope: &'static str,
+    selection_context_omitted: bool,
+    selection_source_range: Option<SelectionRangePayload>,
 }
 
 fn build_document_user_payload(
@@ -1815,69 +1890,83 @@ fn build_document_user_payload(
     let inspection = inspect_document_request(request)?;
     let frames = match (&request.scope, &request.source) {
         (doc_review::ReviewScope::Document, doc_review::ReviewSource::Document { text, .. }) => {
-            vec![serde_json::json!({
-                "content_bytes": text.len(),
-                "content": text,
-            })]
+            vec![DocumentReviewFrame {
+                content: text,
+                content_bytes: text.len(),
+            }]
         }
         (
             doc_review::ReviewScope::Selection { range, .. },
             doc_review::ReviewSource::Document { text, .. },
         ) => {
             let content = &text[range.start as usize..range.end as usize];
-            vec![serde_json::json!({
-                "content_bytes": content.len(),
-                "content": content,
-            })]
+            vec![DocumentReviewFrame {
+                content,
+                content_bytes: content.len(),
+            }]
         }
         (
             doc_review::ReviewScope::AgentSkillPackage,
             doc_review::ReviewSource::AgentSkillPackage { .. },
         ) => {
             return Err(ReviewError::InvalidRequest {
-                reason: ReviewRequestError::ScopeFrameMismatch,
+                reason: ReviewRequestError::InvalidFrozenFrame,
             });
         }
         _ => {
             return Err(ReviewError::InvalidRequest {
-                reason: ReviewRequestError::ScopeFrameMismatch,
+                reason: ReviewRequestError::InvalidFrozenFrame,
             });
         }
     };
-    let scope = match request.scope {
+    let (scope, effective_agent_context) = match &request.effective_agent_context {
+        Some(context) => (
+            "document_with_effective_agent_context",
+            Some(
+                selected_context_outbound(context).map_err(|_| ReviewError::InvalidRequest {
+                    reason: ReviewRequestError::InvalidFrozenFrame,
+                })?,
+            ),
+        ),
+        None => (scope_label(request), None),
+    };
+    serialize_review_user_payload(DocumentReviewPayload {
+        canonical_source_bytes: inspection.canonical_byte_size(),
+        canonical_source_sha256: inspection.canonical_sha256(),
+        effective_agent_context,
+        frames,
+        language: language.as_str(),
+        lens: request.lens.label(),
+        operation: "read_only_review",
+        schema_version: doc_review::REVIEW_SCHEMA_VERSION,
+        scope,
+        selection_context_omitted: request.scope.missing_context(),
+        selection_source_range: match request.scope {
+            doc_review::ReviewScope::Selection { range, .. } => Some(SelectionRangePayload {
+                start_byte: range.start,
+                end_byte: range.end,
+            }),
+            doc_review::ReviewScope::Document | doc_review::ReviewScope::AgentSkillPackage => None,
+        },
+    })
+}
+
+fn scope_label(request: &doc_review::ReviewRequest) -> &'static str {
+    match request.scope {
         doc_review::ReviewScope::Document => "document",
         doc_review::ReviewScope::Selection { .. } => "selection",
         doc_review::ReviewScope::AgentSkillPackage => "agent_skill_package",
-    };
-    let mut payload = serde_json::json!({
-        "operation": "read_only_review",
-        "schema_version": doc_review::REVIEW_SCHEMA_VERSION,
-        "canonical_source_bytes": inspection.canonical_byte_size(),
-        "canonical_source_sha256": inspection.canonical_sha256(),
-        "lens": request.lens.label(),
-        "language": language.as_str(),
-        "scope": scope,
-        "selection_context_omitted": request.scope.missing_context(),
-        "selection_source_range": match request.scope {
-            doc_review::ReviewScope::Selection { range, .. } => Some(serde_json::json!({
-                "start_byte": range.start,
-                "end_byte": range.end,
-            })),
-            doc_review::ReviewScope::Document | doc_review::ReviewScope::AgentSkillPackage => None,
-        },
-        "frames": frames,
-    });
-    if let Some(context) = &request.effective_agent_context {
-        payload["scope"] = serde_json::json!("document_with_effective_agent_context");
-        payload["effective_agent_context"] =
-            selected_context_outbound(context).map_err(|_| ReviewError::InvalidRequest {
-                reason: ReviewRequestError::ScopeFrameMismatch,
-            })?;
     }
-    serialize_review_user_payload(payload)
 }
 
-fn serialize_review_user_payload(payload: serde_json::Value) -> Result<String, ReviewError> {
+fn serialize_review_user_payload(payload: impl Serialize) -> Result<String, ReviewError> {
+    let mut payload = serde_json::to_value(payload).map_err(|_| ReviewError::InvalidRequest {
+        reason: ReviewRequestError::SourceTooLarge {
+            byte_size: REVIEW_MAX_REQUEST_BYTES,
+            limit: REVIEW_MAX_REQUEST_BYTES,
+        },
+    })?;
+    payload.sort_all_objects();
     let bytes = serde_json::to_vec(&payload).map_err(|_| ReviewError::InvalidRequest {
         reason: ReviewRequestError::SourceTooLarge {
             byte_size: REVIEW_MAX_REQUEST_BYTES,
@@ -1896,29 +1985,9 @@ fn serialize_review_user_payload(payload: serde_json::Value) -> Result<String, R
 }
 
 fn parse_sha256(value: &str) -> Result<[u8; 32], ReviewError> {
-    if value.len() != 64 {
-        return Err(ReviewError::InvalidRequest {
-            reason: ReviewRequestError::InvalidDigest,
-        });
-    }
-    let mut digest = [0_u8; 32];
-    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        let high = (pair[0] as char).to_digit(16);
-        let low = (pair[1] as char).to_digit(16);
-        let (Some(high), Some(low)) = (high, low) else {
-            return Err(ReviewError::InvalidRequest {
-                reason: ReviewRequestError::InvalidDigest,
-            });
-        };
-        digest[index] = ((high << 4) | low) as u8;
-    }
-    Ok(digest)
-}
-
-fn digest_hex(bytes: &[u8]) -> String {
-    let mut digest = Sha256::new();
-    digest.update(bytes);
-    format!("{:x}", digest.finalize())
+    crate::hex::decode::<32>(value).ok_or(ReviewError::InvalidRequest {
+        reason: ReviewRequestError::InvalidDigest,
+    })
 }
 
 #[cfg(feature = "model-transport")]
@@ -2248,29 +2317,29 @@ impl GenAiReviewer {
                         ReviewError::MalformedResponse {
                             provider: self.provider,
                             endpoint: self.endpoint.clone(),
-                            reason: ReviewDecodeError::UnknownOrMissingField,
+                            reason: ReviewDecodeError::InvalidShape,
                         },
                         user_payload.to_owned(),
                         text.clone(),
                     )
                 })?;
-        let output = doc_review::ReviewModelOutput::decode(&text, request).map_err(|_| {
+        let output = doc_review::ReviewModelOutput::decode(&text, request).map_err(|error| {
             ReviewExecutionError::with_payload_and_response(
                 ReviewError::MalformedResponse {
                     provider: self.provider,
                     endpoint: self.endpoint.clone(),
-                    reason: ReviewDecodeError::InvalidJson,
+                    reason: ReviewDecodeError::from_domain(error),
                 },
                 user_payload.to_owned(),
                 text.clone(),
             )
         })?;
-        let result = doc_review::ReviewResult::ready(request, output).map_err(|_| {
+        let result = doc_review::ReviewResult::ready(request, output).map_err(|error| {
             ReviewExecutionError::with_payload_and_response(
                 ReviewError::MalformedResponse {
                     provider: self.provider,
                     endpoint: self.endpoint.clone(),
-                    reason: ReviewDecodeError::InvalidAnchor,
+                    reason: ReviewDecodeError::from_validation(error),
                 },
                 user_payload.to_owned(),
                 text.clone(),
@@ -2360,7 +2429,7 @@ impl<'a> AgentSkillReviewAdapter<'a> {
     fn into_record(self) -> Result<ReviewExecutionRecord, ReviewExecutionError> {
         let result = self.result.ok_or_else(|| {
             ReviewExecutionError::new(ReviewError::InvalidRequest {
-                reason: ReviewRequestError::ScopeFrameMismatch,
+                reason: ReviewRequestError::InvalidFrozenFrame,
             })
         })?;
         Ok(ReviewExecutionRecord {
@@ -2407,41 +2476,92 @@ const REVIEW_SYSTEM_PROMPT: &str = "You are the markturbo read-only Review provi
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "model-transport")]
-    use std::collections::HashMap;
-    #[cfg(feature = "model-transport")]
-    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-    #[cfg(feature = "model-transport")]
-    use std::net::TcpListener;
-    #[cfg(feature = "model-transport")]
-    use std::sync::mpsc::{self, Receiver};
+    use std::sync::mpsc::Receiver;
     use std::sync::{Arc, atomic::AtomicBool};
 
     use super::*;
-    use crate::credentials::{Secret, SecureCredentialStore};
     #[cfg(feature = "model-transport")]
     use crate::review::ByteRange;
+    use crate::test_support::credentials::FakeCredentialStore;
+    #[cfg(feature = "model-transport")]
+    use crate::test_support::loopback::LoopbackRequest;
+
+    fn empty_store() -> Arc<FakeCredentialStore> {
+        Arc::new(FakeCredentialStore::default())
+    }
+
+    /// Whether any object in `value` carries `key`; schema checks walk the
+    /// parsed schema instead of scanning its serialized text.
+    fn contains_key(value: &serde_json::Value, key: &str) -> bool {
+        match value {
+            serde_json::Value::Object(object) => {
+                object.contains_key(key) || object.values().any(|value| contains_key(value, key))
+            }
+            serde_json::Value::Array(items) => items.iter().any(|value| contains_key(value, key)),
+            _ => false,
+        }
+    }
+
+    /// Whether any object in `value` maps `key` to exactly `expected`.
+    fn contains_key_value(
+        value: &serde_json::Value,
+        key: &str,
+        expected: &serde_json::Value,
+    ) -> bool {
+        match value {
+            serde_json::Value::Object(object) => {
+                object.get(key) == Some(expected)
+                    || object
+                        .values()
+                        .any(|value| contains_key_value(value, key, expected))
+            }
+            serde_json::Value::Array(items) => items
+                .iter()
+                .any(|value| contains_key_value(value, key, expected)),
+            _ => false,
+        }
+    }
+
+    /// The frame with `path`, so a payload assertion names an entry instead of
+    /// scanning the serialized body.
+    fn frame_with_path<'a>(payload: &'a serde_json::Value, path: &str) -> &'a serde_json::Value {
+        payload["frames"]
+            .as_array()
+            .expect("the payload carries frames")
+            .iter()
+            .find(|frame| frame["path"] == path)
+            .unwrap_or_else(|| panic!("no frame named {path}"))
+    }
 
     #[cfg(feature = "model-transport")]
-    type CapturedRequest = (String, HashMap<String, String>, Vec<u8>);
-
-    struct EmptyStore;
-
-    impl SecureCredentialStore for EmptyStore {
-        fn is_supported(&self) -> bool {
-            true
-        }
-
-        fn read(&self, _: &str) -> Result<Option<Secret>, CredentialError> {
-            Ok(None)
-        }
-
-        fn write(&self, _: &str, _: &Secret) -> Result<(), CredentialError> {
-            Ok(())
-        }
-
-        fn delete(&self, _: &str) -> Result<(), CredentialError> {
-            Ok(())
-        }
+    fn captured_user_payload(body: &serde_json::Value) -> serde_json::Value {
+        let user_text = |messages: &[serde_json::Value]| -> String {
+            let message = messages
+                .iter()
+                .find(|message| message["role"] == "user")
+                .expect("the captured body carries a user message");
+            match &message["content"] {
+                serde_json::Value::String(text) => text.clone(),
+                serde_json::Value::Array(parts) => parts
+                    .iter()
+                    .map(|part| {
+                        part["text"]
+                            .as_str()
+                            .expect("a user text part carries its text")
+                    })
+                    .collect(),
+                other => panic!("unexpected user content shape: {other}"),
+            }
+        };
+        let text = match body.get("input").and_then(serde_json::Value::as_array) {
+            Some(input) => user_text(input),
+            None => user_text(
+                body["messages"]
+                    .as_array()
+                    .expect("the captured body carries messages"),
+            ),
+        };
+        serde_json::from_str(&text).expect("the captured user message is the JSON payload")
     }
 
     struct RecordingAgentSkillAdapter<'a> {
@@ -2480,113 +2600,15 @@ mod tests {
     }
 
     fn effective_context_fixture() -> crate::agent_artifacts::context::SelectedContext {
-        use crate::agent_artifacts::context::{
-            CODEX_PROFILE_ID, ContextContent, ContextInput, ContextProfile, InclusionRule,
-            ProjectTrust, ResolutionStatus, ResolvedContext, SourceOccurrence,
-        };
-        use crate::agent_artifacts::skill::Origin;
-
-        let base = std::env::current_dir().unwrap();
-        let workspace = base.join("context-provider-workspace");
-        let codex_home = base.join("context-provider-home");
-        let context = ResolvedContext {
-            input: ContextInput {
-                workspace: workspace.clone(),
-                target: workspace.join("plan.md"),
-                cwd: workspace.clone(),
-                profile_id: CODEX_PROFILE_ID.to_owned(),
-                codex_home: codex_home.clone(),
-                codex_home_override: false,
-                fallback_filenames: Vec::new(),
-                project_doc_max_bytes: 32_768,
-                project_root_markers: vec![".git".to_owned()],
-                project_trust: ProjectTrust::Trusted,
-            },
-            profile: Some(ContextProfile::codex()),
-            project_root: Some(workspace.clone()),
-            status: ResolutionStatus::Resolved,
-            assumptions: Vec::new(),
-            discovery_digest: Some([1; 32]),
-            sources: vec![
-                SourceOccurrence {
-                    path: codex_home.join("AGENTS.md"),
-                    physical_path: None,
-                    origin: Origin::Global,
-                    scope: codex_home,
-                    rule: InclusionRule::GlobalAgents,
-                    raw_bytes: "selected-context-sentinel".len(),
-                    included_bytes: "selected-context-sentinel".len(),
-                    project_bytes_before: 0,
-                    content_index: Some(0),
-                },
-                SourceOccurrence {
-                    path: workspace.join("AGENTS.md"),
-                    physical_path: None,
-                    origin: Origin::Workspace,
-                    scope: workspace,
-                    rule: InclusionRule::ProjectAgents,
-                    raw_bytes: "unselected-context-sentinel".len(),
-                    included_bytes: "unselected-context-sentinel".len(),
-                    project_bytes_before: 0,
-                    content_index: Some(1),
-                },
-            ],
-            contents: vec![
-                ContextContent {
-                    text: "selected-context-sentinel".to_owned(),
-                },
-                ContextContent {
-                    text: "unselected-context-sentinel".to_owned(),
-                },
-            ],
-            diagnostics: Vec::new(),
-            available_skills: Vec::new(),
-        };
-        context.select_sources(&[0]).unwrap()
+        crate::test_support::fixtures::two_source_context(&[0])
     }
 
     fn effective_context_skill_fixture() -> doc_review::ReviewRequest {
-        let raw = vec![0xff, 0x00, 0x80];
-        doc_review::ReviewRequest::agent_skill(
-            doc_review::SkillPackage::new(
-                vec![
-                    doc_review::SkillPackageFile::text("SKILL.md", "entrypoint old", "entrypoint")
-                        .unwrap(),
-                    doc_review::SkillPackageFile::text(
-                        "references/support.md",
-                        "supporting-package-sentinel",
-                        "supporting context",
-                    )
-                    .unwrap(),
-                    doc_review::SkillPackageFile::binary_raw(
-                        "assets/raw.bin",
-                        raw.clone(),
-                        digest_hex(&raw),
-                        "explicit raw selection",
-                    )
-                    .unwrap(),
-                    doc_review::SkillPackageFile::binary_metadata(
-                        "assets/default.bin",
-                        7,
-                        "11".repeat(32),
-                        "binary metadata only",
-                    )
-                    .unwrap(),
-                ],
-                vec![
-                    doc_review::SkillPackageOmission::symlink(
-                        "links/outside.md",
-                        "outside authenticated root",
-                    )
-                    .unwrap(),
-                ],
-            )
-            .unwrap(),
+        crate::test_support::fixtures::skill_request(
+            "supporting-package-sentinel",
             doc_review::SourceSnapshot::new(7, 3),
+            Some(effective_context_fixture()),
         )
-        .unwrap()
-        .with_effective_agent_context(effective_context_fixture())
-        .unwrap()
     }
 
     #[test]
@@ -2899,113 +2921,61 @@ mod tests {
     fn one_shot_server(
         provider: Provider,
         response: String,
-    ) -> (String, Receiver<CapturedRequest>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(&stream);
-            let mut request_line = String::new();
-            reader.read_line(&mut request_line).unwrap();
-            let mut headers = HashMap::new();
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = line.split_once(':') {
-                    headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
-                }
-            }
-            let length = headers
-                .get("content-length")
-                .and_then(|value| value.parse::<usize>().ok())
-                .unwrap_or_default();
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
-            let streaming = serde_json::from_slice::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|value| value.get("stream").and_then(serde_json::Value::as_bool))
-                .unwrap_or(false);
-            sender
-                .send((request_line.trim_end().to_owned(), headers, body))
-                .unwrap();
-            let response_body = if streaming {
-                sse_revision_response(provider, &response)
-            } else {
-                serde_json::to_vec(&match provider {
-                Provider::OpenAiChat => serde_json::json!({
-                    "id": "chatcmpl-review",
-                    "model": "review-response-model",
-                    "choices": [{"index": 0, "message": {"role": "assistant", "content": response}, "finish_reason": "stop"}],
-                }),
-                Provider::OpenAiResponses => serde_json::json!({
-                    "id": "resp-review",
-                    "object": "response",
-                    "status": "completed",
-                    "model": "review-response-model",
-                    "output": [{"type": "message", "id": "msg-review", "role": "assistant", "content": [{"type": "output_text", "text": response, "annotations": []}]}],
-                }),
-                Provider::AnthropicMessages => serde_json::json!({
-                    "id": "msg-review",
-                    "type": "message",
-                    "role": "assistant",
-                    "model": "review-response-model",
-                    "content": [{"type": "text", "text": response}],
-                    "stop_reason": "end_turn",
-                }),
-                })
-                .unwrap()
-            };
-            let content_type = if streaming {
-                "text/event-stream"
-            } else {
-                "application/json"
-            };
-            let mut stream = &stream;
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                response_body.len(),
-            );
-            let _ = stream.write_all(&response_body);
-            let _ = stream.flush();
-        });
-        (format!("http://{address}/v1/"), receiver)
+    ) -> (String, Receiver<LoopbackRequest>) {
+        crate::test_support::loopback::serve(1, move |_, request| {
+            provider_review_response(provider, request, &response)
+        })
+        .into_parts()
+    }
+
+    /// The provider's wire envelope for one canned Review or Revision text.
+    #[cfg(feature = "model-transport")]
+    fn provider_review_response(
+        provider: Provider,
+        request: &LoopbackRequest,
+        response: &str,
+    ) -> crate::test_support::loopback::CannedResponse {
+        let streaming = serde_json::from_slice::<serde_json::Value>(&request.body)
+            .ok()
+            .and_then(|value| value.get("stream").and_then(serde_json::Value::as_bool))
+            .unwrap_or(false);
+        if streaming {
+            return crate::test_support::loopback::CannedResponse::sse(sse_revision_response(
+                provider, response,
+            ));
+        }
+        let body = serde_json::to_vec(&match provider {
+            Provider::OpenAiChat => serde_json::json!({
+                "id": "chatcmpl-review",
+                "model": "review-response-model",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": response}, "finish_reason": "stop"}],
+            }),
+            Provider::OpenAiResponses => serde_json::json!({
+                "id": "resp-review",
+                "object": "response",
+                "status": "completed",
+                "model": "review-response-model",
+                "output": [{"type": "message", "id": "msg-review", "role": "assistant", "content": [{"type": "output_text", "text": response, "annotations": []}]}],
+            }),
+            Provider::AnthropicMessages => serde_json::json!({
+                "id": "msg-review",
+                "type": "message",
+                "role": "assistant",
+                "model": "review-response-model",
+                "content": [{"type": "text", "text": response}],
+                "stop_reason": "end_turn",
+            }),
+        })
+        .unwrap();
+        crate::test_support::loopback::CannedResponse::json(body)
     }
 
     #[cfg(feature = "model-transport")]
-    fn holding_server() -> (String, Receiver<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream);
-            let mut request_line = String::new();
-            reader.read_line(&mut request_line).unwrap();
-            let mut content_length = 0;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = line.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    content_length = value.trim().parse().unwrap();
-                }
-            }
-            let mut body = vec![0; content_length];
-            reader.read_exact(&mut body).unwrap();
-            sender.send(()).unwrap();
-            let mut discarded = [0_u8; 1];
-            while reader.read(&mut discarded).unwrap_or_default() != 0 {}
-        });
-        (format!("http://{address}/v1/"), receiver)
+    fn holding_server() -> (String, Receiver<LoopbackRequest>) {
+        crate::test_support::loopback::serve(1, |_, _| {
+            crate::test_support::loopback::CannedResponse::Hold
+        })
+        .into_parts()
     }
 
     #[test]
@@ -3058,7 +3028,7 @@ mod tests {
         let base_url = "http://127.0.0.1:1/v1/";
         let mut settings = settings(Provider::OpenAiChat, base_url);
         settings.model_name.clear();
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(base_url)).unwrap();
         vault
             .replace_session(
@@ -3234,14 +3204,13 @@ mod tests {
         )
         .unwrap();
         let schema = provider_review_schema(&request, Provider::AnthropicMessages);
-        let serialized = schema.to_string();
-        let openai_schema = provider_review_schema(&request, Provider::OpenAiChat).to_string();
-        assert!(openai_schema.contains("\"maxLength\""));
-        assert!(openai_schema.contains("\"maxItems\""));
+        let openai_schema = provider_review_schema(&request, Provider::OpenAiChat);
+        assert!(contains_key(&openai_schema, "maxLength"));
+        assert!(contains_key(&openai_schema, "maxItems"));
 
         for unsupported in ["minLength", "maxLength", "maxItems"] {
             assert!(
-                !serialized.contains(&format!("\"{unsupported}\"")),
+                !contains_key(&schema, unsupported),
                 "Anthropic schema retained unsupported keyword {unsupported}"
             );
         }
@@ -3394,9 +3363,30 @@ mod tests {
     }
 
     #[test]
+    fn review_and_revision_payload_bytes_match_origin_main() {
+        let selection = doc_review::ReviewRequest::selection(
+            doc_review::ArtifactLens::Prompt,
+            "0123456789",
+            doc_review::ByteRange::new(7, 10).unwrap(),
+            doc_review::SourceSnapshot::new(7, 3),
+        )
+        .unwrap();
+        assert_eq!(
+            build_document_user_payload(&selection, ReviewLanguage::English).unwrap(),
+            r#"{"canonical_source_bytes":3,"canonical_source_sha256":"35a9e381b1a27567549b5f8a6f783c167ebf809f1c4d6a9e367240484d8ce281","frames":[{"content":"789","content_bytes":3}],"language":"en-US","lens":"Prompt","operation":"read_only_review","schema_version":"review-v1","scope":"selection","selection_context_omitted":true,"selection_source_range":{"end_byte":10,"start_byte":7}}"#
+        );
+        let revision =
+            prepared_revision_for_test(Provider::OpenAiResponses, "http://127.0.0.1:1/v1/");
+        assert_eq!(
+            revision.payload,
+            r#"{"active_entrypoint":null,"answers":[{"answer":"Change the plan title to new.","question_id":"09a9821d7c9c22bb1b277e44089d072300a60bbebab4312e2e5603d3c8cf99e1","question_index":0,"state":"answered"},{"question_id":"be73c6382a828e44ef10f761070c515ef4a248580cd7998c41c67cc8e9b08a5a","question_index":1,"state":"intentionally_unspecified"},{"question_id":"a0241503f15c6b37d769483d74226ee6b955e690cd9d1a77437b683c16ac372d","question_index":2,"state":"unanswered"}],"coordinate_space":"document_absolute","effective_agent_context_resent":false,"frames":null,"language":"en-US","lens":"Plan","operation":"revision","package_sha256":null,"review_context":{"clarification_questions":[{"impact":null,"priority":"high","question":"Which title should the plan use?"},{"impact":null,"priority":"medium","question":"Should the plan include a rollout section?"},{"impact":null,"priority":"low","question":"Which owner is responsible for the first step?"}],"findings":[],"schema_version":"review-v1","scope":{"kind":"document"},"understood_intent":{"constraints":["preserve the existing plan intent"],"expected_deliverable":"a clearer plan","inferred_assumptions":[],"non_goals":[],"relevant_context":["review-context-sentinel"],"stated_goal":"make the plan executable","success_evidence":["the accepted plan is locally inspectable"],"unresolved_decisions":[]}},"schema_version":"revision-v1","scope":"document","source":"---\ntitle: old\n---\n# Plan\nold body\n","source_range":null,"source_sha256":"f93626c066571408c8bf06afc976dfc976ab598d1431e0ad16360f28e51eb500","source_snapshot":{"revision":7,"source_generation":3}}"#
+        );
+    }
+
+    #[test]
     fn raw_binary_provider_payload_preserves_bytes_and_binary_default_stays_metadata_only() {
         let raw_bytes = vec![0xff, 0x00, 0x80];
-        let raw_digest = digest_hex(&raw_bytes);
+        let raw_digest = crate::hex::sha256(&raw_bytes);
         let metadata_digest = "11".repeat(32);
         let package = doc_review::SkillPackage::new(
             vec![
@@ -3489,7 +3479,7 @@ mod tests {
         );
         assert_eq!(
             inspection.canonical_sha256(),
-            digest_hex(&adapter_request.framed_payload())
+            crate::hex::sha256(&adapter_request.framed_payload())
         );
         assert_eq!(
             payload["canonical_source_bytes"],
@@ -3538,7 +3528,7 @@ mod tests {
                     doc_review::SkillPackageFile::binary_raw(
                         "assets/raw.bin",
                         raw_bytes.clone(),
-                        digest_hex(&raw_bytes),
+                        crate::hex::sha256(&raw_bytes),
                         "explicit selection",
                     )
                     .unwrap(),
@@ -3584,7 +3574,7 @@ mod tests {
         .to_string();
         let (base_url, requests) = one_shot_server(Provider::OpenAiChat, response);
         let settings = settings(Provider::OpenAiChat, &base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(&base_url)).unwrap();
         vault
             .replace_session(
@@ -3610,7 +3600,7 @@ mod tests {
         let result = prepared.execute(authorization).unwrap();
         assert_eq!(result.metadata.response_model(), "review-response-model");
 
-        let (_, _, body) = requests.recv().unwrap();
+        let (_, _, body) = requests.recv().unwrap().into_parts();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let user_payload = body["messages"]
             .as_array()
@@ -3657,7 +3647,7 @@ mod tests {
         );
         assert_eq!(
             payload["canonical_source_sha256"],
-            serde_json::json!(digest_hex(&expected_framed))
+            serde_json::json!(crate::hex::sha256(&expected_framed))
         );
         let raw_frame = frames
             .iter()
@@ -3725,7 +3715,7 @@ mod tests {
 
     #[test]
     fn no_provider_and_missing_credential_diagnostics_never_include_credentials_or_source() {
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let settings = settings(Provider::OpenAiChat, "http://127.0.0.1:1/v1/");
         let error = PreparedReview::from_settings_using_environment(&settings, &vault, |_| None)
             .expect_err("missing provider credential");
@@ -3755,7 +3745,7 @@ mod tests {
     fn cancellation_is_observed_before_transport_starts() {
         let base_url = "http://127.0.0.1:1/v1/";
         let settings = settings(Provider::OpenAiChat, base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(base_url)).unwrap();
         vault
             .replace_session(
@@ -3791,7 +3781,7 @@ mod tests {
     fn in_flight_cancellation_stops_a_waiting_loopback_request() {
         let (base_url, request_started) = holding_server();
         let settings = settings(Provider::OpenAiChat, &base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(&base_url)).unwrap();
         vault
             .replace_session(
@@ -3836,7 +3826,7 @@ mod tests {
     fn timeout_stops_a_waiting_loopback_request() {
         let (base_url, request_started) = holding_server();
         let settings = settings(Provider::OpenAiChat, &base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(&base_url)).unwrap();
         vault
             .replace_session(
@@ -3959,7 +3949,7 @@ mod tests {
         .unwrap();
         let base_url = "http://127.0.0.1:1/v1/";
         let settings = settings(Provider::OpenAiResponses, base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiResponses, Some(base_url)).unwrap();
         vault
             .replace_session(
@@ -4002,7 +3992,7 @@ mod tests {
         .to_string();
         let (base_url, requests) = one_shot_server(Provider::OpenAiResponses, response.clone());
         let settings = settings(Provider::OpenAiResponses, &base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiResponses, Some(&base_url)).unwrap();
         vault
             .replace_session(
@@ -4056,7 +4046,7 @@ mod tests {
         let raw_response = "not a Review JSON response";
         let (base_url, requests) = one_shot_server(Provider::OpenAiResponses, raw_response.into());
         let settings = settings(Provider::OpenAiResponses, &base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiResponses, Some(&base_url)).unwrap();
         vault
             .replace_session(
@@ -4112,7 +4102,7 @@ mod tests {
         );
         let (base_url, requests) = one_shot_server(Provider::AnthropicMessages, raw_response);
         let settings = settings(Provider::AnthropicMessages, &base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint =
             EndpointIdentity::parse(Provider::AnthropicMessages, Some(&base_url)).unwrap();
         vault
@@ -4161,6 +4151,171 @@ mod tests {
         assert!(requests.recv().is_ok());
     }
 
+    #[test]
+    fn decode_failures_map_to_three_content_free_classes() {
+        use doc_review::{ReviewDecodeError as Domain, ReviewValidationError as Validation};
+
+        let request = doc_review::ReviewRequest::document(
+            doc_review::ArtifactLens::Prompt,
+            "source body",
+            doc_review::SourceSnapshot::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            doc_review::ReviewModelOutput::decode_json("{\"schema_version\":}", &request)
+                .unwrap_err(),
+            Domain::Serde(serde_json::error::Category::Syntax)
+        );
+        assert_eq!(
+            doc_review::ReviewModelOutput::decode_json("{\"schema_version\"", &request)
+                .unwrap_err(),
+            Domain::Serde(serde_json::error::Category::Eof)
+        );
+        assert_eq!(
+            doc_review::ReviewModelOutput::decode_json("{}", &request).unwrap_err(),
+            Domain::Serde(serde_json::error::Category::Data)
+        );
+        for syntax in [
+            serde_json::error::Category::Syntax,
+            serde_json::error::Category::Eof,
+        ] {
+            assert_eq!(
+                ReviewDecodeError::from_domain(Domain::Serde(syntax)),
+                ReviewDecodeError::InvalidJson
+            );
+        }
+        assert_eq!(
+            ReviewDecodeError::from_domain(Domain::Serde(serde_json::error::Category::Data)),
+            ReviewDecodeError::InvalidShape
+        );
+        for anchor in [
+            Validation::AnchorOutsideSelection,
+            Validation::AnchorOutsideSource,
+            Validation::AnchorQuoteAbsent,
+            Validation::AnchorQuoteAmbiguous,
+            Validation::SourceFindingRequiresQuote,
+            Validation::AnchorPathNotInPackage("SKILL.md".to_owned()),
+            Validation::AnchorPathNotNormalized,
+        ] {
+            assert_eq!(
+                ReviewDecodeError::from_domain(Domain::Validation(anchor)),
+                ReviewDecodeError::InvalidAnchor
+            );
+        }
+        for shape in [
+            Validation::EmptyText("finding.text"),
+            Validation::InvalidResultState,
+            Validation::UnsupportedSchemaVersion("review-v2".to_owned()),
+        ] {
+            assert_eq!(
+                ReviewDecodeError::from_domain(Domain::Validation(shape)),
+                ReviewDecodeError::InvalidShape
+            );
+        }
+    }
+
+    #[cfg(feature = "model-transport")]
+    #[test]
+    fn an_absent_quote_is_reported_as_an_anchor_failure() {
+        let request = doc_review::ReviewRequest::document(
+            doc_review::ArtifactLens::Prompt,
+            "source body",
+            doc_review::SourceSnapshot::default(),
+        )
+        .unwrap();
+        let mut wire = serde_json::to_value(empty_review_output(&request)).unwrap();
+        wire["findings"] = serde_json::json!([{
+            "kind": "source",
+            "text": "an absent quote is a finding",
+            "anchor": {"kind": "document_quote", "quote": "absent from the frozen source"}
+        }]);
+        let (base_url, requests) = one_shot_server(Provider::OpenAiChat, wire.to_string());
+        let settings = settings(Provider::OpenAiChat, &base_url);
+        let vault = CredentialVault::with_store(empty_store());
+        let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(&base_url)).unwrap();
+        vault
+            .replace_session(
+                endpoint.credential_target().to_string(),
+                "anchor-failure-secret".into(),
+            )
+            .unwrap();
+        let prepared = PreparedReview::from_settings(&settings, &vault)
+            .unwrap()
+            .bind_document_request(request, ReviewLanguage::English)
+            .unwrap();
+        let disclosure = prepared.disclosure().clone();
+        let mut consent =
+            ConsentCapability::from_decision(&disclosure, crate::model::ConsentDecision::Approve);
+        let authorization = prepared.authorize(&mut consent).unwrap();
+
+        let error = prepared
+            .execute_with_record(
+                authorization,
+                &AtomicBool::new(false),
+                Duration::from_secs(2),
+            )
+            .unwrap_err();
+
+        assert_eq!(error.error().code(), "malformed_response");
+        assert!(matches!(
+            error.error(),
+            ReviewError::MalformedResponse {
+                reason: ReviewDecodeError::InvalidAnchor,
+                ..
+            }
+        ));
+        assert!(requests.recv().is_ok());
+    }
+
+    #[cfg(feature = "model-transport")]
+    #[test]
+    fn valid_json_with_missing_fields_is_a_shape_failure() {
+        let (base_url, requests) = one_shot_server(Provider::OpenAiChat, "{}".to_string());
+        let settings = settings(Provider::OpenAiChat, &base_url);
+        let vault = CredentialVault::with_store(empty_store());
+        let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(&base_url)).unwrap();
+        vault
+            .replace_session(
+                endpoint.credential_target().to_string(),
+                "shape-failure-secret".into(),
+            )
+            .unwrap();
+        let prepared = PreparedReview::from_settings(&settings, &vault)
+            .unwrap()
+            .bind_document_request(
+                doc_review::ReviewRequest::document(
+                    doc_review::ArtifactLens::Prompt,
+                    "source body",
+                    doc_review::SourceSnapshot::default(),
+                )
+                .unwrap(),
+                ReviewLanguage::English,
+            )
+            .unwrap();
+        let disclosure = prepared.disclosure().clone();
+        let mut consent =
+            ConsentCapability::from_decision(&disclosure, crate::model::ConsentDecision::Approve);
+        let authorization = prepared.authorize(&mut consent).unwrap();
+
+        let error = prepared
+            .execute_with_record(
+                authorization,
+                &AtomicBool::new(false),
+                Duration::from_secs(2),
+            )
+            .unwrap_err();
+
+        assert_eq!(error.error().code(), "malformed_response");
+        assert!(matches!(
+            error.error(),
+            ReviewError::MalformedResponse {
+                reason: ReviewDecodeError::InvalidShape,
+                ..
+            }
+        ));
+        assert!(requests.recv().is_ok());
+    }
+
     #[cfg(feature = "model-transport")]
     #[test]
     fn loopback_fixtures_cover_all_supported_wire_formats() {
@@ -4184,7 +4339,7 @@ mod tests {
         for provider in Provider::ALL {
             let (base_url, requests) = one_shot_server(provider, response.clone());
             let settings = settings(provider, &base_url);
-            let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+            let vault = CredentialVault::with_store(empty_store());
             let endpoint = EndpointIdentity::parse(provider, Some(&base_url)).unwrap();
             vault
                 .replace_session(
@@ -4213,13 +4368,15 @@ mod tests {
             let result = prepared.execute(authorization).unwrap();
             assert_eq!(result.metadata.response_model(), "review-response-model");
             assert_eq!(result.metadata.prompt_version(), REVIEW_PROMPT_VERSION);
-            let (request_line, headers, body) = requests.recv().unwrap();
+            let (request_line, headers, body) = requests.recv().unwrap().into_parts();
             assert!(request_line.starts_with("POST /v1/"));
             assert!(headers.contains_key("authorization") || headers.contains_key("x-api-key"));
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let payload = captured_user_payload(&body);
+            assert_eq!(payload["schema_version"], REVIEW_PROMPT_VERSION);
+            assert_eq!(payload["operation"], "read_only_review");
+            assert_eq!(payload["frames"][0]["content"], "source body");
             let serialized = body.to_string();
-            assert!(serialized.contains("source body"));
-            assert!(serialized.contains(REVIEW_PROMPT_VERSION));
             assert!(!serialized.contains("loopback-secret"));
             let max_tokens = match provider {
                 Provider::OpenAiResponses => &body["max_output_tokens"],
@@ -4229,13 +4386,17 @@ mod tests {
             if provider == Provider::AnthropicMessages {
                 for unsupported in ["minLength", "maxLength", "maxItems"] {
                     assert!(
-                        !serialized.contains(&format!("\"{unsupported}\"")),
+                        !contains_key(&body, unsupported),
                         "Anthropic payload retained unsupported keyword {unsupported}"
                     );
                 }
-                assert!(serialized.contains("\"additionalProperties\":false"));
-                assert!(serialized.contains("\"required\""));
-                assert!(serialized.contains("\"enum\""));
+                assert!(contains_key_value(
+                    &body,
+                    "additionalProperties",
+                    &serde_json::json!(false)
+                ));
+                assert!(contains_key(&body, "required"));
+                assert!(contains_key(&body, "enum"));
             }
         }
     }
@@ -4258,7 +4419,7 @@ mod tests {
             let response = serde_json::to_string(&review_output).unwrap();
             let (base_url, requests) = one_shot_server(provider, response);
             let settings = settings(provider, &base_url);
-            let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+            let vault = CredentialVault::with_store(empty_store());
             let endpoint = EndpointIdentity::parse(provider, Some(&base_url)).unwrap();
             vault
                 .replace_session(
@@ -4282,7 +4443,10 @@ mod tests {
                     Duration::from_secs(5),
                 )
                 .unwrap();
-            let (_, _, body) = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (_, _, body) = requests
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .into_parts();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let sent = body.to_string();
             assert!(sent.contains("selected-context-sentinel"));
@@ -4332,7 +4496,10 @@ mod tests {
                 payload["review_context"]["understood_intent"]["relevant_context"][0],
                 "prior-review-evidence-sentinel"
             );
-            let (_, _, body) = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (_, _, body) = requests
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .into_parts();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let sent = body.to_string();
             assert!(!sent.contains("selected-context-sentinel"));
@@ -4352,7 +4519,7 @@ mod tests {
             let (base_url, requests) =
                 one_shot_server(provider, serde_json::to_string(&output).unwrap());
             let settings = settings(provider, &base_url);
-            let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+            let vault = CredentialVault::with_store(empty_store());
             let endpoint = EndpointIdentity::parse(provider, Some(&base_url)).unwrap();
             vault
                 .replace_session(
@@ -4398,7 +4565,10 @@ mod tests {
                     Duration::from_secs(5),
                 )
                 .unwrap();
-            let (_, _, body) = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (_, _, body) = requests
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .into_parts();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let sent = body.to_string();
             assert!(sent.contains("selected-context-sentinel"));
@@ -4470,7 +4640,10 @@ mod tests {
                     Duration::from_secs(5),
                 )
                 .unwrap();
-            let (_, _, body) = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (_, _, body) = requests
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .into_parts();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let sent = body.to_string();
             assert!(!sent.contains("selected-context-sentinel"));
@@ -4556,7 +4729,7 @@ mod tests {
         answers: RevisionAnswers,
     ) -> PreparedRevisionRequest {
         let settings = settings(provider, base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(provider, Some(base_url)).unwrap();
         vault
             .replace_session(
@@ -4627,7 +4800,7 @@ mod tests {
         let base_url = "http://127.0.0.1:1/v1/";
         let (request, _, _) = revision_fixture();
         let settings = settings(Provider::OpenAiResponses, base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiResponses, Some(base_url)).unwrap();
         vault
             .replace_session(
@@ -4765,7 +4938,7 @@ mod tests {
         let partial_answers =
             RevisionAnswers::new(vec![RevisionAnswer::answered("only one answer")]).unwrap();
         let settings = settings(Provider::OpenAiResponses, base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiResponses, Some(base_url)).unwrap();
         vault
             .replace_session(
@@ -4820,7 +4993,7 @@ mod tests {
         let (mut request, output, answers) = revision_fixture();
         request.snapshot = doc_review::SourceSnapshot::new(8, 3);
         let settings = settings(Provider::OpenAiResponses, base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiResponses, Some(base_url)).unwrap();
         vault
             .replace_session(
@@ -4919,6 +5092,23 @@ mod tests {
             serde_json::json!([0, 0]);
         variants.push(("represented duplicate change", represented_duplicate_change));
 
+        let mut represented_sequence_status: serde_json::Value =
+            serde_json::from_str(&valid).unwrap();
+        represented_sequence_status["question_coverage"][0]["status"] =
+            serde_json::json!(["represented", [0]]);
+        let (sequence_request, sequence_output, sequence_answers) = revision_fixture();
+        assert_eq!(
+            decode_revision_capture(
+                &sequence_request,
+                &sequence_output,
+                &sequence_answers,
+                &represented_sequence_status.to_string(),
+            )
+            .unwrap_err(),
+            RevisionError::MalformedResponse
+        );
+        variants.push(("represented sequence status", represented_sequence_status));
+
         let mut omitted_without_reason: serde_json::Value = serde_json::from_str(&valid).unwrap();
         omitted_without_reason["question_coverage"][1]["status"] = serde_json::json!({
             "kind": "intentionally_omitted"
@@ -4933,6 +5123,15 @@ mod tests {
         not_addressed_extra["question_coverage"][2]["status"]["reason"] =
             serde_json::json!("unexpected");
         variants.push(("not addressed extra field", not_addressed_extra));
+
+        let mut represented_extra: serde_json::Value = serde_json::from_str(&valid).unwrap();
+        represented_extra["question_coverage"][0]["status"]["reason"] =
+            serde_json::json!("unexpected");
+        variants.push(("represented extra field", represented_extra));
+
+        let mut omitted_extra: serde_json::Value = serde_json::from_str(&valid).unwrap();
+        omitted_extra["question_coverage"][1]["status"]["extra"] = serde_json::json!(true);
+        variants.push(("omitted extra field", omitted_extra));
 
         let mut out_of_range_question: serde_json::Value = serde_json::from_str(&valid).unwrap();
         out_of_range_question["question_coverage"][0]["question_index"] = serde_json::json!(99);
@@ -5067,18 +5266,30 @@ mod tests {
                 revision_fixture().0.outbound_text().unwrap()
             );
 
-            let (request_line, headers, body) = requests.recv().unwrap();
+            let (request_line, headers, body) = requests.recv().unwrap().into_parts();
             assert!(request_line.starts_with("POST /v1/"));
             assert!(headers.contains_key("authorization") || headers.contains_key("x-api-key"));
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let payload = captured_user_payload(&body);
+            assert_eq!(payload["schema_version"], "revision-v1");
+            assert_eq!(
+                payload["source"],
+                revision_fixture().0.outbound_text().unwrap()
+            );
+            assert_eq!(
+                payload["review_context"]["understood_intent"]["relevant_context"][0],
+                "review-context-sentinel"
+            );
+            assert_eq!(payload["answers"][0]["state"], "answered");
+            assert_eq!(
+                payload["answers"][0]["answer"],
+                "Change the plan title to new."
+            );
+            assert_eq!(payload["answers"][1]["state"], "intentionally_unspecified");
+            assert!(payload["answers"][1].get("answer").is_none());
+            assert_eq!(payload["answers"][2]["state"], "unanswered");
+            assert!(payload["answers"][2].get("answer").is_none());
             let serialized = body.to_string();
-            assert!(serialized.contains("revision-v1"));
-            assert!(serialized.contains("old body"));
-            assert!(serialized.contains("review-context-sentinel"));
-            assert!(serialized.contains("Change the plan title to new."));
-            assert!(serialized.contains("intentionally_unspecified"));
-            assert!(serialized.contains("unanswered"));
-            assert!(!serialized.contains("\"answer\":null"));
             assert!(!serialized.contains("workspace-only-sentinel"));
             assert!(!serialized.contains("revision-api-key"));
             let max_tokens = match provider {
@@ -5096,9 +5307,13 @@ mod tests {
                 Provider::AnthropicMessages => {
                     assert_eq!(body["thinking"]["type"], serde_json::json!("enabled"));
                     assert_eq!(body["thinking"]["budget_tokens"], serde_json::json!(8_000));
-                    assert!(serialized.contains("\"additionalProperties\":false"));
-                    assert!(serialized.contains("\"question_coverage\""));
-                    assert!(!serialized.contains("\"line_range\""));
+                    assert!(contains_key_value(
+                        &body,
+                        "additionalProperties",
+                        &serde_json::json!(false)
+                    ));
+                    assert!(contains_key(&body, "question_coverage"));
+                    assert!(!contains_key(&body, "line_range"));
                 }
             }
         }
@@ -5126,7 +5341,7 @@ mod tests {
                 .unwrap();
 
             assert_eq!(record.raw_model_response(), expected_response.as_str());
-            let (_, _, body) = requests.recv().unwrap();
+            let (_, _, body) = requests.recv().unwrap().into_parts();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(body["stream"], serde_json::json!(true));
         }
@@ -5172,7 +5387,7 @@ mod tests {
             one_shot_server(Provider::OpenAiResponses, raw_response.to_owned());
         let (request, output, answers) = revision_fixture();
         let settings = settings(Provider::OpenAiResponses, &base_url);
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiResponses, Some(&base_url)).unwrap();
         vault
             .replace_session(
@@ -5257,7 +5472,7 @@ mod tests {
         );
         assert_eq!(result.proposal().accept_all(), "prefix\nnew\nsuffix");
 
-        let (_, _, body) = requests.recv().unwrap();
+        let (_, _, body) = requests.recv().unwrap().into_parts();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let user_payload = body["messages"]
             .as_array()
@@ -5275,11 +5490,11 @@ mod tests {
         assert_eq!(payload["source"], serde_json::json!("old"));
         assert_eq!(
             payload["source_sha256"],
-            serde_json::json!(digest_hex(b"old"))
+            serde_json::json!(crate::hex::sha256(b"old"))
         );
         assert_ne!(
             payload["source_sha256"],
-            serde_json::json!(digest_hex(source.as_bytes()))
+            serde_json::json!(crate::hex::sha256(source.as_bytes()))
         );
         assert!(payload["package_sha256"].is_null());
         let payload_text = payload.to_string();
@@ -5337,14 +5552,16 @@ mod tests {
         assert_eq!(result.proposal().source(), "entrypoint old");
         assert_eq!(result.proposal().accept_all(), "entrypoint new");
 
-        let (_, _, body) = requests.recv().unwrap();
+        let (_, _, body) = requests.recv().unwrap().into_parts();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        let serialized = body.to_string();
-        assert!(serialized.contains("revision-v1"));
-        assert!(serialized.contains("active_entrypoint"));
-        assert!(serialized.contains("references/supporting.md"));
-        assert!(serialized.contains("supporting workspace sentinel"));
-        assert!(!serialized.contains("read_only_review"));
+        let payload = captured_user_payload(&body);
+        assert_eq!(payload["schema_version"], "revision-v1");
+        assert_eq!(payload["operation"], "revision");
+        assert_eq!(payload["active_entrypoint"]["path"], "SKILL.md");
+        assert_eq!(payload["active_entrypoint"]["content"], "entrypoint old");
+        let frame = frame_with_path(&payload, "references/supporting.md");
+        assert_eq!(frame["content"], "supporting workspace sentinel");
+        assert!(!body.to_string().contains("read_only_review"));
     }
 
     #[cfg(feature = "model-transport")]

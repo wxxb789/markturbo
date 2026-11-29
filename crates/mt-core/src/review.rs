@@ -796,7 +796,7 @@ pub struct ReviewRequest {
 impl ReviewRequest {
     pub fn decode_json(input: &str) -> Result<Self, ReviewDecodeError> {
         let request: Self = serde_json::from_str(input)
-            .map_err(|error| ReviewDecodeError::Serde(error.to_string()))?;
+            .map_err(|error| ReviewDecodeError::Serde(error.classify()))?;
         request.validate().map_err(ReviewDecodeError::Validation)?;
         Ok(request)
     }
@@ -1266,7 +1266,7 @@ struct ReviewModelOutputWire {
 impl ReviewModelOutputWire {
     fn decode_json(input: &str) -> Result<Self, ReviewDecodeError> {
         let output: Self = serde_json::from_str(input)
-            .map_err(|error| ReviewDecodeError::Serde(error.to_string()))?;
+            .map_err(|error| ReviewDecodeError::Serde(error.classify()))?;
         output
             .validate_shape()
             .map_err(ReviewDecodeError::Validation)?;
@@ -1618,14 +1618,14 @@ impl ReviewResult {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReviewDecodeError {
-    Serde(String),
+    Serde(serde_json::error::Category),
     Validation(ReviewValidationError),
 }
 
 impl fmt::Display for ReviewDecodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Serde(message) => write!(formatter, "invalid Review JSON: {message}"),
+            Self::Serde(category) => write!(formatter, "invalid Review JSON: {category:?}"),
             Self::Validation(error) => error.fmt(formatter),
         }
     }
@@ -1968,30 +1968,14 @@ fn non_empty(value: String, field: &'static str) -> Result<String, ReviewValidat
 }
 
 fn valid_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    crate::hex::decode::<32>(value).is_some()
 }
 
 fn sha256_matches(bytes: &[u8], expected: &str) -> bool {
-    if !valid_sha256(expected) {
+    let Some(expected) = crate::hex::decode::<32>(expected) else {
         return false;
-    }
-
-    let digest = Sha256::digest(bytes);
-    digest
-        .iter()
-        .zip(expected.as_bytes().as_chunks::<2>().0)
-        .all(|(byte, pair)| {
-            hex_value(pair[0]) == Some(byte >> 4) && hex_value(pair[1]) == Some(byte & 0x0f)
-        })
-}
-
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+    };
+    Sha256::digest(bytes).as_slice() == expected.as_slice()
 }
 
 fn normalize_relative_path(raw: &str) -> Result<String, ReviewValidationError> {
@@ -2983,10 +2967,10 @@ mod tests {
             "snapshot": {"revision": 0, "source_generation": 0},
         });
         let error = ReviewRequest::decode_json(&request.to_string()).unwrap_err();
-        assert!(matches!(
+        assert_eq!(
             error,
-            ReviewDecodeError::Serde(message) if message.contains("sorted in UTF-8 byte order")
-        ));
+            ReviewDecodeError::Serde(serde_json::error::Category::Data)
+        );
     }
 
     #[test]

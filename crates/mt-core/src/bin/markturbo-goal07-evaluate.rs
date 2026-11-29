@@ -172,7 +172,7 @@ fn run() -> Result<String, String> {
     write_create_new(&arguments.receipt, &receipt_bytes)?;
     let mut file_bytes = receipt_bytes;
     file_bytes.push(b'\n');
-    Ok(sha256_hex(&file_bytes))
+    Ok(mt_core::hex::sha256(&file_bytes))
 }
 
 fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<Arguments, String> {
@@ -459,19 +459,8 @@ fn validate_corpus_relative_path(value: &str, field: &str) -> Result<(), String>
 
 fn decode_sha256(value: &str, field: &str) -> Result<[u8; 32], String> {
     validate_digest(value, field, false)?;
-    let mut bytes = [0_u8; 32];
-    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        bytes[index] = (hex_value(pair[0])? << 4) | hex_value(pair[1])?;
-    }
-    Ok(bytes)
-}
-
-fn hex_value(value: u8) -> Result<u8, String> {
-    match value {
-        b'0'..=b'9' => Ok(value - b'0'),
-        b'a'..=b'f' => Ok(value - b'a' + 10),
-        _ => Err("digest contains a non-hexadecimal byte".to_owned()),
-    }
+    mt_core::hex::decode::<32>(value)
+        .ok_or_else(|| "digest contains a non-hexadecimal byte".to_owned())
 }
 
 fn corpus_artifact_digest(artifact: &CorpusArtifact) -> Result<String, String> {
@@ -516,7 +505,7 @@ fn corpus_artifact_files_digest(files: &[CorpusArtifactFile]) -> Result<String, 
         digest.update(file.byte_count.to_be_bytes());
         digest.update(sha);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(mt_core::hex::encode(&digest.finalize()))
 }
 
 fn corpus_artifact_metadata_byte_count(files: &[CorpusArtifactFile]) -> Result<u64, String> {
@@ -531,10 +520,13 @@ fn corpus_artifact_metadata_byte_count(files: &[CorpusArtifactFile]) -> Result<u
 
 fn skill_file_digest(file: &mt_core::review::SkillPackageFile) -> (String, u64) {
     match &file.payload {
-        SkillFilePayload::Utf8 { content } => {
-            (sha256_hex(content.as_bytes()), content.len() as u64)
+        SkillFilePayload::Utf8 { content } => (
+            mt_core::hex::sha256(content.as_bytes()),
+            content.len() as u64,
+        ),
+        SkillFilePayload::RawBinary { bytes, .. } => {
+            (mt_core::hex::sha256(bytes), bytes.len() as u64)
         }
-        SkillFilePayload::RawBinary { bytes, .. } => (sha256_hex(bytes), bytes.len() as u64),
         SkillFilePayload::Binary { sha256 } => (sha256.clone(), file.byte_size),
     }
 }
@@ -551,7 +543,7 @@ fn request_artifact_binding(
                 return Err("document capture must bind exactly one corpus file".to_owned());
             }
             let file = &artifact.files[0];
-            if sha256_hex(editable_source.as_bytes()) != file.sha256
+            if mt_core::hex::sha256(editable_source.as_bytes()) != file.sha256
                 || editable_source.len() as u64 != file.byte_count
             {
                 return Err("editable document source does not match the corpus file".to_owned());
@@ -592,7 +584,7 @@ fn request_artifact_binding(
                 .find(|file| file.path == "SKILL.md")
                 .ok_or_else(|| "Agent Skill request is missing SKILL.md".to_owned())?;
             let (entrypoint_sha, entrypoint_count) = skill_file_digest(entrypoint);
-            if entrypoint_sha != sha256_hex(editable_source.as_bytes())
+            if entrypoint_sha != mt_core::hex::sha256(editable_source.as_bytes())
                 || entrypoint_count != editable_source.len() as u64
             {
                 return Err("Agent Skill editable source does not match SKILL.md".to_owned());
@@ -704,8 +696,8 @@ fn validate_decision_file(
     }
     let proposal_source = capture.revision.proposal().source();
     let binding = capture.revision.binding();
-    let editable_source_sha256 = sha256_hex(proposal_source.as_bytes());
-    let source_binding_sha256 = hex_digest(binding.source_sha256());
+    let editable_source_sha256 = mt_core::hex::sha256(proposal_source.as_bytes());
+    let source_binding_sha256 = mt_core::hex::encode(binding.source_sha256());
     if decision_file.editable_source_sha256 != editable_source_sha256
         || decision_file.editable_source_byte_count != proposal_source.len() as u64
         || decision_file.source_binding_sha256 != source_binding_sha256
@@ -714,9 +706,11 @@ fn validate_decision_file(
     }
     if decision_file.source_revision != binding.source_revision()
         || decision_file.source_generation != binding.source_generation()
-        || decision_file.artifact_lens_sha256 != hex_digest(binding.artifact_lens_digest())
-        || decision_file.review_context_sha256 != hex_digest(binding.review_context_digest())
-        || decision_file.answers_sha256 != hex_digest(binding.answers_digest())
+        || decision_file.artifact_lens_sha256
+            != mt_core::hex::encode(binding.artifact_lens_digest())
+        || decision_file.review_context_sha256
+            != mt_core::hex::encode(binding.review_context_digest())
+        || decision_file.answers_sha256 != mt_core::hex::encode(binding.answers_digest())
     {
         return Err("owner decisions are bound to a different Revision request".to_owned());
     }
@@ -754,7 +748,7 @@ fn validate_decision_file(
     }
     decisions.sort_by_key(|(id, _)| *id);
     Ok(ParsedDecisions {
-        raw_sha256: sha256_hex(bytes),
+        raw_sha256: mt_core::hex::sha256(bytes),
         decision_set_sha256: decision_set_digest(&decisions)?,
         decisions,
         intent_change_ids,
@@ -813,14 +807,15 @@ fn build_case(
 ) -> Result<Value, String> {
     let proposal = capture.revision.proposal();
     let source = proposal.source();
-    let editable_source_sha256 = sha256_hex(source.as_bytes());
+    let editable_source_sha256 = mt_core::hex::sha256(source.as_bytes());
     let editable_source_byte_count = source.len();
     let review_scope_bytes = serde_json::to_vec(&capture.request)
         .map_err(|_| "capture Review request is not serializable".to_owned())?;
-    let review_scope_sha256 = sha256_hex(&review_scope_bytes);
+    let review_scope_sha256 = mt_core::hex::sha256(&review_scope_bytes);
     let review_scope_byte_count = review_scope_bytes.len();
-    let review_context_sha256 = hex_digest(capture.revision.binding().review_context_digest());
-    let answers_sha256 = hex_digest(capture.revision.binding().answers_digest());
+    let review_context_sha256 =
+        mt_core::hex::encode(capture.revision.binding().review_context_digest());
+    let answers_sha256 = mt_core::hex::encode(capture.revision.binding().answers_digest());
     let proposal_sha256 = proposal_digest(proposal, capture.revision.question_coverage())?;
     let binding = capture.revision.binding();
 
@@ -837,7 +832,7 @@ fn build_case(
     ) = question_id_lists(capture);
     let reject_all = json!({
         "source_sha256": editable_source_sha256,
-        "result_sha256": sha256_hex(proposal.reject_all().as_bytes()),
+        "result_sha256": mt_core::hex::sha256(proposal.reject_all().as_bytes()),
         "source_byte_count": editable_source_byte_count,
         "result_byte_count": proposal.reject_all().len(),
     });
@@ -855,14 +850,14 @@ fn build_case(
         "review_scope_byte_count": review_scope_byte_count,
         "editable_source_sha256": editable_source_sha256,
         "editable_source_byte_count": editable_source_byte_count,
-        "source_binding_sha256": hex_digest(binding.source_sha256()),
+        "source_binding_sha256": mt_core::hex::encode(binding.source_sha256()),
         "review_context_sha256": review_context_sha256,
         "answers_sha256": answers_sha256,
-        "raw_revision_response_sha256": sha256_hex(capture.raw_revision_response.as_bytes()),
+        "raw_revision_response_sha256": mt_core::hex::sha256(capture.raw_revision_response.as_bytes()),
         "proposal_sha256": proposal_sha256,
         "source_revision": binding.source_revision(),
         "source_generation": binding.source_generation(),
-        "artifact_lens_sha256": hex_digest(binding.artifact_lens_digest()),
+        "artifact_lens_sha256": mt_core::hex::encode(binding.artifact_lens_digest()),
         "displayed_diff_sha256": displayed_diff_sha256,
         "changes": changes,
         "answered_material_question_ids": answered_material_question_ids,
@@ -888,8 +883,8 @@ fn build_diff_metadata(
         let change_id = format!("{}-CH-{:02}", artifact_id, hunk.change_id().0 + 1);
         let hunk_id = format!("{}-H-{:02}", change_id, *ordinal + 1);
         *ordinal += 1;
-        let replacement_sha256 = sha256_hex(hunk.replacement().as_bytes());
-        let rationale_sha256 = sha256_hex(hunk.rationale().as_bytes());
+        let replacement_sha256 = mt_core::hex::sha256(hunk.replacement().as_bytes());
+        let rationale_sha256 = mt_core::hex::sha256(hunk.rationale().as_bytes());
         let source_range = hunk.source();
         let display_digest = digest_json(&json!({
             "hunk_id": hunk_id,
@@ -951,7 +946,7 @@ fn build_question_coverage(coverage: &[RevisionQuestionCoverage]) -> Vec<Value> 
                 }),
                 RevisionQuestionCoverageStatus::IntentionallyOmitted { reason } => json!({
                     "kind": "intentionally_omitted",
-                    "reason_sha256": sha256_hex(reason.as_bytes()),
+                    "reason_sha256": mt_core::hex::sha256(reason.as_bytes()),
                     "reason_byte_count": reason.len(),
                 }),
                 RevisionQuestionCoverageStatus::NotAddressed => json!({
@@ -1027,9 +1022,9 @@ fn proposal_digest(
                 "change_id": hunk.change_id().0,
                 "source_start": range.start,
                 "source_end": range.end,
-                "expected_source_sha256": sha256_hex(hunk.expected_source().as_bytes()),
-                "replacement_sha256": sha256_hex(hunk.replacement().as_bytes()),
-                "rationale_sha256": sha256_hex(hunk.rationale().as_bytes()),
+                "expected_source_sha256": mt_core::hex::sha256(hunk.expected_source().as_bytes()),
+                "replacement_sha256": mt_core::hex::sha256(hunk.replacement().as_bytes()),
+                "rationale_sha256": mt_core::hex::sha256(hunk.rationale().as_bytes()),
             })
         })
         .collect::<Vec<_>>();
@@ -1037,7 +1032,7 @@ fn proposal_digest(
     let coverage = build_question_coverage(coverage);
     digest_json(&json!({
         "binding_schema": "markturbo-goal-07-proposal-binding-v2",
-        "source_sha256": sha256_hex(proposal.source().as_bytes()),
+        "source_sha256": mt_core::hex::sha256(proposal.source().as_bytes()),
         "source_byte_count": proposal.source().len(),
         "source_revision": snapshot.revision,
         "source_generation": snapshot.source_generation,
@@ -1071,7 +1066,7 @@ fn build_approved_output(
         "decision_set_sha256": decisions.decision_set_sha256,
         "proposal_sha256": proposal_digest(proposal, coverage)?,
         "decision_count": decisions.decisions.len(),
-        "result_sha256": sha256_hex(result.as_bytes()),
+        "result_sha256": mt_core::hex::sha256(result.as_bytes()),
         "result_byte_count": result.len(),
     }))
 }
@@ -1292,7 +1287,7 @@ fn digest_json(value: &Value) -> Result<String, String> {
     let canonical = canonical_value(value);
     let bytes = serde_json::to_vec(&canonical)
         .map_err(|_| "could not serialize digest input".to_owned())?;
-    Ok(sha256_hex(&bytes))
+    Ok(mt_core::hex::sha256(&bytes))
 }
 
 fn canonical_value(value: &Value) -> Value {
@@ -1331,20 +1326,6 @@ fn validate_digest(value: &str, field: &str, allow_zero: bool) -> Result<(), Str
         return Err(format!("{field} is invalid"));
     }
     Ok(())
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-fn hex_digest(bytes: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(64);
-    for &byte in bytes {
-        output.push(HEX[(byte >> 4) as usize] as char);
-        output.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    output
 }
 
 #[cfg(test)]
@@ -1396,7 +1377,7 @@ mod tests {
         digest.update(question.as_bytes());
         digest.update([priority]);
         digest.update([0]);
-        format!("{:x}", digest.finalize())
+        mt_core::hex::encode(&digest.finalize())
     }
 
     fn revision_response_with_question(groups: Value, status: Value) -> String {
@@ -1425,7 +1406,7 @@ mod tests {
         let file_path = "evaluation/goal-01/task-prompts/01-upgrade-gpui-without-regression.md";
         let file = CorpusArtifactFile {
             path: file_path.to_owned(),
-            sha256: sha256_hex(source.as_bytes()),
+            sha256: mt_core::hex::sha256(source.as_bytes()),
             byte_count: source.len() as u64,
         };
         let mut corpus_artifact = CorpusArtifact {
@@ -1502,7 +1483,7 @@ mod tests {
         let file_path = "evaluation/goal-01/task-prompts/selection.md";
         let file = CorpusArtifactFile {
             path: file_path.to_owned(),
-            sha256: sha256_hex(source.as_bytes()),
+            sha256: mt_core::hex::sha256(source.as_bytes()),
             byte_count: source.len() as u64,
         };
         let mut corpus_artifact = CorpusArtifact {
@@ -1632,14 +1613,19 @@ mod tests {
         )
         .unwrap();
         let case = &receipt["cases"]["TP-01"];
-        assert_eq!(case["editable_source_sha256"], json!(sha256_hex(b"old")));
+        assert_eq!(
+            case["editable_source_sha256"],
+            json!(mt_core::hex::sha256(b"old"))
+        );
         assert_eq!(
             case["source_binding_sha256"],
-            json!(hex_digest(capture.revision.binding().source_sha256()))
+            json!(mt_core::hex::encode(
+                capture.revision.binding().source_sha256()
+            ))
         );
         assert_eq!(
             case["review_context_sha256"],
-            json!(hex_digest(
+            json!(mt_core::hex::encode(
                 capture.revision.binding().review_context_digest()
             ))
         );
@@ -1676,11 +1662,15 @@ mod tests {
         let case = &receipt["cases"]["TP-SEL-01"];
         assert_eq!(
             case["editable_source_sha256"],
-            json!(sha256_hex(capture.revision.proposal().source().as_bytes()))
+            json!(mt_core::hex::sha256(
+                capture.revision.proposal().source().as_bytes()
+            ))
         );
         assert_eq!(
             case["source_binding_sha256"],
-            json!(hex_digest(capture.revision.binding().source_sha256()))
+            json!(mt_core::hex::encode(
+                capture.revision.binding().source_sha256()
+            ))
         );
         let decision = decision_value(&capture, "TP-SEL-01");
         let path = write_temp_decision(&decision, "selection-receipt-scaffold");
@@ -2025,13 +2015,13 @@ mod tests {
                 let files = vec![
                     CorpusArtifactFile {
                         path: "evaluation/goal-01/snapshots/skills/gpui/SKILL.md".to_owned(),
-                        sha256: sha256_hex(b"active\n"),
+                        sha256: mt_core::hex::sha256(b"active\n"),
                         byte_count: 7,
                     },
                     CorpusArtifactFile {
                         path: "evaluation/goal-01/snapshots/skills/gpui/references/readme.md"
                             .to_owned(),
-                        sha256: sha256_hex(b"support\n"),
+                        sha256: mt_core::hex::sha256(b"support\n"),
                         byte_count: 8,
                     },
                 ];
@@ -2071,11 +2061,13 @@ mod tests {
         let case = &receipt["cases"]["AS-01"];
         assert_eq!(
             case["editable_source_sha256"],
-            json!(sha256_hex(b"active\n"))
+            json!(mt_core::hex::sha256(b"active\n"))
         );
         assert_eq!(
             case["source_binding_sha256"],
-            json!(hex_digest(capture.revision.binding().source_sha256()))
+            json!(mt_core::hex::encode(
+                capture.revision.binding().source_sha256()
+            ))
         );
         assert_eq!(case["editable_source_byte_count"], json!(7));
         let decision = decision_value(&capture, "AS-01");

@@ -156,7 +156,7 @@ impl CompanionFont {
             dir: data_dir.join("fonts"),
             url: url.to_owned(),
             size: expected.len() as u64,
-            sha256: hex_digest(expected),
+            sha256: crate::hex::sha256(expected),
         }
     }
 
@@ -288,7 +288,7 @@ impl CompanionFont {
     }
 
     fn verifies(&self, bytes: &[u8]) -> bool {
-        bytes.len() as u64 == self.size && hex_digest(bytes) == self.sha256
+        bytes.len() as u64 == self.size && crate::hex::sha256(bytes) == self.sha256
     }
 
     /// Downloads, verifies and installs the font, returning its read-back bytes.
@@ -451,10 +451,6 @@ fn proxy_policy(url: &str) -> crate::model::transport::ProxyPolicy {
 #[cfg(feature = "model-transport")]
 fn font_client_builder(url: &str) -> reqwest::ClientBuilder {
     crate::model::transport::http_client_builder(proxy_policy(url)).retry(reqwest::retry::never())
-}
-
-fn hex_digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 #[cfg(test)]
