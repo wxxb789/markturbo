@@ -225,6 +225,66 @@ fn export_contains_only_version_and_aggregates_and_never_overwrites_a_file() {
 }
 
 #[test]
+fn exporting_through_a_dangling_link_creates_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = enabled_store(directory.path());
+    let target = directory.path().join("missing-summary.json");
+    let link = directory.path().join("summary.json");
+    if create_file_symlink(Path::new("missing-summary.json"), &link).is_err() {
+        return;
+    }
+
+    let error = store.export_to(&link, at_day(200)).unwrap_err();
+
+    assert_eq!(error, UsageError::Io(io::ErrorKind::AlreadyExists));
+    assert!(
+        !target.exists(),
+        "the export must not create the link target"
+    );
+}
+
+#[test]
+fn exporting_through_a_looping_link_creates_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = enabled_store(directory.path());
+    let first = directory.path().join("first-summary.json");
+    let second = directory.path().join("second-summary.json");
+    if create_file_symlink(Path::new("second-summary.json"), &first).is_err() {
+        return;
+    }
+    if create_file_symlink(Path::new("first-summary.json"), &second).is_err() {
+        return;
+    }
+
+    let error = store.export_to(&first, at_day(200)).unwrap_err();
+
+    assert_eq!(error, UsageError::Io(io::ErrorKind::AlreadyExists));
+}
+
+#[test]
+fn exporting_to_a_missing_directory_reports_not_found() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = enabled_store(directory.path());
+    let destination = directory.path().join("missing").join("export.json");
+
+    let error = store.export_to(&destination, at_day(200)).unwrap_err();
+
+    assert_eq!(error, UsageError::Io(io::ErrorKind::NotFound));
+    assert!(!destination.exists());
+}
+
+fn create_file_symlink(target: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+}
+
+#[test]
 fn clear_deletes_the_store_without_resurrecting_old_counts_or_deleting_exports() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = enabled_store(directory.path());
@@ -249,6 +309,32 @@ fn clear_deletes_the_store_without_resurrecting_old_counts_or_deleting_exports()
         counts.days()[&200].events[&UsageEventKind::RecoveryRestored],
         1
     );
+}
+
+#[test]
+fn clearing_usage_never_deletes_an_export_staged_beside_the_store() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = enabled_store(directory.path());
+    store
+        .record(UsageEvent::ArtifactOpened, at_day(200))
+        .unwrap();
+    let destination = directory.path().join("export.json");
+
+    let data_root = directory.path().to_path_buf();
+    let consent = directory.path().join("settings.toml");
+    crate::test_faults::install(&crate::test_faults::ATOMIC_WRITE_STAGED, move |_staged| {
+        UsageStore::open_in(&data_root, &consent, true)
+            .clear()
+            .expect("the concurrent clear");
+        Ok(())
+    });
+
+    store.export_to(&destination, at_day(200)).unwrap();
+
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&destination).unwrap()).unwrap();
+    assert_eq!(json["days"]["200"]["events"]["artifact_opened"], 1);
+    assert!(!directory.path().join("usage.json").exists());
 }
 
 #[cfg(target_os = "windows")]

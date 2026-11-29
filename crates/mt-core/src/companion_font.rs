@@ -320,11 +320,13 @@ impl CompanionFont {
         let runtime = crate::model::transport::runtime().map_err(|_| DownloadError::Network)?;
         fs::create_dir_all(&self.dir).map_err(|_| DownloadError::Disk)?;
         let lifecycle = self.lock_lifecycle().map_err(|_| DownloadError::Disk)?;
-        let mut part = tempfile::Builder::new()
-            .prefix(PARTIAL_PREFIX)
-            .suffix(PARTIAL_SUFFIX)
-            .tempfile_in(self.data_dir())
-            .map_err(|_| DownloadError::Disk)?;
+        let path = self.path();
+        let mut part = crate::atomic_file::StagedFile::create_in(
+            self.data_dir(),
+            PARTIAL_PREFIX,
+            PARTIAL_SUFFIX,
+        )
+        .map_err(|_| DownloadError::Disk)?;
         part.as_file().lock().map_err(|_| DownloadError::Disk)?;
         drop(lifecycle);
         let digest = runtime.block_on(self.fetch(part.as_file_mut(), progress, control))?;
@@ -335,7 +337,6 @@ impl CompanionFont {
         let _lock = self.lock_lifecycle().map_err(|_| DownloadError::Disk)?;
         part.as_file().sync_all().map_err(|_| DownloadError::Disk)?;
         control.begin_commit()?;
-        let path = self.path();
         // Keep any verified copy another process installed, including during this download.
         match self.read_verified(&path) {
             Ok(Some(bytes)) => return Ok(bytes),

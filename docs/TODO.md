@@ -246,3 +246,10 @@
   opening `b.md` focuses the old tab by its resolved target and discards the new read. No text is lost; Save on the
   stale tab fails visibly. The fix needs a recovery key per tab instead of per path, so two tabs on one path cannot
   share one record.
+
+## Goal 23 residuals (owner accepted 2026-11-29)
+
+- [ ] `settings.toml` is still written in place, so a crash mid-write can leave a torn file. An atomic replace lost the
+  file's ACL, POSIX ACL, symlink and backup semantics, and its staged copy carried the legacy plaintext key. The fix
+  path: first migrate the legacy plaintext key out of `settings.toml` and stop writing it, then replace atomically
+  with a protected DACL.
