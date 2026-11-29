@@ -73,6 +73,22 @@ use revision_ledger::{LedgerRefusal, RevisionLedger};
 
 static FIRST_LAUNCH_CHECKED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(any(test, feature = "test-vault"))]
+static SUPERSEDED_SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many search answers were dropped because a newer request took the
+/// slot. A superseded answer writes nothing, so only this tells a test that
+/// the stale walk actually came back.
+#[cfg(any(test, feature = "test-vault"))]
+pub fn search_superseded() -> usize {
+    SUPERSEDED_SEARCHES.load(Ordering::Acquire)
+}
+
+#[cfg(any(test, feature = "test-vault"))]
+pub(crate) fn note_superseded_search() {
+    SUPERSEDED_SEARCHES.fetch_add(1, Ordering::Release);
+}
+
 /// The three stops on the document's view track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -524,6 +540,9 @@ pub struct AppState {
     /// The latest folder open's request token: a slower earlier scan must
     /// not commit its root, files, context, recents or status.
     folder_request: Rc<Cell<u64>>,
+    /// The latest search's request token: a slower earlier walk must not
+    /// commit its results over a newer query, nor refill a cleared palette.
+    search_request: Rc<Cell<u64>>,
     // Shared by the watcher's refresh and Save As: a slower earlier scan of
     // either kind must not commit its entries over a newer one.
     tree_refresh: Rc<Cell<u64>>,
@@ -1172,6 +1191,7 @@ impl AppState {
             palette_view: Rc::new(Cell::new(None)),
             settings_scroll_offset: Rc::new(Cell::new(0.0)),
             folder_request: Rc::new(Cell::new(0)),
+            search_request: Rc::new(Cell::new(0)),
             tree_refresh: Rc::new(Cell::new(0)),
             watcher_generations: Rc::new(Cell::new((0, 0))),
             watcher: Rc::new(RefCell::new(None)),
@@ -2010,13 +2030,13 @@ impl AppState {
             self.reset_context();
         }
         if changed && let Some(previous) = previous {
-            self.review_open_tabs
-                .borrow_mut()
-                .insert(previous, self.review_open.get_untracked());
             if self.tabs.get().iter().any(|tab| tab.id == previous) {
+                self.review_open_tabs
+                    .borrow_mut()
+                    .insert(previous, self.review_open.get_untracked());
                 self.store_shown_revision_session(previous);
+                self.store_shown_review_unavailable(previous);
             }
-            self.store_shown_review_unavailable(previous);
             let open = self
                 .review_open_tabs
                 .borrow()
@@ -2734,6 +2754,8 @@ impl AppState {
     /// reads on a blocking thread; the result is content, never a file write.
     pub fn run_search(&self, text: &str) {
         let query = Query::new(text.to_owned());
+        let request = self.search_request.get().wrapping_add(1);
+        self.search_request.set(request);
         let Some(root) = self.root.get() else {
             // Nothing ran: the palette must not read as an empty result set.
             self.notify_held(SharedString::from(s::search_needs_folder(
@@ -2752,12 +2774,19 @@ impl AppState {
         let state = self.clone();
         self.spawn_task(async move {
             let result = blocking(move || {
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::wait_for_read(&root);
                 let paths = search::document_paths(&root);
                 let mut results = search::Results::default();
                 search::search_files(&paths, &query, search::DEFAULT_LIMIT, &mut results);
                 results
             })
             .await;
+            if state.search_request.get() != request {
+                #[cfg(any(test, feature = "test-vault"))]
+                note_superseded_search();
+                return;
+            }
             state.search_busy.set(false);
             match result {
                 Ok(results) => {
@@ -2784,6 +2813,9 @@ impl AppState {
     }
 
     pub fn clear_search(&self) {
+        self.search_request
+            .set(self.search_request.get().wrapping_add(1));
+        self.search_busy.set(false);
         self.search_query.set(String::new());
         self.search_results.set(Vec::new());
         self.search_ran.set(false);
@@ -3239,6 +3271,12 @@ impl AppState {
         self.review_views.borrow_mut().remove(&id);
         self.review_bindings.borrow_mut().remove(&id);
         self.review_open_tabs.borrow_mut().remove(&id);
+        self.clear_review_unavailable_for(id);
+        self.conflict_disks
+            .update(|disks| disks.retain(|(entry, ..)| *entry != id));
+        if self.conflict_compare.get_untracked() == Some(id) {
+            self.conflict_compare.set(None);
+        }
         self.tabs.update(|tabs| tabs.retain(|tab| tab.id != id));
         // The closed tab's directories lose their watches when no other tab
         // reads them.
@@ -8108,6 +8146,53 @@ mod tests {
             "the closed tab's Revision session stayed in the store"
         );
         assert!(active_b, "the other tab became active");
+    }
+
+    static CLOSED_ACTIVE_TAB_OPEN_REVIEW: std::sync::Mutex<Option<(bool, bool)>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn ClosedActiveTabOpenReviewProbe() -> impl IntoElement {
+        let state = AppState::new();
+        state.new_document();
+        let mut sizes = Vec::new();
+        for _ in 0..4 {
+            state.new_document();
+            let opened = state.active.get().expect("the opened tab");
+            state.close_tab_now(opened);
+            sizes.push(state.review_open_tabs.borrow().len());
+        }
+        let grew = sizes.windows(2).any(|pair| pair[1] > pair[0]);
+        let open: Vec<u64> = state.tabs.get().iter().map(|tab| tab.id).collect();
+        let closed_entries = state
+            .review_open_tabs
+            .borrow()
+            .keys()
+            .any(|id| !open.contains(id));
+        *CLOSED_ACTIVE_TAB_OPEN_REVIEW.lock().expect("the outcome") = Some((grew, closed_entries));
+        view()
+    }
+
+    #[test]
+    fn closing_the_active_tab_leaves_no_open_review_entry() {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ClosedActiveTabOpenReviewProbe>(),
+        ))
+        .expect("start the probe");
+        app.first_render().expect("render the probe");
+        let (grew, closed_entries) = CLOSED_ACTIVE_TAB_OPEN_REVIEW
+            .lock()
+            .expect("the outcome")
+            .take()
+            .expect("the probe ran");
+        assert!(
+            !grew,
+            "the open-review map grew while active tabs were closed"
+        );
+        assert!(
+            !closed_entries,
+            "a closed tab kept an entry in the open-review map"
+        );
     }
 
     type LastTabRevisionOutcome = (bool, bool, bool, bool, bool);
