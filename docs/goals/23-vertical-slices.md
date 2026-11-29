@@ -62,7 +62,10 @@ Ordering: this goal starts after Goal 22 lane 22-B merges, and Goal 21 starts af
 2. **Live bugs fixed first, each with a test that fails before its fix:**
    - A1: the shared timer global slot;
    - A8: the search ticket;
-   - A9: the atomic `settings.toml` write;
+   - A9, the atomic `settings.toml` write, is deferred by owner decision (2026-11-29). An atomic replace lost the
+     file's ACL, POSIX ACL, symlink and backup semantics, and its staged copy held the legacy plaintext key. The
+     in-place write stays, and its torn-write risk is an accepted residual in `docs/TODO.md`. A9 returns after the
+     legacy plaintext key is migrated out of `settings.toml`;
    - A28: the two vacuous privacy assertions;
    - A5: the `close_tab_now` leak.
 3. **Slices exist.**
