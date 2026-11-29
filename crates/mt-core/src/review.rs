@@ -796,7 +796,7 @@ pub struct ReviewRequest {
 impl ReviewRequest {
     pub fn decode_json(input: &str) -> Result<Self, ReviewDecodeError> {
         let request: Self = serde_json::from_str(input)
-            .map_err(|error| ReviewDecodeError::Serde(error.to_string()))?;
+            .map_err(|error| ReviewDecodeError::Serde(error.classify()))?;
         request.validate().map_err(ReviewDecodeError::Validation)?;
         Ok(request)
     }
@@ -1266,7 +1266,7 @@ struct ReviewModelOutputWire {
 impl ReviewModelOutputWire {
     fn decode_json(input: &str) -> Result<Self, ReviewDecodeError> {
         let output: Self = serde_json::from_str(input)
-            .map_err(|error| ReviewDecodeError::Serde(error.to_string()))?;
+            .map_err(|error| ReviewDecodeError::Serde(error.classify()))?;
         output
             .validate_shape()
             .map_err(ReviewDecodeError::Validation)?;
@@ -1618,14 +1618,14 @@ impl ReviewResult {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReviewDecodeError {
-    Serde(String),
+    Serde(serde_json::error::Category),
     Validation(ReviewValidationError),
 }
 
 impl fmt::Display for ReviewDecodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Serde(message) => write!(formatter, "invalid Review JSON: {message}"),
+            Self::Serde(category) => write!(formatter, "invalid Review JSON: {category:?}"),
             Self::Validation(error) => error.fmt(formatter),
         }
     }
@@ -2967,10 +2967,10 @@ mod tests {
             "snapshot": {"revision": 0, "source_generation": 0},
         });
         let error = ReviewRequest::decode_json(&request.to_string()).unwrap_err();
-        assert!(matches!(
+        assert_eq!(
             error,
-            ReviewDecodeError::Serde(message) if message.contains("sorted in UTF-8 byte order")
-        ));
+            ReviewDecodeError::Serde(serde_json::error::Category::Data)
+        );
     }
 
     #[test]

@@ -1225,7 +1225,14 @@ impl ReviewDecodeError {
     /// One content-free classification of a domain decode failure.
     fn from_domain(error: doc_review::ReviewDecodeError) -> Self {
         match error {
-            doc_review::ReviewDecodeError::Serde(_) => Self::InvalidJson,
+            doc_review::ReviewDecodeError::Serde(category) => match category {
+                serde_json::error::Category::Syntax | serde_json::error::Category::Eof => {
+                    Self::InvalidJson
+                }
+                serde_json::error::Category::Data | serde_json::error::Category::Io => {
+                    Self::InvalidShape
+                }
+            },
             doc_review::ReviewDecodeError::Validation(error) => Self::from_validation(error),
         }
     }
@@ -1953,6 +1960,13 @@ fn scope_label(request: &doc_review::ReviewRequest) -> &'static str {
 }
 
 fn serialize_review_user_payload(payload: impl Serialize) -> Result<String, ReviewError> {
+    let mut payload = serde_json::to_value(payload).map_err(|_| ReviewError::InvalidRequest {
+        reason: ReviewRequestError::SourceTooLarge {
+            byte_size: REVIEW_MAX_REQUEST_BYTES,
+            limit: REVIEW_MAX_REQUEST_BYTES,
+        },
+    })?;
+    payload.sort_all_objects();
     let bytes = serde_json::to_vec(&payload).map_err(|_| ReviewError::InvalidRequest {
         reason: ReviewRequestError::SourceTooLarge {
             byte_size: REVIEW_MAX_REQUEST_BYTES,
@@ -2517,6 +2531,37 @@ mod tests {
             .iter()
             .find(|frame| frame["path"] == path)
             .unwrap_or_else(|| panic!("no frame named {path}"))
+    }
+
+    #[cfg(feature = "model-transport")]
+    fn captured_user_payload(body: &serde_json::Value) -> serde_json::Value {
+        let user_text = |messages: &[serde_json::Value]| -> String {
+            let message = messages
+                .iter()
+                .find(|message| message["role"] == "user")
+                .expect("the captured body carries a user message");
+            match &message["content"] {
+                serde_json::Value::String(text) => text.clone(),
+                serde_json::Value::Array(parts) => parts
+                    .iter()
+                    .map(|part| {
+                        part["text"]
+                            .as_str()
+                            .expect("a user text part carries its text")
+                    })
+                    .collect(),
+                other => panic!("unexpected user content shape: {other}"),
+            }
+        };
+        let text = match body.get("input").and_then(serde_json::Value::as_array) {
+            Some(input) => user_text(input),
+            None => user_text(
+                body["messages"]
+                    .as_array()
+                    .expect("the captured body carries messages"),
+            ),
+        };
+        serde_json::from_str(&text).expect("the captured user message is the JSON payload")
     }
 
     struct RecordingAgentSkillAdapter<'a> {
@@ -3318,6 +3363,27 @@ mod tests {
     }
 
     #[test]
+    fn review_and_revision_payload_bytes_match_origin_main() {
+        let selection = doc_review::ReviewRequest::selection(
+            doc_review::ArtifactLens::Prompt,
+            "0123456789",
+            doc_review::ByteRange::new(7, 10).unwrap(),
+            doc_review::SourceSnapshot::new(7, 3),
+        )
+        .unwrap();
+        assert_eq!(
+            build_document_user_payload(&selection, ReviewLanguage::English).unwrap(),
+            r#"{"canonical_source_bytes":3,"canonical_source_sha256":"35a9e381b1a27567549b5f8a6f783c167ebf809f1c4d6a9e367240484d8ce281","frames":[{"content":"789","content_bytes":3}],"language":"en-US","lens":"Prompt","operation":"read_only_review","schema_version":"review-v1","scope":"selection","selection_context_omitted":true,"selection_source_range":{"end_byte":10,"start_byte":7}}"#
+        );
+        let revision =
+            prepared_revision_for_test(Provider::OpenAiResponses, "http://127.0.0.1:1/v1/");
+        assert_eq!(
+            revision.payload,
+            r#"{"active_entrypoint":null,"answers":[{"answer":"Change the plan title to new.","question_id":"09a9821d7c9c22bb1b277e44089d072300a60bbebab4312e2e5603d3c8cf99e1","question_index":0,"state":"answered"},{"question_id":"be73c6382a828e44ef10f761070c515ef4a248580cd7998c41c67cc8e9b08a5a","question_index":1,"state":"intentionally_unspecified"},{"question_id":"a0241503f15c6b37d769483d74226ee6b955e690cd9d1a77437b683c16ac372d","question_index":2,"state":"unanswered"}],"coordinate_space":"document_absolute","effective_agent_context_resent":false,"frames":null,"language":"en-US","lens":"Plan","operation":"revision","package_sha256":null,"review_context":{"clarification_questions":[{"impact":null,"priority":"high","question":"Which title should the plan use?"},{"impact":null,"priority":"medium","question":"Should the plan include a rollout section?"},{"impact":null,"priority":"low","question":"Which owner is responsible for the first step?"}],"findings":[],"schema_version":"review-v1","scope":{"kind":"document"},"understood_intent":{"constraints":["preserve the existing plan intent"],"expected_deliverable":"a clearer plan","inferred_assumptions":[],"non_goals":[],"relevant_context":["review-context-sentinel"],"stated_goal":"make the plan executable","success_evidence":["the accepted plan is locally inspectable"],"unresolved_decisions":[]}},"schema_version":"revision-v1","scope":"document","source":"---\ntitle: old\n---\n# Plan\nold body\n","source_range":null,"source_sha256":"f93626c066571408c8bf06afc976dfc976ab598d1431e0ad16360f28e51eb500","source_snapshot":{"revision":7,"source_generation":3}}"#
+        );
+    }
+
+    #[test]
     fn raw_binary_provider_payload_preserves_bytes_and_binary_default_stays_metadata_only() {
         let raw_bytes = vec![0xff, 0x00, 0x80];
         let raw_digest = crate::hex::sha256(&raw_bytes);
@@ -4089,9 +4155,38 @@ mod tests {
     fn decode_failures_map_to_three_content_free_classes() {
         use doc_review::{ReviewDecodeError as Domain, ReviewValidationError as Validation};
 
+        let request = doc_review::ReviewRequest::document(
+            doc_review::ArtifactLens::Prompt,
+            "source body",
+            doc_review::SourceSnapshot::default(),
+        )
+        .unwrap();
         assert_eq!(
-            ReviewDecodeError::from_domain(Domain::Serde("syntax".to_owned())),
-            ReviewDecodeError::InvalidJson
+            doc_review::ReviewModelOutput::decode_json("{\"schema_version\":}", &request)
+                .unwrap_err(),
+            Domain::Serde(serde_json::error::Category::Syntax)
+        );
+        assert_eq!(
+            doc_review::ReviewModelOutput::decode_json("{\"schema_version\"", &request)
+                .unwrap_err(),
+            Domain::Serde(serde_json::error::Category::Eof)
+        );
+        assert_eq!(
+            doc_review::ReviewModelOutput::decode_json("{}", &request).unwrap_err(),
+            Domain::Serde(serde_json::error::Category::Data)
+        );
+        for syntax in [
+            serde_json::error::Category::Syntax,
+            serde_json::error::Category::Eof,
+        ] {
+            assert_eq!(
+                ReviewDecodeError::from_domain(Domain::Serde(syntax)),
+                ReviewDecodeError::InvalidJson
+            );
+        }
+        assert_eq!(
+            ReviewDecodeError::from_domain(Domain::Serde(serde_json::error::Category::Data)),
+            ReviewDecodeError::InvalidShape
         );
         for anchor in [
             Validation::AnchorOutsideSelection,
@@ -4174,6 +4269,55 @@ mod tests {
 
     #[cfg(feature = "model-transport")]
     #[test]
+    fn valid_json_with_missing_fields_is_a_shape_failure() {
+        let (base_url, requests) = one_shot_server(Provider::OpenAiChat, "{}".to_string());
+        let settings = settings(Provider::OpenAiChat, &base_url);
+        let vault = CredentialVault::with_store(empty_store());
+        let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(&base_url)).unwrap();
+        vault
+            .replace_session(
+                endpoint.credential_target().to_string(),
+                "shape-failure-secret".into(),
+            )
+            .unwrap();
+        let prepared = PreparedReview::from_settings(&settings, &vault)
+            .unwrap()
+            .bind_document_request(
+                doc_review::ReviewRequest::document(
+                    doc_review::ArtifactLens::Prompt,
+                    "source body",
+                    doc_review::SourceSnapshot::default(),
+                )
+                .unwrap(),
+                ReviewLanguage::English,
+            )
+            .unwrap();
+        let disclosure = prepared.disclosure().clone();
+        let mut consent =
+            ConsentCapability::from_decision(&disclosure, crate::model::ConsentDecision::Approve);
+        let authorization = prepared.authorize(&mut consent).unwrap();
+
+        let error = prepared
+            .execute_with_record(
+                authorization,
+                &AtomicBool::new(false),
+                Duration::from_secs(2),
+            )
+            .unwrap_err();
+
+        assert_eq!(error.error().code(), "malformed_response");
+        assert!(matches!(
+            error.error(),
+            ReviewError::MalformedResponse {
+                reason: ReviewDecodeError::InvalidShape,
+                ..
+            }
+        ));
+        assert!(requests.recv().is_ok());
+    }
+
+    #[cfg(feature = "model-transport")]
+    #[test]
     fn loopback_fixtures_cover_all_supported_wire_formats() {
         let response = serde_json::json!({
             "schema_version": doc_review::REVIEW_SCHEMA_VERSION,
@@ -4221,29 +4365,17 @@ mod tests {
                 crate::model::ConsentDecision::Approve,
             );
             let authorization = prepared.authorize(&mut consent).unwrap();
-            let record = prepared
-                .execute_with_record(
-                    authorization,
-                    &AtomicBool::new(false),
-                    Duration::from_secs(2),
-                )
-                .unwrap();
-            assert_eq!(
-                record.transport_result().metadata.response_model(),
-                "review-response-model"
-            );
-            assert_eq!(
-                record.transport_result().metadata.prompt_version(),
-                REVIEW_PROMPT_VERSION
-            );
-            let payload: serde_json::Value = serde_json::from_str(record.user_payload()).unwrap();
-            assert_eq!(payload["schema_version"], REVIEW_PROMPT_VERSION);
-            assert_eq!(payload["operation"], "read_only_review");
-            assert_eq!(payload["frames"][0]["content"], "source body");
+            let result = prepared.execute(authorization).unwrap();
+            assert_eq!(result.metadata.response_model(), "review-response-model");
+            assert_eq!(result.metadata.prompt_version(), REVIEW_PROMPT_VERSION);
             let (request_line, headers, body) = requests.recv().unwrap().into_parts();
             assert!(request_line.starts_with("POST /v1/"));
             assert!(headers.contains_key("authorization") || headers.contains_key("x-api-key"));
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let payload = captured_user_payload(&body);
+            assert_eq!(payload["schema_version"], REVIEW_PROMPT_VERSION);
+            assert_eq!(payload["operation"], "read_only_review");
+            assert_eq!(payload["frames"][0]["content"], "source body");
             let serialized = body.to_string();
             assert!(!serialized.contains("loopback-secret"));
             let max_tokens = match provider {
@@ -4960,6 +5092,23 @@ mod tests {
             serde_json::json!([0, 0]);
         variants.push(("represented duplicate change", represented_duplicate_change));
 
+        let mut represented_sequence_status: serde_json::Value =
+            serde_json::from_str(&valid).unwrap();
+        represented_sequence_status["question_coverage"][0]["status"] =
+            serde_json::json!(["represented", [0]]);
+        let (sequence_request, sequence_output, sequence_answers) = revision_fixture();
+        assert_eq!(
+            decode_revision_capture(
+                &sequence_request,
+                &sequence_output,
+                &sequence_answers,
+                &represented_sequence_status.to_string(),
+            )
+            .unwrap_err(),
+            RevisionError::MalformedResponse
+        );
+        variants.push(("represented sequence status", represented_sequence_status));
+
         let mut omitted_without_reason: serde_json::Value = serde_json::from_str(&valid).unwrap();
         omitted_without_reason["question_coverage"][1]["status"] = serde_json::json!({
             "kind": "intentionally_omitted"
@@ -5089,14 +5238,7 @@ mod tests {
                 crate::model::ConsentDecision::Approve,
             );
             let authorization = prepared.authorize(&mut consent).unwrap();
-            let record = prepared
-                .execute_with_record(
-                    authorization,
-                    &AtomicBool::new(false),
-                    Duration::from_secs(2),
-                )
-                .unwrap();
-            let result = record.transport_result();
+            let result = prepared.execute(authorization).unwrap();
             assert_eq!(result.prompt_version(), "revision-v1");
             assert_eq!(
                 result.proposal().source(),
@@ -5124,7 +5266,11 @@ mod tests {
                 revision_fixture().0.outbound_text().unwrap()
             );
 
-            let payload: serde_json::Value = serde_json::from_str(record.user_payload()).unwrap();
+            let (request_line, headers, body) = requests.recv().unwrap().into_parts();
+            assert!(request_line.starts_with("POST /v1/"));
+            assert!(headers.contains_key("authorization") || headers.contains_key("x-api-key"));
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let payload = captured_user_payload(&body);
             assert_eq!(payload["schema_version"], "revision-v1");
             assert_eq!(
                 payload["source"],
@@ -5143,10 +5289,6 @@ mod tests {
             assert!(payload["answers"][1].get("answer").is_none());
             assert_eq!(payload["answers"][2]["state"], "unanswered");
             assert!(payload["answers"][2].get("answer").is_none());
-            let (request_line, headers, body) = requests.recv().unwrap().into_parts();
-            assert!(request_line.starts_with("POST /v1/"));
-            assert!(headers.contains_key("authorization") || headers.contains_key("x-api-key"));
-            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let serialized = body.to_string();
             assert!(!serialized.contains("workspace-only-sentinel"));
             assert!(!serialized.contains("revision-api-key"));
@@ -5406,25 +5548,20 @@ mod tests {
         let mut consent =
             ConsentCapability::from_decision(&disclosure, crate::model::ConsentDecision::Approve);
         let authorization = prepared.authorize(&mut consent).unwrap();
-        let record = prepared
-            .execute_with_record(
-                authorization,
-                &AtomicBool::new(false),
-                Duration::from_secs(2),
-            )
-            .unwrap();
-        let result = record.transport_result();
+        let result = prepared.execute(authorization).unwrap();
         assert_eq!(result.proposal().source(), "entrypoint old");
         assert_eq!(result.proposal().accept_all(), "entrypoint new");
 
-        let payload: serde_json::Value = serde_json::from_str(record.user_payload()).unwrap();
+        let (_, _, body) = requests.recv().unwrap().into_parts();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let payload = captured_user_payload(&body);
         assert_eq!(payload["schema_version"], "revision-v1");
         assert_eq!(payload["operation"], "revision");
         assert_eq!(payload["active_entrypoint"]["path"], "SKILL.md");
         assert_eq!(payload["active_entrypoint"]["content"], "entrypoint old");
         let frame = frame_with_path(&payload, "references/supporting.md");
         assert_eq!(frame["content"], "supporting workspace sentinel");
-        assert!(requests.recv().is_ok());
+        assert!(!body.to_string().contains("read_only_review"));
     }
 
     #[cfg(feature = "model-transport")]

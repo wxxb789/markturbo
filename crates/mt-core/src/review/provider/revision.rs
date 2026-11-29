@@ -727,6 +727,11 @@ where
     D: serde::Deserializer<'de>,
 {
     let value = serde_json::Value::deserialize(deserializer)?;
+    if !value.is_object() {
+        return Err(serde::de::Error::custom(
+            "revision coverage status must be an object",
+        ));
+    }
     serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 
@@ -1244,6 +1249,8 @@ fn build_revision_user_payload(
         source_sha256: source.source_sha256,
         source_snapshot: request.snapshot,
     };
+    let mut payload = serde_json::to_value(&payload).map_err(|_| RevisionError::InvalidRequest)?;
+    payload.sort_all_objects();
     let bytes = serde_json::to_vec(&payload).map_err(|_| RevisionError::InvalidRequest)?;
     if bytes.len() > REVISION_MAX_REQUEST_BYTES {
         return Err(RevisionError::RequestTooLarge);
