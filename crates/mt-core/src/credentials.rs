@@ -83,7 +83,7 @@ pub struct CredentialError {
 }
 
 impl CredentialError {
-    fn new(kind: CredentialErrorKind, platform_code: Option<i32>) -> Self {
+    pub(crate) fn new(kind: CredentialErrorKind, platform_code: Option<i32>) -> Self {
         Self {
             kind,
             platform_code,
@@ -720,139 +720,7 @@ fn secret_from_credential_blob(pointer: *const u8, size: usize) -> Result<Secret
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[derive(Default)]
-    struct FakeStore {
-        values: Mutex<HashMap<String, Secret>>,
-        generations: Mutex<HashMap<String, u64>>,
-        writes: Mutex<u64>,
-        fail_read: Mutex<bool>,
-        fail_write: Mutex<bool>,
-        fail_delete: Mutex<bool>,
-        corrupt_read_target: Mutex<Option<String>>,
-        publish_pending_on_read: Mutex<Option<(String, String)>>,
-    }
-
-    impl SecureCredentialStore for FakeStore {
-        fn is_supported(&self) -> bool {
-            true
-        }
-
-        fn read(&self, target: &str) -> Result<Option<Secret>, CredentialError> {
-            if *self
-                .fail_read
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-            {
-                return Err(CredentialError::new(CredentialErrorKind::Read, Some(5)));
-            }
-            let pending = {
-                let mut pending = self
-                    .publish_pending_on_read
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if pending
-                    .as_ref()
-                    .is_some_and(|(pending_target, _)| pending_target == target)
-                {
-                    pending.take()
-                } else {
-                    None
-                }
-            };
-            if let Some((pending_target, marker_target)) = pending {
-                let mut values = self
-                    .values
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                values.insert(
-                    pending_target,
-                    Secret::new("unverified-cross-process-secret").unwrap(),
-                );
-                values.insert(
-                    marker_target,
-                    Secret::new("pending credential write").unwrap(),
-                );
-            }
-            let stored = self
-                .values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .get(target)
-                .cloned();
-            if stored.is_some()
-                && self
-                    .corrupt_read_target
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .as_deref()
-                    == Some(target)
-            {
-                return Ok(Some(Secret::new("different-secret").unwrap()));
-            }
-            Ok(stored)
-        }
-
-        fn write(&self, target: &str, secret: &Secret) -> Result<(), CredentialError> {
-            if *self
-                .fail_write
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-            {
-                return Err(CredentialError::new(CredentialErrorKind::Write, Some(5)));
-            }
-            self.values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(target.to_string(), secret.clone());
-            let identity = {
-                let mut writes = self
-                    .writes
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                *writes += 1;
-                *writes
-            };
-            self.generations
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(target.to_string(), identity);
-            Ok(())
-        }
-
-        fn read_versioned(
-            &self,
-            target: &str,
-        ) -> Result<Option<(Secret, Option<u64>)>, CredentialError> {
-            let secret = self.read(target)?;
-            let identity = self
-                .generations
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .get(target)
-                .copied();
-            Ok(secret.map(|secret| (secret, identity)))
-        }
-
-        fn delete(&self, target: &str) -> Result<(), CredentialError> {
-            if *self
-                .fail_delete
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-            {
-                return Err(CredentialError::new(CredentialErrorKind::Delete, Some(5)));
-            }
-            self.values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(target);
-            self.generations
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(target);
-            Ok(())
-        }
-    }
+    use crate::test_support::credentials::FakeCredentialStore;
 
     fn openai_chat_target() -> String {
         crate::model::EndpointIdentity::parse(crate::model::Provider::OpenAiChat, None)
@@ -864,7 +732,7 @@ mod tests {
 
     #[test]
     fn session_then_persistent_then_authorized_environment_define_precedence() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store.clone());
         let target = "markturbo:model:test";
 
@@ -907,7 +775,7 @@ mod tests {
 
     #[test]
     fn delete_resolved_removes_exactly_the_captured_credential() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store);
         let target = "markturbo:model:captured";
         let resolved = |vault: &CredentialVault| {
@@ -949,7 +817,7 @@ mod tests {
 
     #[test]
     fn delete_resolved_keeps_a_rewritten_identical_credential() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store);
         let target = "markturbo:model:rewritten";
         let resolved = |vault: &CredentialVault| {
@@ -975,7 +843,7 @@ mod tests {
 
     #[test]
     fn environment_and_session_credentials_never_write_the_secure_store_implicitly() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store.clone());
         let target = "markturbo:model:nonpersistent";
 
@@ -988,22 +856,13 @@ mod tests {
             .replace_session(target, "session-only".into())
             .unwrap();
 
-        assert!(
-            store
-                .values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .is_empty()
-        );
+        assert!(store.is_empty());
     }
 
     #[test]
     fn an_authorized_environment_key_remains_a_secure_store_failure_fallback() {
-        let store = Arc::new(FakeStore::default());
-        *store
-            .fail_read
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        let store = Arc::new(FakeCredentialStore::default());
+        store.set_fail_read(true);
         let vault = CredentialVault::with_store(store);
 
         let resolved = vault
@@ -1022,47 +881,32 @@ mod tests {
 
     #[test]
     fn persistent_success_requires_a_verified_read_back() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store.clone());
 
-        *store
-            .corrupt_read_target
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some("target".into());
+        store.corrupt_read("target");
         let error = vault
             .replace_persistent("target", "sentinel-secret".into())
             .unwrap_err();
         assert_eq!(error.kind(), CredentialErrorKind::Verify);
         assert!(!error.to_string().contains("sentinel-secret"));
-        *store
-            .corrupt_read_target
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        store.clear_corrupt_read();
         assert!(vault.resolve("target", None, false).unwrap().is_none());
     }
 
     #[test]
     fn failed_compensation_quarantines_an_unverified_value_across_restart() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store.clone());
 
-        *store
-            .corrupt_read_target
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some("target".into());
-        *store
-            .fail_delete
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        store.corrupt_read("target");
+        store.set_fail_delete(true);
         let error = vault
             .replace_persistent("target", "unverified-secret".into())
             .unwrap_err();
         assert_eq!(error.kind(), CredentialErrorKind::Verify);
 
-        *store
-            .corrupt_read_target
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        store.clear_corrupt_read();
         drop(vault);
         let restarted = CredentialVault::with_store(store.clone());
         let error = restarted.resolve("target", None, false).unwrap_err();
@@ -1080,68 +924,42 @@ mod tests {
             CredentialErrorKind::Verify
         );
 
-        *store
-            .fail_delete
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+        store.set_fail_delete(false);
         restarted.delete("target").unwrap();
         assert!(restarted.resolve("target", None, false).unwrap().is_none());
     }
 
     #[test]
     fn replacing_a_quarantined_target_never_clears_its_existing_marker_early() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let target = "target";
         let marker_target = CredentialVault::pending_target(target);
         {
-            let mut values = store
-                .values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            values.insert(target.into(), Secret::new("old-unverified-secret").unwrap());
-            values.insert(
-                marker_target.clone(),
-                Secret::new("pending credential write").unwrap(),
-            );
+            store.insert(target, "old-unverified-secret");
+            store.insert(marker_target.clone(), "pending credential write");
         }
-        *store
-            .corrupt_read_target
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(marker_target);
+        store.corrupt_read(marker_target);
         let vault = CredentialVault::with_store(store.clone());
 
         vault
             .replace_persistent(target, "verified-replacement".into())
             .unwrap();
 
-        *store
-            .corrupt_read_target
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        store.clear_corrupt_read();
         let resolved = vault.resolve(target, None, false).unwrap().unwrap();
         assert_eq!(resolved.secret(), "verified-replacement");
     }
 
     #[test]
     fn failed_write_to_a_quarantined_target_preserves_the_target_and_marker() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let target = "target";
         let marker_target = CredentialVault::pending_target(target);
         {
-            let mut values = store
-                .values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            values.insert(target.into(), Secret::new("existing-secret").unwrap());
-            values.insert(
-                marker_target.clone(),
-                Secret::new("pending credential write").unwrap(),
-            );
+            store.insert(target, "existing-secret");
+            store.insert(marker_target.clone(), "pending credential write");
         }
-        *store
-            .fail_write
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        store.set_fail_write(true);
         let vault = CredentialVault::with_store(store.clone());
 
         let error = vault
@@ -1149,20 +967,9 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error.kind(), CredentialErrorKind::Write);
-        let values = store
-            .values
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        assert_eq!(
-            values.get(target).map(Secret::expose),
-            Some("existing-secret")
-        );
-        assert!(values.contains_key(&marker_target));
-        drop(values);
-        *store
-            .fail_write
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+        assert_eq!(store.stored(target).as_deref(), Some("existing-secret"));
+        assert!(store.stored(&marker_target).is_some());
+        store.set_fail_write(false);
         drop(vault);
         let restarted = CredentialVault::with_store(store);
         assert_eq!(
@@ -1177,24 +984,14 @@ mod tests {
 
     #[test]
     fn failed_verification_of_a_quarantined_target_preserves_the_quarantine() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let target = "target";
         let marker_target = CredentialVault::pending_target(target);
         {
-            let mut values = store
-                .values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            values.insert(target.into(), Secret::new("existing-secret").unwrap());
-            values.insert(
-                marker_target.clone(),
-                Secret::new("pending credential write").unwrap(),
-            );
+            store.insert(target, "existing-secret");
+            store.insert(marker_target.clone(), "pending credential write");
         }
-        *store
-            .corrupt_read_target
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(target.into());
+        store.corrupt_read(target);
         let vault = CredentialVault::with_store(store.clone());
 
         let error = vault
@@ -1202,20 +999,9 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error.kind(), CredentialErrorKind::Verify);
-        let values = store
-            .values
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        assert_eq!(
-            values.get(target).map(Secret::expose),
-            Some("replacement-secret")
-        );
-        assert!(values.contains_key(&marker_target));
-        drop(values);
-        *store
-            .corrupt_read_target
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        assert_eq!(store.stored(target).as_deref(), Some("replacement-secret"));
+        assert!(store.stored(&marker_target).is_some());
+        store.clear_corrupt_read();
         drop(vault);
         let restarted = CredentialVault::with_store(store);
         assert_eq!(
@@ -1230,13 +1016,9 @@ mod tests {
 
     #[test]
     fn a_pending_marker_double_check_blocks_a_cross_process_write_race() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let target = "target";
-        *store
-            .publish_pending_on_read
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some((target.into(), CredentialVault::pending_target(target)));
+        store.publish_pending_on_read(target, CredentialVault::pending_target(target));
         let vault = CredentialVault::with_store(store);
 
         let error = vault.resolve(target, None, false).unwrap_err();
@@ -1246,11 +1028,8 @@ mod tests {
 
     #[test]
     fn a_failed_secure_write_never_reports_success_or_the_secret() {
-        let store = Arc::new(FakeStore::default());
-        *store
-            .fail_write
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        let store = Arc::new(FakeCredentialStore::default());
+        store.set_fail_write(true);
         let vault = CredentialVault::with_store(store);
 
         let error = vault
@@ -1262,7 +1041,7 @@ mod tests {
 
     #[test]
     fn deleting_one_identity_leaves_every_other_identity_untouched() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store);
         vault.replace_persistent("first", "one".into()).unwrap();
         vault.replace_persistent("second", "two".into()).unwrap();
@@ -1285,16 +1064,13 @@ mod tests {
 
     #[test]
     fn failed_persistent_delete_preserves_the_session_override() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store.clone());
         vault
             .replace_persistent("target", "persistent".into())
             .unwrap();
         vault.replace_session("target", "session".into()).unwrap();
-        *store
-            .fail_delete
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        store.set_fail_delete(true);
 
         let error = vault.delete("target").unwrap_err();
 
@@ -1306,7 +1082,7 @@ mod tests {
 
     #[test]
     fn replacing_one_identity_leaves_every_other_identity_untouched() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store);
         vault.replace_persistent("first", "old".into()).unwrap();
         vault.replace_persistent("second", "two".into()).unwrap();
@@ -1347,7 +1123,7 @@ mod tests {
 
     #[test]
     fn legacy_migration_clears_plaintext_only_after_verified_secure_write() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -1379,11 +1155,8 @@ mod tests {
 
     #[test]
     fn goal_05a_credential_lifecycle_failed_migration_preserves_the_only_plaintext_copy() {
-        let store = Arc::new(FakeStore::default());
-        *store
-            .fail_write
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        let store = Arc::new(FakeCredentialStore::default());
+        store.set_fail_write(true);
         let vault = CredentialVault::with_store(store);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -1415,7 +1188,7 @@ mod tests {
 
     #[test]
     fn legacy_migration_preserves_settings_changed_before_finalization() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -1448,7 +1221,7 @@ mod tests {
 
     #[test]
     fn migration_does_not_delete_a_newer_unsecured_legacy_key() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -1514,7 +1287,7 @@ mod tests {
 
     #[test]
     fn migration_refuses_to_clear_when_only_the_endpoint_changed() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -1563,7 +1336,7 @@ mod tests {
 
     #[test]
     fn stale_process_cannot_restore_a_migrated_plaintext_credential() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -1598,7 +1371,7 @@ mod tests {
         const SESSION: &str = "session-settings-sentinel";
         const ENVIRONMENT: &str = "environment-settings-sentinel";
 
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store);
         let target = "markturbo:model:settings-privacy";
         vault.replace_persistent(target, PERSISTENT.into()).unwrap();
@@ -1693,7 +1466,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn a_held_credential_lock_reports_unavailable_to_callers() {
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(FakeCredentialStore::default());
         let vault = CredentialVault::with_store(store);
         assert!(vault.uses_isolated_test_lock());
         let scope = Arc::as_ptr(&vault.secure) as *const () as usize;

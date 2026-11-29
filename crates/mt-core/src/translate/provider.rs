@@ -539,51 +539,23 @@ fn extract_json_array(text: &str) -> Option<&str> {
 
 #[cfg(all(test, feature = "model-transport"))]
 mod tests {
-    use std::collections::HashMap;
-    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
     use std::net::TcpListener;
-    use std::sync::mpsc::{self, Receiver};
+    use std::sync::mpsc::Receiver;
     use std::time::Duration;
 
     use crate::translate::Scope;
     use crate::{DocType, Document};
 
     use super::*;
-    use crate::credentials::{Secret, SecureCredentialStore};
     use crate::model::transport::{ProxyPolicy, provider_adapter, proxy_policy};
     use crate::model::{ConsentDecision, ConsentError, OutboundScopeKind};
+    use crate::test_support::credentials::FakeCredentialStore;
+    use crate::test_support::loopback::LoopbackRequest;
 
     const SESSION_SECRET: &str = "sentinel-session-credential";
 
-    struct EmptyStore;
-
-    impl SecureCredentialStore for EmptyStore {
-        fn is_supported(&self) -> bool {
-            true
-        }
-
-        fn read(&self, _: &str) -> Result<Option<Secret>, CredentialError> {
-            Ok(None)
-        }
-
-        fn write(&self, _: &str, _: &Secret) -> Result<(), CredentialError> {
-            Ok(())
-        }
-
-        fn delete(&self, _: &str) -> Result<(), CredentialError> {
-            Ok(())
-        }
-    }
-
-    #[derive(Debug)]
-    struct CapturedRequest {
-        request_line: String,
-        headers: HashMap<String, String>,
-        body: Vec<u8>,
-    }
-
     fn empty_vault() -> CredentialVault {
-        CredentialVault::with_store(Arc::new(EmptyStore))
+        CredentialVault::with_store(Arc::new(FakeCredentialStore::default()))
     }
 
     fn settings(provider: Provider, base_url: String) -> SettingsData {
@@ -718,60 +690,11 @@ mod tests {
         status: &str,
         response_headers: Vec<(String, String)>,
         body: &str,
-    ) -> (String, Receiver<CapturedRequest>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a free loopback port");
-        let address = listener.local_addr().expect("a bound loopback address");
-        let status = status.to_owned();
-        let body = body.as_bytes().to_vec();
-        let (sender, receiver) = mpsc::channel();
-
-        std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("one model request");
-            let mut reader = BufReader::new(&stream);
-            let mut request_line = String::new();
-            reader.read_line(&mut request_line).unwrap();
-            let request_line = request_line.trim_end().to_owned();
-            let mut headers = HashMap::new();
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = line.split_once(':') {
-                    headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
-                }
-            }
-            let length = headers
-                .get("content-length")
-                .and_then(|value| value.parse::<usize>().ok())
-                .unwrap_or(0);
-            let mut request_body = vec![0; length];
-            reader.read_exact(&mut request_body).unwrap();
-            sender
-                .send(CapturedRequest {
-                    request_line,
-                    headers,
-                    body: request_body,
-                })
-                .unwrap();
-
-            let mut stream = &stream;
-            write!(stream, "HTTP/1.1 {status}\r\n").unwrap();
-            for (name, value) in response_headers {
-                write!(stream, "{name}: {value}\r\n").unwrap();
-            }
-            write!(
-                stream,
-                "content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                body.len()
-            )
-            .unwrap();
-            stream.write_all(&body).unwrap();
-            stream.flush().unwrap();
-        });
-
-        (format!("http://{address}/v1/"), receiver)
+    ) -> (String, Receiver<LoopbackRequest>) {
+        crate::test_support::loopback::serve_once(
+            crate::test_support::loopback::CannedResponse::status(status, response_headers, body),
+        )
+        .into_parts()
     }
 
     #[test]
@@ -1205,34 +1128,14 @@ mod tests {
 #[cfg(all(test, not(feature = "model-transport")))]
 mod ablation_tests {
     use super::*;
-    use crate::credentials::{Secret, SecureCredentialStore};
-
-    struct EmptyStore;
-
-    impl SecureCredentialStore for EmptyStore {
-        fn is_supported(&self) -> bool {
-            true
-        }
-
-        fn read(&self, _: &str) -> Result<Option<Secret>, CredentialError> {
-            Ok(None)
-        }
-
-        fn write(&self, _: &str, _: &Secret) -> Result<(), CredentialError> {
-            Ok(())
-        }
-
-        fn delete(&self, _: &str) -> Result<(), CredentialError> {
-            Ok(())
-        }
-    }
+    use crate::test_support::credentials::FakeCredentialStore;
 
     #[test]
     fn measurement_build_reports_the_removed_transport_after_preparation() {
         let mut settings = SettingsData::default();
         settings.model_provider = Provider::OpenAiChat.key().into();
         let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, None).unwrap();
-        let vault = CredentialVault::with_store(Arc::new(EmptyStore));
+        let vault = CredentialVault::with_store(Arc::new(FakeCredentialStore::default()));
         vault
             .replace_session(
                 endpoint.credential_target().to_string(),

@@ -10,8 +10,6 @@ use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use sha2::{Digest as _, Sha256};
-
 use crate::document::io::{self as document_io, SkillOrigin};
 use crate::review::{
     ArtifactLens, ByteRange, MAX_SKILL_FILE_BYTES, MAX_SKILL_PACKAGE_BYTES,
@@ -601,7 +599,7 @@ fn skill_package_file_from_disk_bytes(
         SkillPackageFile::binary_metadata(
             relative_path,
             byte_size,
-            sha256_hex(bytes),
+            crate::hex::sha256(bytes),
             inclusion_reason,
         )
     } else if let Ok(text) = std::str::from_utf8(bytes) {
@@ -610,7 +608,7 @@ fn skill_package_file_from_disk_bytes(
         SkillPackageFile::binary_metadata(
             relative_path,
             byte_size,
-            sha256_hex(bytes),
+            crate::hex::sha256(bytes),
             inclusion_reason,
         )
     };
@@ -696,18 +694,6 @@ fn skill_editor_offset(
         0
     };
     raw_offset.checked_sub(bom_length + removed_cr)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-
-    let digest = Sha256::digest(bytes);
-    let mut encoded = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        encoded.push(HEX[usize::from(byte >> 4)] as char);
-        encoded.push(HEX[usize::from(byte & 0x0f)] as char);
-    }
-    encoded
 }
 
 #[cfg(test)]
@@ -1229,7 +1215,7 @@ Read [the guide](references/guide.md),
         let entrypoint = &frozen.package().files()[0];
         assert_eq!(entrypoint.path, "SKILL.md");
         assert_eq!(entrypoint.byte_size, original.len() as u64);
-        let expected_digest = super::sha256_hex(&original);
+        let expected_digest = crate::hex::sha256(&original);
         assert!(matches!(
             &entrypoint.payload,
             SkillFilePayload::Binary { sha256 } if sha256 == &expected_digest

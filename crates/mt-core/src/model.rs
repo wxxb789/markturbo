@@ -499,10 +499,7 @@ impl AgentSkillFile {
     }
 
     pub fn sha256_hex(&self) -> String {
-        self.sha256
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        crate::hex::encode(&self.sha256)
     }
 
     pub fn inclusion_reason(&self) -> &str {

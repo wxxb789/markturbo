@@ -1968,30 +1968,14 @@ fn non_empty(value: String, field: &'static str) -> Result<String, ReviewValidat
 }
 
 fn valid_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    crate::hex::decode::<32>(value).is_some()
 }
 
 fn sha256_matches(bytes: &[u8], expected: &str) -> bool {
-    if !valid_sha256(expected) {
+    let Some(expected) = crate::hex::decode::<32>(expected) else {
         return false;
-    }
-
-    let digest = Sha256::digest(bytes);
-    digest
-        .iter()
-        .zip(expected.as_bytes().as_chunks::<2>().0)
-        .all(|(byte, pair)| {
-            hex_value(pair[0]) == Some(byte >> 4) && hex_value(pair[1]) == Some(byte & 0x0f)
-        })
-}
-
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+    };
+    Sha256::digest(bytes).as_slice() == expected.as_slice()
 }
 
 fn normalize_relative_path(raw: &str) -> Result<String, ReviewValidationError> {
