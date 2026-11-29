@@ -66,18 +66,9 @@ pub(crate) fn fire_with<A, R>(
 }
 
 thread_local! {
-    /// After a staged replacement exists with its destination's access, before
-    /// the first byte is written. A hook that returns an error stops there.
-    pub(crate) static ATOMIC_WRITE_CREATED: FaultSlot<PathBuf, io::Result<()>> =
-        const { FaultSlot::new() };
-    /// After a staged replacement's bytes were written, before its publish.
-    /// A hook that returns an error interrupts the replacement there.
+    /// After a staged export's bytes were written, before its publish.
+    /// A hook that returns an error interrupts the export there.
     pub(crate) static ATOMIC_WRITE_STAGED: FaultSlot<PathBuf, io::Result<()>> =
-        const { FaultSlot::new() };
-    /// Before `ReplaceFileW`; a hook returns an injected Win32 error code and
-    /// leaves the disk as that error leaves it.
-    #[cfg(windows)]
-    pub(crate) static WINDOWS_REPLACE_FILE: FaultSlot<(PathBuf, PathBuf), Option<i32>> =
         const { FaultSlot::new() };
     /// Between a read and the verification that follows it, so a test can
     /// rename a file over the path while the snapshot is live.

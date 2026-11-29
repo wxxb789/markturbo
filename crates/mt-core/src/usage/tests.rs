@@ -261,6 +261,18 @@ fn exporting_through_a_looping_link_creates_nothing() {
     assert_eq!(error, UsageError::Io(io::ErrorKind::AlreadyExists));
 }
 
+#[test]
+fn exporting_to_a_missing_directory_reports_not_found() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = enabled_store(directory.path());
+    let destination = directory.path().join("missing").join("export.json");
+
+    let error = store.export_to(&destination, at_day(200)).unwrap_err();
+
+    assert_eq!(error, UsageError::Io(io::ErrorKind::NotFound));
+    assert!(!destination.exists());
+}
+
 fn create_file_symlink(target: &Path, link: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {

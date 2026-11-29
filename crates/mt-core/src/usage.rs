@@ -362,12 +362,24 @@ impl UsageStore {
     /// overwritten. No destination path is retained in the aggregate or errors.
     pub fn export_to(&self, destination: &Path, now: SystemTime) -> Result<(), UsageError> {
         let bytes = self.export_json(now)?;
-        crate::atomic_file::replace_noclobber(
-            destination,
+        let parent = destination
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut staged = crate::atomic_file::StagedFile::create_in(
+            parent,
             EXPORT_STAGING_PREFIX,
             STAGING_SUFFIX,
-            &bytes,
         )?;
+        staged.write_all(&bytes)?;
+        #[cfg(test)]
+        crate::test_faults::fire_with(
+            &crate::test_faults::ATOMIC_WRITE_STAGED,
+            staged.path().to_path_buf(),
+            Ok(()),
+        )?;
+        staged.sync_all()?;
+        staged.persist_noclobber(destination)?;
         Ok(())
     }
 
