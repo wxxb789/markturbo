@@ -80,8 +80,6 @@ mod recovery_undo;
 mod refine_keys_shortcuts;
 #[path = "refine_state_pane.rs"]
 mod refine_state_pane;
-#[path = "reload_manual_race.rs"]
-mod reload_manual_race;
 #[path = "review_partial.rs"]
 mod review_partial;
 #[path = "review_preserve.rs"]
@@ -108,8 +106,6 @@ mod settings_form_state;
 mod shell;
 #[path = "sidebar_view.rs"]
 mod sidebar_view;
-#[path = "status_line_privacy.rs"]
-mod status_line_privacy;
 #[path = "tab_close_guard.rs"]
 mod tab_close_guard;
 #[path = "tab_switch.rs"]
