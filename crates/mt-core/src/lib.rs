@@ -21,6 +21,7 @@ pub mod settings;
 mod test_faults;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_probe;
+pub mod text_diff;
 pub mod translate;
 pub mod usage;
 pub mod workspace;
