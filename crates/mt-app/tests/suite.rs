@@ -44,6 +44,10 @@ mod focus_after_close;
 mod folder_open_token;
 #[path = "g23_c_save_as_boundary.rs"]
 mod g23_c_save_as_boundary;
+#[path = "g23_s_search_ticket.rs"]
+mod g23_s_search_ticket;
+#[path = "g23_s_tab_close.rs"]
+mod g23_s_tab_close;
 #[path = "goal17_settings.rs"]
 mod goal17_settings;
 #[path = "goal20_settings_lane.rs"]
