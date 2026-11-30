@@ -21,6 +21,7 @@ from ._native_support import (
     EvidenceGoal,
     case_observations,
     fingerprint,
+    goal07_evidence,
     passed_evidence,
     process_context,
     runtime_scan,
@@ -340,7 +341,9 @@ class EnvelopeTests(unittest.TestCase):
 
 class EvidenceContractMatrixTests(unittest.TestCase):
     """The one parametrized evidence-contract suite: every goal in
-    `EVIDENCE_GOALS`, every key its contract requires, four properties.
+    `EVIDENCE_GOALS`, every key its contract requires, four derived properties,
+    and the five Goal 07 web observations listed here and checked literally
+    through `goal07.validate_evidence`.
 
     For every goal and key (the goal's own required keys plus the shared
     `flow`/`runtime_scan`): the builder carries it, deleting it fails as
@@ -351,6 +354,14 @@ class EvidenceContractMatrixTests(unittest.TestCase):
     for a PASS case, so the key's own verdict is checked without a goal's
     top-level cross-check (goal 07's transport count) deciding first.
     """
+
+    GOAL07_WEB_OBSERVATIONS = (
+        "web_security_cell_results",
+        "web_security_navigation_assigned_observed",
+        "web_security_post_navigation_cell_results",
+        "web_security_tcp_contact_count",
+        "web_security_udp_contact_count",
+    )
 
     def required(self, goal: EvidenceGoal) -> dict[str, frozenset[str]]:
         return {
@@ -419,6 +430,16 @@ class EvidenceContractMatrixTests(unittest.TestCase):
                         observations[f"{key}_unregistered"] = observations.pop(key)
                         with self.assertRaisesRegex(ValueError, "unknown observation field"):
                             self.validate_case(goal, record, case_id)
+
+    def test_goal07_web_observations_are_required_one_by_one(self) -> None:
+        for key in self.GOAL07_WEB_OBSERVATIONS:
+            with self.subTest(key=key):
+                record = goal07_evidence()
+                observations = self.observations(record, goal07.CASE_REVISION_SESSION)
+                self.assertIn(key, observations)
+                del observations[key]
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    goal07.validate_evidence(record)
 
 
 class ArtifactScanTests(unittest.TestCase):
