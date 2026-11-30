@@ -987,6 +987,7 @@ class AbbaMeasurementTests(unittest.TestCase):
 
 class StartupProfileContractTests(unittest.TestCase):
     def profile_calls(self, cache_state: str) -> list[tuple[str, Path | None]]:
+        from scripts.markturbo_tools.native import lifecycle as native_lifecycle
         from scripts.markturbo_tools.native import runtime as native_runtime
 
         with tempfile.TemporaryDirectory() as directory:
@@ -1016,7 +1017,7 @@ class StartupProfileContractTests(unittest.TestCase):
                     return_value=mock.Mock(sha256="hash"),
                 ),
                 mock.patch.object(
-                    native_runtime,
+                    native_lifecycle,
                     "preflight",
                     side_effect=lambda *args, **kwargs: (object(), object()),
                 ),

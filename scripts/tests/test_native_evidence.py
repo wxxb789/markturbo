@@ -10,12 +10,15 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
-from scripts.markturbo_tools.native import evidence, goal02, goal03, goal06, goal07, runtime
+from scripts.markturbo_tools.native import app as native_app, evidence, goal02, goal03, goal06, goal07, runtime
 
 from ._native_support import (
+    EVIDENCE_GOALS,
     HASH,
+    EvidenceGoal,
     case_observations,
     fingerprint,
     passed_evidence,
@@ -333,6 +336,89 @@ class EnvelopeTests(unittest.TestCase):
                     value["schema_version"] = version
                     with self.assertRaisesRegex(ValueError, "unsupported evidence schema"):
                         module.validate_evidence(value)
+
+
+class EvidenceContractMatrixTests(unittest.TestCase):
+    """The one parametrized evidence-contract suite: every goal in
+    `EVIDENCE_GOALS`, every key its contract requires, four properties.
+
+    For every goal and key (the goal's own required keys plus the shared
+    `flow`/`runtime_scan`): the builder carries it, deleting it fails as
+    incomplete, replacing it with a wrong shape fails, and an unregistered
+    name fails. The per-key subTests keep a failure named.
+
+    Properties 2-4 run `validate_case`, the same function the envelope calls
+    for a PASS case, so the key's own verdict is checked without a goal's
+    top-level cross-check (goal 07's transport count) deciding first.
+    """
+
+    def required(self, goal: EvidenceGoal) -> dict[str, frozenset[str]]:
+        return {
+            case_id: evidence.COMMON_REQUIRED_OBSERVATIONS | keys
+            for case_id, keys in goal.contract.required_observations.items()
+        }
+
+    @staticmethod
+    def wrong_shape(goal: EvidenceGoal, key: str) -> Any:
+        if key in goal.contract.fingerprint_keys:
+            return {"byte_count": 1, "sha256": "short"}
+        if key in goal.contract.structured:
+            return {}
+        return {"malformed": True}
+
+    @staticmethod
+    def observations(record: dict, case_id: str) -> dict:
+        return next(case for case in record["cases"] if case["id"] == case_id)["observations"]
+
+    @staticmethod
+    def validate_case(goal: EvidenceGoal, record: dict, case_id: str) -> None:
+        evidence.validate_case(
+            goal.contract,
+            case_id,
+            EvidenceContractMatrixTests.observations(record, case_id),
+            record["environment"]["harness_process"],
+        )
+
+    def test_a_required_key_is_built(self) -> None:
+        for goal in EVIDENCE_GOALS:
+            record = goal.build()
+            evidence.validate_evidence(record, goal.contract)
+            for case_id, keys in self.required(goal).items():
+                observations = self.observations(record, case_id)
+                for key in sorted(keys):
+                    with self.subTest(goal=goal.name, case=case_id, key=key):
+                        self.assertIn(key, observations)
+
+    def test_deleting_a_required_key_fails(self) -> None:
+        for goal in EVIDENCE_GOALS:
+            for case_id, keys in self.required(goal).items():
+                for key in sorted(keys):
+                    with self.subTest(goal=goal.name, case=case_id, key=key):
+                        record = goal.build()
+                        del self.observations(record, case_id)[key]
+                        with self.assertRaisesRegex(ValueError, "incomplete"):
+                            self.validate_case(goal, record, case_id)
+
+    def test_a_wrong_shaped_value_fails(self) -> None:
+        for goal in EVIDENCE_GOALS:
+            for case_id, keys in self.required(goal).items():
+                for key in sorted(keys):
+                    with self.subTest(goal=goal.name, case=case_id, key=key):
+                        record = goal.build()
+                        self.observations(record, case_id)[key] = self.wrong_shape(goal, key)
+                        with self.assertRaises(ValueError):
+                            self.validate_case(goal, record, case_id)
+
+    def test_an_unregistered_key_name_fails(self) -> None:
+        for goal in EVIDENCE_GOALS:
+            for case_id, keys in self.required(goal).items():
+                for key in sorted(keys):
+                    with self.subTest(goal=goal.name, case=case_id, key=key):
+                        record = goal.build()
+                        observations = self.observations(record, case_id)
+                        observations[f"{key}_unregistered"] = observations.pop(key)
+                        with self.assertRaisesRegex(ValueError, "unknown observation field"):
+                            self.validate_case(goal, record, case_id)
 
 
 class ArtifactScanTests(unittest.TestCase):
