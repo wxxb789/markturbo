@@ -317,6 +317,8 @@ pub fn long_path(path: &Path) -> PathBuf {
         use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
         use windows::{Win32::Storage::FileSystem::GetLongPathNameW, core::PCWSTR};
 
+        let normalized = normalize_path(path);
+        let path = normalized.as_path();
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut buffer = vec![0u16; wide.len()];
         loop {
@@ -710,6 +712,24 @@ mod tests {
         watcher.set_root(root).unwrap();
         watcher.flush();
         watcher
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_path_keeps_a_verbatim_spelling_usable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("guide.md");
+        std::fs::write(&file, "guide").unwrap();
+        let canonical = std::fs::canonicalize(&file).unwrap();
+        assert!(
+            canonical.as_os_str().to_string_lossy().starts_with(r"\\?\"),
+            "canonicalize is expected to return a verbatim spelling"
+        );
+
+        let long = long_path(&canonical);
+
+        assert_eq!(long, normalize_path(&canonical));
+        assert!(long.exists());
     }
 
     #[test]

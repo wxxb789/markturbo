@@ -546,6 +546,22 @@ pub trait RecoveryProtector: Send + Sync {
 #[derive(Debug, Default)]
 pub struct DpapiProtector;
 
+/// In-memory protection for test-support builds on every platform.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Default)]
+pub struct MemoryProtector;
+
+#[cfg(any(test, feature = "test-support"))]
+impl RecoveryProtector for MemoryProtector {
+    fn protect(&self, plaintext: &[u8]) -> Result<Vec<u8>, RecoveryError> {
+        Ok(plaintext.iter().map(|byte| byte ^ 0xA5).collect())
+    }
+
+    fn unprotect(&self, ciphertext: &[u8]) -> Result<Vec<u8>, RecoveryError> {
+        Ok(ciphertext.iter().map(|byte| byte ^ 0xA5).collect())
+    }
+}
+
 #[cfg(windows)]
 impl RecoveryProtector for DpapiProtector {
     fn protect(&self, plaintext: &[u8]) -> Result<Vec<u8>, RecoveryError> {
@@ -732,11 +748,21 @@ impl RecoveryStore {
     }
 
     /// Non-Windows builds deliberately provide no plaintext fallback.
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(feature = "test-support")))]
     pub fn open() -> Result<(Self, RecoveryMaintenance), RecoveryError> {
         Err(RecoveryError::Unavailable(
             "current-user DPAPI is only available on Windows",
         ))
+    }
+
+    #[cfg(all(not(windows), feature = "test-support"))]
+    pub fn open() -> Result<(Self, RecoveryMaintenance), RecoveryError> {
+        let root = crate::runtime_paths::recovery_dir().ok_or(RecoveryError::Unavailable(
+            "no per-user application-data directory is available",
+        ))?;
+        let store = Self::new_at(root, Arc::new(MemoryProtector))?;
+        let maintenance = store.prune()?;
+        Ok((store, maintenance))
     }
 
     #[cfg(all(test, windows))]

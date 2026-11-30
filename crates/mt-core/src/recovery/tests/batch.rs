@@ -1173,3 +1173,79 @@ fn cleanup_pending_batch_defers_later_work_after_fallback_reconciles() {
     assert_eq!(recovered.get(&second.key), Some(&second.text));
     assert_eq!(recovered.get(&deferred.key), Some(&deferred.text));
 }
+
+struct ConcurrentPanicProtector;
+
+impl RecoveryProtector for ConcurrentPanicProtector {
+    fn protect(&self, _plaintext: &[u8]) -> Result<Vec<u8>, RecoveryError> {
+        panic!("recovery producer protect panic");
+    }
+
+    fn unprotect(&self, _ciphertext: &[u8]) -> Result<Vec<u8>, RecoveryError> {
+        panic!("recovery scanner unprotect panic");
+    }
+}
+
+struct ProtectPanicProtector;
+
+impl RecoveryProtector for ProtectPanicProtector {
+    fn protect(&self, _plaintext: &[u8]) -> Result<Vec<u8>, RecoveryError> {
+        panic!("recovery producer protect panic");
+    }
+
+    fn unprotect(&self, ciphertext: &[u8]) -> Result<Vec<u8>, RecoveryError> {
+        Ok(ciphertext.iter().rev().copied().collect())
+    }
+}
+
+#[test]
+fn explicit_stop_propagates_a_producer_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = RecoveryStore::new_at(dir.path().join("recovery"), Arc::new(ProtectPanicProtector))
+        .unwrap();
+    let replacement = checkpoint("replacement", "new");
+    let token = store.current_token(&replacement.key);
+    let attempt = RecoveryCheckpointAttempt {
+        checkpoint: &replacement,
+        token: &token,
+    };
+
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        store.checkpoint_batch_if_current([attempt], &HashSet::new())
+    }))
+    .expect_err("the producer panic must reach the caller");
+
+    assert_eq!(
+        payload.downcast_ref::<&str>().copied(),
+        Some("recovery producer protect panic")
+    );
+}
+
+#[test]
+fn scanner_panic_survives_a_concurrent_producer_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("recovery");
+    {
+        let store = RecoveryStore::new_at(root.clone(), Arc::new(TestProtector)).unwrap();
+        store
+            .checkpoint(&checkpoint("kept", "existing"), &HashSet::new())
+            .unwrap();
+    }
+    let store = RecoveryStore::new_at(root, Arc::new(ConcurrentPanicProtector)).unwrap();
+    let replacement = checkpoint("replacement", "new");
+    let token = store.current_token(&replacement.key);
+    let attempt = RecoveryCheckpointAttempt {
+        checkpoint: &replacement,
+        token: &token,
+    };
+
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        store.checkpoint_batch_if_current([attempt], &HashSet::new())
+    }))
+    .expect_err("the scanner panic must reach the caller");
+
+    assert_eq!(
+        payload.downcast_ref::<&str>().copied(),
+        Some("recovery scanner unprotect panic")
+    );
+}

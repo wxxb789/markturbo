@@ -1610,6 +1610,8 @@ fn save_as_with_snapshot(
     had_bom: bool,
     target: SaveAsTarget,
 ) -> Result<LoadedFile, SaveError> {
+    let path = crate::workspace::long_path(path);
+    let path = path.as_path();
     let bytes = encode(text, newline, had_bom, UTF_8)?;
     let staged = stage(&target.destination, &bytes)?;
     let destination_authorization = match (target.recreates_missing, target.expected.as_ref()) {
@@ -2855,7 +2857,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.md");
         let saved = save_as(&path, "content\n", Newline::Lf, false).unwrap();
-        assert_eq!(saved.path, path);
+        assert_eq!(saved.path, crate::workspace::long_path(&path));
         assert_eq!(saved.text, "content\n");
         assert_eq!(saved.stamp, FileStamp::of(&path).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "content\n");
@@ -2876,6 +2878,92 @@ mod tests {
             origin.canonical_root(),
             std::fs::canonicalize(dir.path()).unwrap()
         );
+    }
+
+    #[cfg(windows)]
+    fn short_path(path: &Path) -> Option<PathBuf> {
+        use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        use windows::core::PCWSTR;
+
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut buffer = vec![0u16; wide.len()];
+        loop {
+            // SAFETY: `wide` is NUL-terminated and `buffer` is a live buffer whose length is passed in.
+            let written = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buffer)) };
+            if written == 0 {
+                return None;
+            }
+            if (written as usize) < buffer.len() {
+                buffer.truncate(written as usize);
+                return Some(std::ffi::OsString::from_wide(&buffer).into());
+            }
+            buffer.resize(written as usize + 1, 0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn save_as_through_a_short_parent_keeps_frozen_supporting_reads() {
+        use crate::agent_artifacts::package::{
+            ReviewRequestBuildRequest, ReviewTarget, build_review_request,
+        };
+        use crate::review::{ArtifactLens, SourceSnapshot};
+        use crate::workspace::long_path;
+
+        let directory = tempfile::tempdir().unwrap();
+        let long = directory
+            .path()
+            .join("a-long-workspace-name-for-an-8-3-alias");
+        std::fs::create_dir(&long).unwrap();
+        std::fs::write(long.join("guide.md"), "first\n").unwrap();
+        let Some(short) = short_path(&long) else {
+            eprintln!(
+                "skipping short-name test: no 8.3 alias for {}",
+                long.display()
+            );
+            return;
+        };
+        if short == long {
+            eprintln!(
+                "skipping short-name test: no 8.3 alias for {}",
+                long.display()
+            );
+            return;
+        }
+
+        let short_skill = short.join("SKILL.md");
+        let saved = save_as(&short_skill, "saved entrypoint", Newline::Lf, false).unwrap();
+        let (_, frozen) = build_review_request(
+            ReviewRequestBuildRequest::new(
+                ReviewTarget::Document,
+                ArtifactLens::AgentSkill,
+                Some(&saved.path),
+                &saved.text,
+                None,
+                SourceSnapshot::default(),
+                false,
+            )
+            .with_skill_origin(saved.skill_origin()),
+        )
+        .unwrap()
+        .into_parts();
+        let frozen = frozen.expect("Agent Skill request owns its frozen package");
+
+        for candidate in [short.join("guide.md"), long.join("guide.md")] {
+            assert_eq!(
+                frozen.read_frozen_path(&candidate).as_deref(),
+                Some(b"first\n".as_slice()),
+                "frozen read through {}",
+                candidate.display()
+            );
+            assert!(
+                frozen.load_frozen_supporting_file(&candidate).is_some(),
+                "frozen supporting load through {}",
+                candidate.display()
+            );
+        }
+        assert_eq!(saved.path, long_path(&short_skill));
     }
 
     #[test]
@@ -2957,7 +3045,7 @@ mod tests {
 
         let saved = overwrite_as(&path, "editor text\n", Newline::Lf, false).unwrap();
 
-        assert_eq!(saved.path, path);
+        assert_eq!(saved.path, crate::workspace::long_path(&path));
         assert_eq!(std::fs::read(&path).unwrap(), b"editor text\n");
     }
 

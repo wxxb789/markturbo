@@ -15,19 +15,43 @@ fn dpapi_ciphertext_does_not_contain_plaintext_and_round_trips() {
     assert_eq!(protector.unprotect(&ciphertext).unwrap(), plaintext);
 }
 
-#[cfg(windows)]
+fn store_round_trip_protector() -> Arc<dyn RecoveryProtector> {
+    #[cfg(windows)]
+    {
+        Arc::new(DpapiProtector)
+    }
+    #[cfg(not(windows))]
+    {
+        Arc::new(MemoryProtector)
+    }
+}
+
 #[test]
-fn dpapi_store_reopens_the_latest_completed_checkpoint() {
+fn memory_protector_round_trips_without_exposing_plaintext() {
+    let protector = MemoryProtector;
+    let plaintext = b"recovery plaintext \xF0\x9F\x9A\x80";
+    let ciphertext = protector.protect(plaintext).unwrap();
+    assert!(
+        !ciphertext
+            .windows(plaintext.len())
+            .any(|window| window == plaintext),
+        "in-memory protection must not embed the plaintext"
+    );
+    assert_eq!(protector.unprotect(&ciphertext).unwrap(), plaintext);
+}
+
+#[test]
+fn store_reopens_the_latest_completed_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("recovery");
-    let store = RecoveryStore::new_at(root.clone(), Arc::new(DpapiProtector)).unwrap();
+    let store = RecoveryStore::new_at(root.clone(), store_round_trip_protector()).unwrap();
     let first = checkpoint("interrupted", "older\n");
     let latest = checkpoint("interrupted", "latest 中文 \u{1f680}\n");
     store.checkpoint(&first, &HashSet::new()).unwrap();
     store.checkpoint(&latest, &HashSet::new()).unwrap();
     drop(store);
 
-    let reopened = RecoveryStore::new_at(root, Arc::new(DpapiProtector)).unwrap();
+    let reopened = RecoveryStore::new_at(root, store_round_trip_protector()).unwrap();
     let scan = reopened.recover().unwrap();
 
     assert!(scan.issues.is_empty());

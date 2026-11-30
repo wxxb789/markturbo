@@ -253,10 +253,20 @@ impl<'scope, T> BatchWaveProducer<'scope, T> {
             join_recovery_worker(producer);
         }
     }
+
+    fn stop_from_drop(&mut self) {
+        self.receiver = None;
+        if let Some(producer) = self.producer.take() {
+            // A drop that runs during another unwind must not resume the
+            // producer's panic: a second panic aborts the process and hides
+            // the first one. Explicit stop() still propagates.
+            let _ = producer.join();
+        }
+    }
 }
 
 impl<T> Drop for BatchWaveProducer<'_, T> {
     fn drop(&mut self) {
-        self.stop();
+        self.stop_from_drop();
     }
 }
