@@ -1,33 +1,15 @@
 //! The title row's menu starts documents: a new file, and the clipboard as
 //! one, from the welcome and from an open document alike.
 
-use std::{sync::Mutex, time::Duration};
+use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
-
-static TEST_LOCK: Mutex<()> = Mutex::new(());
+mod support;
 
 #[test]
 fn the_menu_starts_a_new_file_and_a_pasted_document() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
 
-    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start();
     app.wait_for("id:welcome").expect("the welcome page");
 
     // The glyph's menu carries both, with no document on screen.
@@ -103,24 +85,9 @@ fn the_menu_starts_a_new_file_and_a_pasted_document() {
 
 #[test]
 fn the_welcome_menu_collapses_empty_groups() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
 
-    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start();
     app.wait_for("id:welcome").expect("the welcome page");
     app.press("id:title-settings").expect("open the menu");
     app.wait_for("id:title-menu").expect("the menu");

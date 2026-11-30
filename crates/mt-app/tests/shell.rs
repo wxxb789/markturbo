@@ -6,38 +6,20 @@
 use std::io::Write;
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
+mod support;
 
 #[test]
 fn opens_a_markdown_file() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let codex_home = tempfile::tempdir().expect("codex home");
     let path = dir.path().join("AGENTS.md");
     let mut file = std::fs::File::create(&path).expect("create fixture");
     writeln!(file, "# Release notes\n\nHello **preview**.").expect("write fixture");
     drop(file);
+    fixture.set_var("CODEX_HOME", codex_home.path());
 
-    // SAFETY: this test binary has one test, so no other test reads the
-    // environment concurrently.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &path);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        // The context chain reads the user's codex home; a fresh one keeps
-        // the resolution this fixture's own.
-        std::env::set_var("CODEX_HOME", codex_home.path());
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().viewport(1440.0, 900.0).open(&path));
 
     // The document opens into the source editor (the default Source pane);
     // Split puts the native preview beside it in the field, and Review is
@@ -53,7 +35,7 @@ fn opens_a_markdown_file() {
 
     // The editor reports the whole new text; saving through the core keeps
     // the file's own bytes apart from the edit.
-    let recovery = config.path().join("data").join("recovery");
+    let recovery = fixture.config().join("data").join("recovery");
     let baseline = recovery_entries(&recovery);
     app.type_text("label:Markdown source", "\n\nAdded by the test.")
         .expect("type into the editor");

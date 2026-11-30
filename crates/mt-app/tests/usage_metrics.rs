@@ -2,48 +2,18 @@
 
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
-
 mod support;
-
-fn start() -> Headless {
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
-    app.wait_for("id:shell").expect("shell");
-    app
-}
-
-/// Opens the settings page from the title row's menu: the gear is the room's
-/// one icon, and the page lives behind it.
-fn open_settings(app: &mut Headless) {
-    app.press("id:title-settings").expect("open the menu");
-    app.press("id:title-menu-settings").expect("open settings");
-    app.wait_for("id:settings-page").expect("settings page");
-}
 
 #[test]
 fn usage_metrics_consent_inspection_export_clear_and_localization() {
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let export_dir = tempfile::tempdir().expect("export dir");
-    let store = config.path().join("data/usage.json");
-    let settings = config.path().join("settings.toml");
+    let store = fixture.config().join("data/usage.json");
+    let settings = fixture.config().join("settings.toml");
     let export = export_dir.path().join("chosen-summary.json");
-    // SAFETY: this binary has one test; each app is stopped before restarting.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
 
-    let mut app = start();
-    open_settings(&mut app);
+    let mut app = fixture.start();
+    support::open_settings(&mut app);
     app.wait_for("id:usage-counters").expect("usage section");
     app.wait_for("id:usage-summary").expect("readable summary");
     app.wait_for("id:usage-retention").expect("retention note");
@@ -68,9 +38,9 @@ fn usage_metrics_consent_inspection_export_clear_and_localization() {
     support::wait_for_path(&mut app, &store, "count the paste", Duration::from_secs(5));
     drop(app);
 
-    let mut app = start();
+    let mut app = fixture.start();
     assert!(mt_core::settings::SettingsData::load_from(&settings).usage_metrics_enabled);
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.press("id:usage-inspect").expect("inspect daily counts");
     app.wait_for("id:usage-details").expect("daily details");
     app.wait_for("text:Hide details")
@@ -103,13 +73,22 @@ fn usage_metrics_consent_inspection_export_clear_and_localization() {
     assert_eq!(exported["schema_version"], 1);
     assert_eq!(exported["app_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(exported["days"], json["days"]);
-    for text in [
-        String::from_utf8(bytes).unwrap(),
-        std::fs::read_to_string(&store).unwrap(),
-    ] {
+    let raw_export = String::from_utf8(bytes.clone()).expect("the export is UTF-8");
+    let raw_store = std::fs::read_to_string(&store).unwrap();
+    for text in [&raw_export, &raw_store] {
         assert!(!text.contains("PRIVATE-PASTE-SENTINEL"));
         assert!(!text.contains("chosen-summary"));
-        assert!(!text.contains(&config.path().to_string_lossy().to_string()));
+    }
+    let config_path = fixture.config().to_string_lossy().to_string();
+    let excluded = [
+        "PRIVATE-PASTE-SENTINEL",
+        "chosen-summary",
+        config_path.as_str(),
+    ];
+    let store_after_export: serde_json::Value =
+        serde_json::from_str(&raw_store).expect("the store stays JSON");
+    for value in [&exported, &store_after_export] {
+        assert_no_string_contains(value, &excluded);
     }
     app.press("id:usage-off").expect("disable recording");
     app.wait_for("text:Usage-counter preference saved.")
@@ -125,10 +104,10 @@ fn usage_metrics_consent_inspection_export_clear_and_localization() {
     assert_eq!(std::fs::read(&store).unwrap(), disabled_bytes);
     drop(app);
 
-    let mut app = start();
+    let mut app = fixture.start();
     assert!(!mt_core::settings::SettingsData::load_from(&settings).usage_metrics_enabled);
     assert_eq!(std::fs::read(&store).unwrap(), disabled_bytes);
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.press("id:usage-on")
         .expect("enable recording for the clear tests");
     app.wait_for("text:Usage-counter preference saved.")
@@ -180,6 +159,7 @@ fn usage_metrics_consent_inspection_export_clear_and_localization() {
     );
     let held: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&held_export).unwrap()).unwrap();
+    assert_no_string_contains(&held, &excluded);
     let days = held["days"].as_object().expect("the exported days");
     assert_eq!(days.len(), 1, "the export carries one day");
     let day = days.values().next().unwrap();
@@ -196,10 +176,14 @@ fn usage_metrics_consent_inspection_export_clear_and_localization() {
     );
     app.press("id:usage-inspect")
         .expect("close the held details");
-    app.wait(Duration::from_millis(
-        mt_app::ui::motion::UNDO_HOLD_MS + 500,
-    ))
-    .expect("the undo hold elapses");
+    app.wait_for_gone("id:status-undo", Duration::from_secs(10))
+        .expect("the undo hold ends");
+    support::wait_for_path(
+        &mut app,
+        &store,
+        "the undo hold to commit",
+        Duration::from_secs(10),
+    );
     let committed: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
     let days = committed["days"].as_object().expect("the committed days");
@@ -237,10 +221,8 @@ fn usage_metrics_consent_inspection_export_clear_and_localization() {
     .expect("Undo restores the old counts plus the event recorded during the hold");
     app.press("id:usage-clear")
         .expect("clear the local aggregate for good");
-    app.wait(Duration::from_millis(
-        mt_app::ui::motion::UNDO_HOLD_MS + 500,
-    ))
-    .expect("the undo hold elapses");
+    app.wait_for_gone("id:status-undo", Duration::from_secs(10))
+        .expect("the undo hold ends");
     assert!(!store.exists(), "Clear never committed after the hold");
     assert!(export.exists(), "Clear deleted the user's exported copy");
     app.press("id:settings-language-chinese")
@@ -254,4 +236,35 @@ fn usage_metrics_consent_inspection_export_clear_and_localization() {
         .expect("localized summary");
     app.wait_for("text:计数保留 180 天，过期自动清理。关闭即停止记录；“清除计数”仅删除本机记录，不影响已导出的文件。")
         .expect("localized retention policy");
+}
+
+/// No string in `value`, and no object key, carries one of `needles`.
+fn assert_no_string_contains(value: &serde_json::Value, needles: &[&str]) {
+    match value {
+        serde_json::Value::String(text) => {
+            for needle in needles {
+                assert!(
+                    !text.contains(needle),
+                    "a JSON string carries {needle:?}: {text:?}"
+                );
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                assert_no_string_contains(item, needles);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, item) in map {
+                for needle in needles {
+                    assert!(
+                        !key.contains(needle),
+                        "a JSON key carries {needle:?}: {key:?}"
+                    );
+                }
+                assert_no_string_contains(item, needles);
+            }
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
+    }
 }

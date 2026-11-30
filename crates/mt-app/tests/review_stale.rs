@@ -5,8 +5,6 @@ use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
 use mt_core::recovery::RecoveryKey;
-use nsh_engine::{EngineConfig, Root};
-use nsh_testing::Headless;
 
 mod support;
 
@@ -40,7 +38,7 @@ fn editing_the_reviewed_document_marks_the_result_stale() {
     });
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     std::fs::write(&document, "# Plan\nPRIVATE-REVIEW-DOCUMENT-SENTINEL\n").expect("write fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
@@ -50,27 +48,15 @@ fn editing_the_reviewed_document_marks_the_result_stale() {
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
         ),
     )
     .expect("write settings");
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
+    let mut app = fixture.start_with(support::Start::new().open(&document));
     app.set_viewport(nsh_core::Size::new(
         nsh_engine::Points(1280.0),
         nsh_engine::Points(800.0),
@@ -103,7 +89,7 @@ fn editing_the_reviewed_document_marks_the_result_stale() {
         .expect("a stale review offers no Prepare revision");
     app.wait_for("id:review-again").expect("Review again stays");
 
-    let store = config.path().join("data/usage.json");
+    let store = fixture.config().join("data/usage.json");
     let stored = std::fs::read_to_string(&store).expect("usage aggregate");
     let json: serde_json::Value = serde_json::from_str(&stored).unwrap();
     let day = json["days"].as_object().unwrap().values().next().unwrap();
@@ -159,7 +145,7 @@ fn an_external_reload_marks_the_result_stale_without_dirtying_the_tab() {
     });
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     std::fs::write(&document, "# Plan\n").expect("write fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
@@ -169,27 +155,15 @@ fn an_external_reload_marks_the_result_stale_without_dirtying_the_tab() {
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
         ),
     )
     .expect("write settings");
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    // SAFETY: nextest runs each test in its own process.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
+    let mut app = fixture.start_with(support::Start::new().open(&document));
     app.set_viewport(nsh_core::Size::new(
         nsh_engine::Points(1280.0),
         nsh_engine::Points(800.0),

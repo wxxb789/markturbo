@@ -8,6 +8,10 @@
 //! never does.
 #![allow(dead_code)] // Each test binary uses a subset of these helpers.
 
+mod fixture;
+#[allow(unused_imports)]
+pub use fixture::*;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 

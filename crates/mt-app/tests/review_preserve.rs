@@ -242,7 +242,7 @@ fn a_preserved_review_reopens_and_escapes_the_wait() {
         let _ = flushed_rx.recv_timeout(Duration::from_millis(50));
         std::thread::sleep(Duration::from_millis(10));
     }
-    app.catch_up();
+    app.settle();
     assert!(
         app.screen().matches("id:review-field") == Ok(false),
         "the late result never lands: {:?}",

@@ -2,34 +2,19 @@
 //! re-resolves the chain instead of leaving the old root's (or an empty)
 //! result on screen until a manual Refresh.
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
+mod support;
 
 #[test]
 fn opening_another_folder_re_resolves_the_open_context() {
     let first = tempfile::tempdir().expect("first workspace");
     let second = tempfile::tempdir().expect("second workspace");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let codex_home = tempfile::tempdir().expect("codex home");
     std::fs::write(first.path().join("draft.md"), "# Draft\n").expect("write first file");
     std::fs::write(second.path().join("AGENTS.md"), "# Rules\n").expect("write second file");
+    fixture.set_var("CODEX_HOME", codex_home.path());
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("CODEX_HOME", codex_home.path());
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().viewport(1440.0, 900.0));
     app.wait_for("id:welcome").expect("welcome");
 
     // First workspace: no AGENTS.md, so the context chain has no source.
