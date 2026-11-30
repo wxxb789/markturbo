@@ -934,7 +934,8 @@ def summarize_startup_comparison(
 
 
 def cmd_startup_milestones(a: argparse.Namespace, requested_exes: list[Path]) -> None:
-    from .native.runtime import HarnessBlocked, HarnessFailure, preflight, sha256_file
+    from .native.lifecycle import preflight
+    from .native.runtime import HarnessBlocked, HarnessFailure, sha256_file
 
     formal_labels = a.label in EVIDENCE_VARIANT_LABELS and (
         not a.compare or a.compare_label in EVIDENCE_VARIANT_LABELS

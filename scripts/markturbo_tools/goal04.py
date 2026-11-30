@@ -1858,7 +1858,7 @@ def gpu_names() -> list[str]:
 
 
 def goal04_host_context() -> dict[str, object]:
-    from .native.runtime import environment_preflight
+    from .native.lifecycle import environment_preflight
 
     _, _, environment = environment_preflight()
     return {

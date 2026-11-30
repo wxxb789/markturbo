@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import hashlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,7 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from scripts.markturbo_tools.native import runtime
+from scripts.markturbo_tools.native import app as native_app, app as native_app, runtime, win32 as native_win32, win32 as native_win32
 
 from ._native_support import HASH, minimal_pe
 
@@ -30,7 +32,7 @@ class OwnedKernel:
         self.parent_exited = False
         self.parent_code = 0
         self.descendant_alive = False
-        self.completions = iter((6, 7, runtime.JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO))
+        self.completions = iter((6, 7, native_win32.JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO))
         self.completion_timeouts: list[int] = []
 
     def _open(self, stage: str, handle: int) -> int:
@@ -52,7 +54,7 @@ class OwnedKernel:
         else:
             assert kind == 7
             assert value._obj.CompletionPort == self.PORT
-            assert value._obj.CompletionKey == runtime.JOB_OBJECT_COMPLETION_KEY
+            assert value._obj.CompletionKey == native_win32.JOB_OBJECT_COMPLETION_KEY
         return self.fail != stage
 
     def CreateIoCompletionPort(self, *_args):
@@ -85,7 +87,7 @@ class OwnedKernel:
 
     def WaitForSingleObject(self, handle, timeout):
         assert handle == self.PROCESS, "A job handle is not an exit notification"
-        return 0 if self.parent_exited else runtime.WAIT_TIMEOUT
+        return 0 if self.parent_exited else native_win32.WAIT_TIMEOUT
 
     def GetExitCodeProcess(self, process, code):
         assert process == self.PROCESS
@@ -111,9 +113,9 @@ class OwnedKernel:
             self.events.append("completion-timeout")
             return False
         message._obj.value = next(self.completions)
-        key._obj.value = runtime.JOB_OBJECT_COMPLETION_KEY
+        key._obj.value = native_win32.JOB_OBJECT_COMPLETION_KEY
         self.events.append(f"completion-{message._obj.value}")
-        if message._obj.value == runtime.JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO:
+        if message._obj.value == native_win32.JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO:
             if not self.parent_exited:
                 self.parent_code = 1
             self.parent_exited = True
@@ -128,9 +130,9 @@ class OwnedKernel:
         return True
 
 
-def owned_harness(root, harness_type=runtime.NativeHarness, kernel=None):
+def owned_harness(root, harness_type=native_app.NativeHarness, kernel=None):
     kernel = kernel or OwnedKernel()
-    win32 = object.__new__(runtime.Win32)
+    win32 = object.__new__(native_win32.Win32)
     win32.kernel32 = kernel
     win32.create_suspended_process = kernel.create_suspended_process
     win32.post_close = kernel.post_close
@@ -193,7 +195,7 @@ class SharedFileReadTests(unittest.TestCase):
             replacement = Path(temporary) / "document.md.tmp"
             replacement.write_bytes(b"new bytes")
             backup = Path(temporary) / "document.md.bak"
-            real_sha256 = runtime.hashlib.sha256
+            real_sha256 = hashlib.sha256
             replaced: list[bool] = []
 
             def sha256_replacing_mid_read():
@@ -213,7 +215,7 @@ class SharedFileReadTests(unittest.TestCase):
 
                 return Digest()
 
-            with mock.patch.object(runtime.hashlib, "sha256", sha256_replacing_mid_read):
+            with mock.patch.object(hashlib, "sha256", sha256_replacing_mid_read):
                 read = runtime.sha256_file(path)
 
             self.assertEqual(replaced, [True])
@@ -231,7 +233,7 @@ class HarnessCleanupTests(unittest.TestCase):
         bad = mock.Mock()
         bad.cleanup.side_effect = runtime.HarnessFailure("PROCESS_JOB_QUIESCENCE_TIMEOUT")
         other = mock.Mock()
-        harness = object.__new__(runtime.NativeHarness)
+        harness = object.__new__(native_app.NativeHarness)
         harness.processes = [bad, other]
 
         with self.assertRaisesRegex(runtime.HarnessFailure, "PROCESS_JOB_QUIESCENCE_TIMEOUT"):
@@ -292,26 +294,26 @@ class PlatformAndExecutableTests(unittest.TestCase):
 
     def test_maps_windows_launch_error_codes_without_exception_text(self) -> None:
         self.assertEqual(
-            runtime.launch_failure_code(OSError(2147942402, "The system cannot find the file specified.")),
+            native_win32.launch_failure_code(OSError(2147942402, "The system cannot find the file specified.")),
             "PROCESS_LAUNCH_FILE_NOT_FOUND",
         )
-        self.assertEqual(runtime.launch_failure_code(OSError(5, "access denied")), "PROCESS_LAUNCH_ACCESS_DENIED")
-        self.assertEqual(runtime.launch_failure_code(OSError(999, "secret")), "PROCESS_LAUNCH_FAILED")
+        self.assertEqual(native_win32.launch_failure_code(OSError(5, "access denied")), "PROCESS_LAUNCH_ACCESS_DENIED")
+        self.assertEqual(native_win32.launch_failure_code(OSError(999, "secret")), "PROCESS_LAUNCH_FAILED")
 
 
 class OwnedProcessTests(unittest.TestCase):
     def test_active_process_ids_retries_with_a_larger_job_buffer(self) -> None:
-        process = object.__new__(runtime.OwnedProcess)
+        process = object.__new__(native_win32.OwnedProcess)
         process._job = 11
         process._closed = False
         calls = 0
 
         def query(_job, kind, buffer, _size, _returned):
             nonlocal calls
-            self.assertEqual(kind, runtime.JOB_OBJECT_BASIC_PROCESS_ID_LIST)
+            self.assertEqual(kind, native_win32.JOB_OBJECT_BASIC_PROCESS_ID_LIST)
             calls += 1
             info = ctypes.cast(
-                buffer, ctypes.POINTER(runtime.JOBOBJECT_BASIC_PROCESS_ID_LIST)
+                buffer, ctypes.POINTER(native_win32.JOBOBJECT_BASIC_PROCESS_ID_LIST)
             ).contents
             if calls == 1:
                 info.NumberOfAssignedProcesses = 17
@@ -330,14 +332,14 @@ class OwnedProcessTests(unittest.TestCase):
             kernel32=SimpleNamespace(QueryInformationJobObject=query)
         )
         with mock.patch.object(
-            runtime.ctypes, "get_last_error", return_value=runtime.ERROR_MORE_DATA, create=True
+            ctypes, "get_last_error", return_value=native_win32.ERROR_MORE_DATA, create=True
         ):
             self.assertEqual(process.active_process_ids(), tuple(range(100, 117)))
         self.assertEqual(calls, 2)
 
     def test_visible_top_level_windows_include_all_processes_in_the_owned_job(self) -> None:
         windows = {101: (73, True), 102: (88, False), 103: (89, True)}
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         win32._enum_windows_proc = lambda callback: callback
 
         def process_id(hwnd, output):
@@ -359,7 +361,7 @@ class OwnedProcessTests(unittest.TestCase):
 
     def test_visible_top_level_windows_skip_a_window_that_disappears(self) -> None:
         windows = {101: 73, 102: 0, 103: 89}
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         win32._enum_windows_proc = lambda callback: callback
 
         def process_id(hwnd, output):
@@ -382,11 +384,11 @@ class OwnedProcessTests(unittest.TestCase):
     def test_task_dialogs_skip_a_window_that_disappears_before_the_process_query(self) -> None:
         process_ids = {101: 41, 102: 0, 103: 41}
         class_names = {
-            101: runtime.TASK_DIALOG_CLASS,
-            102: runtime.TASK_DIALOG_CLASS,
+            101: native_win32.TASK_DIALOG_CLASS,
+            102: native_win32.TASK_DIALOG_CLASS,
             103: "NshWindow",
         }
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         win32._enum_windows_proc = lambda callback: callback
 
         def process_id(hwnd, output):
@@ -413,8 +415,8 @@ class OwnedProcessTests(unittest.TestCase):
         self.assertEqual(win32.task_dialogs(41), [101])
 
     def test_task_dialogs_skip_a_window_that_disappears_before_the_class_query(self) -> None:
-        class_names = {101: runtime.TASK_DIALOG_CLASS, 102: None}
-        win32 = object.__new__(runtime.Win32)
+        class_names = {101: native_win32.TASK_DIALOG_CLASS, 102: None}
+        win32 = object.__new__(native_win32.Win32)
         win32._enum_windows_proc = lambda callback: callback
 
         def process_id(_hwnd, output):
@@ -446,7 +448,7 @@ class OwnedProcessTests(unittest.TestCase):
         self.assertEqual(win32.task_dialogs(41), [101])
 
     def test_task_dialogs_fail_closed_when_a_live_windows_class_is_unreadable(self) -> None:
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         win32._enum_windows_proc = lambda callback: callback
 
         def process_id(_hwnd, output):
@@ -470,7 +472,7 @@ class OwnedProcessTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "TASK_DIALOG_CLASS_QUERY_FAILED")
 
     def test_window_facts_categorize_the_class_owner_and_process_image(self) -> None:
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         calls: list[str] = []
 
         class User32:
@@ -514,8 +516,8 @@ class OwnedProcessTests(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                f"owner:{runtime.GW_OWNER}",
-                f"open:{runtime.PROCESS_QUERY_LIMITED_INFORMATION}:False:4242",
+                f"owner:{native_win32.GW_OWNER}",
+                f"open:{native_win32.PROCESS_QUERY_LIMITED_INFORMATION}:False:4242",
                 "image:55:0",
                 "close:55",
             ],
@@ -524,7 +526,7 @@ class OwnedProcessTests(unittest.TestCase):
     def test_window_facts_never_carry_a_raw_class_name_or_image_path(self) -> None:
         class_name = "\u4e2d\u6587 \u7c7b\u540d"
         image = "C:\\Users\\lhan\\AppData\\Local\\Temp\\secret viewer.exe"
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         user32 = SimpleNamespace()
 
         def process_id(_hwnd, output):
@@ -558,22 +560,22 @@ class OwnedProcessTests(unittest.TestCase):
 
     def test_window_fact_categories_cover_the_known_windows(self) -> None:
         cases = (
-            (runtime.WEBVIEW2_POPUP_CLASS, runtime.WEBVIEW2_POPUP_PROCESS_IMAGE,
+            (native_win32.WEBVIEW2_POPUP_CLASS, native_win32.WEBVIEW2_POPUP_PROCESS_IMAGE,
              "webview2_popup", "msedgewebview2"),
-            (runtime.TASK_DIALOG_CLASS, "markturbo.exe", "dialog", "markturbo"),
-            (runtime.NSH_WINDOW_CLASS, "other.exe", "app_window", "other"),
-            (runtime.WEBVIEW2_POPUP_CLASS, "other.exe", "unknown", "other"),
+            (native_win32.TASK_DIALOG_CLASS, "markturbo.exe", "dialog", "markturbo"),
+            (native_win32.NSH_WINDOW_CLASS, "other.exe", "app_window", "other"),
+            (native_win32.WEBVIEW2_POPUP_CLASS, "other.exe", "unknown", "other"),
             (None, None, "unknown", "other"),
         )
         for class_name, image, category, image_category in cases:
             with self.subTest(class_name=class_name, image=image):
-                self.assertEqual(runtime.window_fact_category(class_name, image), category)
-                self.assertEqual(runtime.process_image_category(image), image_category)
-                self.assertIn(category, runtime.WINDOW_FACT_CATEGORIES)
-                self.assertIn(image_category, runtime.PROCESS_IMAGE_FACT_CATEGORIES)
+                self.assertEqual(native_win32.window_fact_category(class_name, image), category)
+                self.assertEqual(native_win32.process_image_category(image), image_category)
+                self.assertIn(category, native_win32.WINDOW_FACT_CATEGORIES)
+                self.assertIn(image_category, native_win32.PROCESS_IMAGE_FACT_CATEGORIES)
 
     def test_window_facts_degrade_an_unreadable_field_to_a_category(self) -> None:
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         process = mock.Mock(return_value=0)
         win32.kernel32 = SimpleNamespace(OpenProcess=process)
         win32.user32 = SimpleNamespace(
@@ -589,7 +591,7 @@ class OwnedProcessTests(unittest.TestCase):
         process.assert_not_called()
 
     def test_process_image_without_a_queryable_handle_is_none(self) -> None:
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         win32.kernel32 = SimpleNamespace(OpenProcess=lambda *_args: 0)
 
         self.assertIsNone(win32.process_image_name(4242))
@@ -601,7 +603,7 @@ class OwnedProcessTests(unittest.TestCase):
             self.assertEqual(kernel.events, [
                 "job", "limits", "port", "associate", "create-suspended", "assign", "resume",
             ])
-            self.assertEqual(kernel.limit_flags, runtime.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+            self.assertEqual(kernel.limit_flags, native_win32.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
             self.assertEqual(kernel.closed, [kernel.THREAD])
             self.assertIsNone(app.process.poll())
             harness.reap(app)
@@ -700,7 +702,7 @@ class OwnedProcessTests(unittest.TestCase):
             with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
                 harness, kernel = owned_harness(Path(directory), kernel=OwnedKernel(stage))
                 launch_owned(harness)
-                with mock.patch.object(runtime.ctypes, "get_last_error", return_value=258, create=True):
+                with mock.patch.object(ctypes, "get_last_error", return_value=258, create=True):
                     with self.assertRaisesRegex(runtime.HarnessFailure, code):
                         harness.cleanup()
                 self.assertCountEqual(kernel.closed, kernel.opened)
@@ -735,18 +737,18 @@ class OwnedProcessTests(unittest.TestCase):
         crt.get_osfhandle.side_effect = [61, 62]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            spec = runtime.LaunchSpec(("app.exe", "argument with spaces"), str(root), {"KEY": "value"}, root / "stderr.log")
-            win32 = object.__new__(runtime.Win32)
+            spec = native_win32.LaunchSpec(("app.exe", "argument with spaces"), str(root), {"KEY": "value"}, root / "stderr.log")
+            win32 = object.__new__(native_win32.Win32)
             with (
                 mock.patch.dict(sys.modules, {"_winapi": api, "msvcrt": crt}),
-                mock.patch.object(runtime.subprocess, "STARTUPINFO", SimpleNamespace, create=True),
-                mock.patch.object(runtime.subprocess, "STARTF_USESTDHANDLES", 256, create=True),
+                mock.patch.object(subprocess, "STARTUPINFO", SimpleNamespace, create=True),
+                mock.patch.object(subprocess, "STARTF_USESTDHANDLES", 256, create=True),
             ):
                 self.assertEqual(win32.create_suspended_process(spec), (91, 92, 93))
         args = api.CreateProcess.call_args.args
         self.assertEqual(args[:8], (
             "app.exe", 'app.exe "argument with spaces"', None, None, True,
-            runtime.CREATE_SUSPENDED, spec.env, spec.cwd,
+            native_win32.CREATE_SUSPENDED, spec.env, spec.cwd,
         ))
         self.assertEqual(args[8].lpAttributeList, {"handle_list": [81, 82]})
         self.assertEqual((args[8].hStdInput, args[8].hStdOutput, args[8].hStdError), (81, 81, 82))
@@ -761,12 +763,12 @@ class OwnedProcessTests(unittest.TestCase):
                     81, OSError("duplicate failure") if duplicate_failure else 82,
                 ]
                 api.CreateProcess.side_effect = OSError("creation failure")
-                win32 = object.__new__(runtime.Win32)
-                spec = runtime.LaunchSpec(("absent.exe",), str(root), {}, root / "stderr.log")
+                win32 = object.__new__(native_win32.Win32)
+                spec = native_win32.LaunchSpec(("absent.exe",), str(root), {}, root / "stderr.log")
                 with (
                     mock.patch.dict(sys.modules, {"_winapi": api, "msvcrt": mock.Mock()}),
-                    mock.patch.object(runtime.subprocess, "STARTUPINFO", SimpleNamespace, create=True),
-                    mock.patch.object(runtime.subprocess, "STARTF_USESTDHANDLES", 256, create=True),
+                    mock.patch.object(subprocess, "STARTUPINFO", SimpleNamespace, create=True),
+                    mock.patch.object(subprocess, "STARTF_USESTDHANDLES", 256, create=True),
                     self.assertRaises(OSError),
                 ):
                     win32.create_suspended_process(spec)
@@ -786,7 +788,7 @@ class ClipboardOpenRetryTests(unittest.TestCase):
         attempts = iter([False, False, True])
         _, clock, sleep = self.fake_clock()
         self.assertEqual(
-            runtime.open_clipboard_with_retry(
+            native_win32.open_clipboard_with_retry(
                 lambda: next(attempts), lambda: True, clock=clock, sleep=sleep
             ),
             3,
@@ -801,7 +803,7 @@ class ClipboardOpenRetryTests(unittest.TestCase):
             return False
 
         with self.assertRaises(runtime.HarnessBlocked) as raised:
-            runtime.open_clipboard_with_retry(held, lambda: True, clock=clock, sleep=sleep)
+            native_win32.open_clipboard_with_retry(held, lambda: True, clock=clock, sleep=sleep)
 
         self.assertEqual(raised.exception.code, "CLIPBOARD_UNAVAILABLE")
         self.assertEqual(
@@ -809,17 +811,17 @@ class ClipboardOpenRetryTests(unittest.TestCase):
             {"clipboard_open_attempts": len(calls), "clipboard_owner_window_present": True},
         )
         # The whole ~3 s window is retried, not a single attempt.
-        self.assertEqual(runtime.CLIPBOARD_OPEN_TIMEOUT_SECONDS, 3.0)
-        self.assertGreaterEqual(now[0], runtime.CLIPBOARD_OPEN_TIMEOUT_SECONDS)
+        self.assertEqual(native_win32.CLIPBOARD_OPEN_TIMEOUT_SECONDS, 3.0)
+        self.assertGreaterEqual(now[0], native_win32.CLIPBOARD_OPEN_TIMEOUT_SECONDS)
         self.assertGreater(len(calls), 100)
 
 
 class ExecutionStateTests(unittest.TestCase):
     def test_the_run_keeps_the_display_on_and_releases_it(self) -> None:
         calls: list[int] = []
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         win32.kernel32 = SimpleNamespace(
-            SetThreadExecutionState=lambda flags: calls.append(flags) or runtime.ES_CONTINUOUS
+            SetThreadExecutionState=lambda flags: calls.append(flags) or native_win32.ES_CONTINUOUS
         )
 
         win32.keep_display_awake()
@@ -828,13 +830,13 @@ class ExecutionStateTests(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                runtime.ES_CONTINUOUS | runtime.ES_DISPLAY_REQUIRED | runtime.ES_SYSTEM_REQUIRED,
-                runtime.ES_CONTINUOUS,
+                native_win32.ES_CONTINUOUS | native_win32.ES_DISPLAY_REQUIRED | native_win32.ES_SYSTEM_REQUIRED,
+                native_win32.ES_CONTINUOUS,
             ],
         )
 
     def test_a_refused_execution_state_blocks(self) -> None:
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         win32.kernel32 = SimpleNamespace(SetThreadExecutionState=lambda _flags: 0)
 
         with self.assertRaises(runtime.HarnessBlocked) as raised:

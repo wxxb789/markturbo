@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+
 import http.client
 import json
 import os
@@ -13,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from scripts.markturbo_tools.native import runtime, visual
+from scripts.markturbo_tools.native import runtime, visual, win32 as native_win32
 
 from ._native_support import require_no_plaintext_credentials
 

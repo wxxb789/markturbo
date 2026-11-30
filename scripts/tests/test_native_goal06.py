@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import hashlib
 import tempfile
 import tomllib
@@ -11,11 +13,18 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from scripts.markturbo_tools.native import evidence as shared_evidence
+from scripts.markturbo_tools.native import app as native_app, evidence as shared_evidence, win32 as native_win32
 from scripts.markturbo_tools.native import goal06 as HARNESS
-from scripts.markturbo_tools.native import runtime
+from scripts.markturbo_tools.native import app as native_app, runtime, win32 as native_win32
 
-from ._native_support import HASH, case_observations, fingerprint, passed_evidence
+from ._native_support import (
+    GOAL06_DOCUMENT_PRINT as DOCUMENT_PRINT,
+    HASH,
+    fingerprint,
+    goal06_complete as complete,
+    goal06_evidence as valid_evidence,
+    goal06_mode_of as mode_of,
+)
 
 CASE_NOT_SET_UP = HARNESS.CASE_NOT_SET_UP
 CASE_CONFIGURED = HARNESS.CASE_CONFIGURED
@@ -26,41 +35,6 @@ VALIDATE_EVIDENCE = HARNESS.validate_evidence
 CONFIGURED_IDENTITY = shared_evidence.credential_target(
     HARNESS.CONFIGURED_PROVIDER_ENDPOINT, "openai-responses"
 )
-DOCUMENT_PRINT = fingerprint(HARNESS.DOCUMENT_TEXT.encode("utf-8"))
-
-
-def mode_of(configured_provider: bool) -> str:
-    return HARNESS.CONFIGURED_PROVIDER_MODE if configured_provider else HARNESS.NOT_SET_UP_MODE
-
-
-def complete(evidence: dict, status: str) -> None:
-    runtime.complete_evidence(evidence, status, HARNESS.CASE_IDS[evidence["mode"]])
-
-
-def valid_evidence(configured_provider: bool = False) -> dict:
-    flows = HARNESS.CASE_FLOWS[mode_of(configured_provider)]
-
-    def observations(case_id: str) -> dict:
-        if configured_provider:
-            own = {
-                "document_consent_ms": 2100.5,
-                "document_result_ms": 900.0,
-                "document_source_after": DOCUMENT_PRINT,
-                "document_close_ms": 40.0,
-                "selection_consent_ms": 2200.0,
-                "selection_result_ms": 950.0,
-                "selection_source_after": DOCUMENT_PRINT,
-                "clean_close_ms": 300.0,
-            }
-        else:
-            own = {
-                "shortcut_diagnostic_ms": 120,
-                "shortcut_source_after": DOCUMENT_PRINT,
-                "clean_close_ms": 250.0,
-            }
-        return case_observations(flows[case_id], source_before=DOCUMENT_PRINT, **own)
-
-    return passed_evidence(NEW_EVIDENCE(HASH, configured_provider), observations, complete)
 
 
 class EvidenceSchemaTests(unittest.TestCase):
@@ -215,7 +189,7 @@ class ConfigurationTests(unittest.TestCase):
     def test_launch_spec_scrubs_inherited_key_before_applying_opt_in_child_key(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
-            spec = runtime.build_launch_spec(
+            spec = native_win32.build_launch_spec(
                 root / "markturbo.exe",
                 None,
                 root / "data",
@@ -246,7 +220,7 @@ class PreflightTests(unittest.TestCase):
         for configured in (False, True):
             with self.subTest(configured=configured):
                 self.assertIs(HARNESS.native_run_plan(configured).preflight, HARNESS.preflight)
-        self.assertFalse(hasattr(runtime.Win32, "persistent_credential_target_exists"))
+        self.assertFalse(hasattr(native_win32.Win32, "persistent_credential_target_exists"))
 
 
 class FakeApp:
@@ -290,7 +264,7 @@ class FakeWin32:
 
     def send_shortcut(self, hwnd: int, key: int) -> None:
         self.app.events.append(("shortcut", key))
-        if key == runtime.VK_RETURN:
+        if key == native_win32.VK_RETURN:
             self.app.reviewed("shortcut")
 
 
@@ -354,7 +328,7 @@ class NotSetUpSessionTests(unittest.TestCase):
         # only the shortcut and never reads the editor (the fake would raise).
         self.assertEqual(
             [event for event in app.events if event[0] in {"shortcut", "invoke", "menu"}],
-            [("shortcut", runtime.VK_RETURN)],
+            [("shortcut", native_win32.VK_RETURN)],
         )
         self.assertEqual(observations["shortcut_source_after"], observations["source_before"])
         # With the clean close the scenario adds, the session's own keys are
@@ -507,7 +481,7 @@ class CleanCloseTests(unittest.TestCase):
         def name_present(_app, name, _type):
             if query_fails and process.closed:
                 raise runtime.HarnessFailure("UIA_NAME_QUERY_FAILED")
-            return guard and process.closed and name == runtime.QUIT_GUARD_HEADING
+            return guard and process.closed and name == native_app.QUIT_GUARD_HEADING
 
         harness = object.__new__(HARNESS.Goal06Harness)
         harness.ui_timeout = 0.2
@@ -656,12 +630,12 @@ class ConfiguredReviewTests(unittest.TestCase):
 
     def test_review_requests_use_the_editor_shortcut_or_the_menu_row(self) -> None:
         for selection, expected in (
-            (False, [("focus", None), ("shortcut", runtime.VK_RETURN)]),
+            (False, [("focus", None), ("shortcut", native_win32.VK_RETURN)]),
             (
                 True,
                 [
                     ("focus", None),
-                    ("shortcut", runtime.VK_A),
+                    ("shortcut", native_win32.VK_A),
                     ("menu", HARNESS.REVIEW_MENU_AUTOMATION_ID),
                 ],
             ),
@@ -732,7 +706,7 @@ class PlanAndArgumentTests(unittest.TestCase):
                         events.append(("wait", timeout))
                         return returncode
 
-                harness = object.__new__(runtime.NativeHarness)
+                harness = object.__new__(native_app.NativeHarness)
                 harness.win32 = PostCloseWin32()
                 harness.ui_timeout = 1.0
                 app = type(
