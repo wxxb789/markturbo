@@ -62,7 +62,11 @@ use mt_core::{
     },
 };
 use nsh_base::editor::{Editor, EditorApi, EditorPosition, EditorSelection};
-use nsh_core::{element::sample_easing, file_dialog::SaveDialog, prelude::*};
+use nsh_core::{
+    element::{create_root, sample_easing},
+    file_dialog::SaveDialog,
+    prelude::*,
+};
 
 use crate::ui::{motion, tokens::Layout};
 
@@ -107,6 +111,23 @@ pub fn search_superseded() -> usize {
 #[cfg(any(test, feature = "test-vault"))]
 pub(crate) fn note_superseded_search() {
     SUPERSEDED_SEARCHES.fetch_add(1, Ordering::Release);
+}
+
+#[cfg(any(test, feature = "test-vault"))]
+static SUPERSEDED_TRANSLATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// How many translation answers were dropped because their request was
+/// withdrawn while the model worked. A superseded answer writes nothing, so
+/// only this tells a test that the late answer actually came back.
+#[cfg(any(test, feature = "test-vault"))]
+pub fn translation_superseded() -> usize {
+    SUPERSEDED_TRANSLATIONS.load(Ordering::Acquire)
+}
+
+#[cfg(any(test, feature = "test-vault"))]
+pub(crate) fn note_superseded_translation() {
+    SUPERSEDED_TRANSLATIONS.fetch_add(1, Ordering::Release);
 }
 
 /// The three stops on the document's view track.
@@ -230,6 +251,9 @@ pub struct Tab {
     /// confirmation's overwrite, an adoption, or a disk event. A pending read
     /// or confirmation from an older baseline never commits.
     disk_generation: TicketSlot,
+    /// Owns the two ticket signals above so closing the tab disposes their
+    /// nodes instead of keeping them in the app's graph.
+    tickets_owner: Rc<Owner>,
     /// The resolved target the latest disk read saw when it differed from the
     /// adopted identity, normalized. A dirty tab's retargeted link keeps this
     /// target watched until the conflict resolves.
@@ -1282,10 +1306,6 @@ impl Default for AppState {
     }
 }
 
-fn untitled_number(title: &str) -> Option<u64> {
-    title.rsplit(' ').next()?.parse().ok()
-}
-
 fn scan_workspace_entries(path: &Path) -> std::io::Result<(PathBuf, Vec<Entry>)> {
     #[cfg(any(test, feature = "test-vault"))]
     crate::test_vault::wait_for_read(path);
@@ -1413,12 +1433,6 @@ pub fn language_for_path(path: &Path) -> &'static str {
         _ => "plain",
     }
 }
-
-/// The state's copy. New strings live here rather than in `i18n.rs` (a merge
-/// hotspot); the `match` is exhaustive, so a missing translation is a compile
-/// error.
-
-/// Rebuild a `LoadedFile` from a recovery record without touching the source.
 
 /// What the last local focus move handed the keyboard to, for the lib tests:
 /// one per app, so parallel tests cannot see each other's focus.

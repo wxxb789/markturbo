@@ -34,8 +34,8 @@ use nsh_core::{
 use crate::{
     i18n::{self, Key},
     state::{
-        AppState, ReviewFailure, ReviewFindingView, ReviewQuestionView, ReviewUnavailable,
-        ReviewView, Tab, flow_copy,
+        AppState, RequestKind, ReviewFailure, ReviewFindingView, ReviewQuestionView,
+        ReviewUnavailable, ReviewView, Tab, flow_copy,
     },
     ui::{
         glow,
@@ -474,7 +474,7 @@ fn body(state: AppState, language: Language, session: Signal<Session>) -> impl I
             if state.review_busy() {
                 return loading_line(state.clone(), language).into_element();
             }
-            if state.pending_consent_kind().is_some() {
+            if state.pending_consent_kind() == Some(RequestKind::Review) {
                 return view()
                     .pt(px(SPACE_XL))
                     .child(prims::rest(i18n::t(language, Key::ReviewWaiting)))
@@ -1941,6 +1941,46 @@ mod tests {
     }
 
     #[test]
+    fn only_a_waiting_review_shows_the_review_waiting_line() {
+        let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
+            PendingConsentKindProbe,
+        >()))
+        .expect("start the pending-consent probe");
+        app.first_render().expect("render the probe");
+        let waiting = i18n::t(Language::English, Key::ReviewWaiting);
+
+        app.press("id:pending-consent-translation")
+            .expect("show a Translation consent");
+        app.wait_for("text:kind:Translation")
+            .expect("the Translation consent is pending");
+        assert!(
+            !app.shows(waiting),
+            "a Translation consent showed the Review waiting line: {:?}",
+            app.screen().texts()
+        );
+
+        app.press("id:pending-consent-revision")
+            .expect("show a Revision consent");
+        app.wait_for("text:kind:Revision")
+            .expect("the Revision consent is pending");
+        assert!(
+            !app.shows(waiting),
+            "a Revision consent showed the Review waiting line: {:?}",
+            app.screen().texts()
+        );
+
+        app.press("id:pending-consent-review")
+            .expect("show a Review consent");
+        app.wait_for("text:kind:Review")
+            .expect("the Review consent is pending");
+        assert!(
+            app.shows(waiting),
+            "a waiting Review lost its waiting line: {:?}",
+            app.screen().texts()
+        );
+    }
+
+    #[test]
     fn an_empty_review_result_uses_the_empty_state() {
         let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
             EmptyReviewResultProbe,
@@ -2617,6 +2657,53 @@ mod tests {
             .flex_col()
             .w(px(760.0))
             .h(px(720.0))
+            .child(field(state, Language::English))
+    }
+
+    #[component]
+    fn PendingConsentKindProbe() -> impl IntoElement {
+        let state = AppState::new();
+        state.review_open.set(true);
+        let translation = state.clone();
+        let revision = state.clone();
+        let review = state.clone();
+        let kind = state.clone();
+        view()
+            .flex_col()
+            .w(px(760.0))
+            .h(px(720.0))
+            .child(
+                text(move || match kind.pending_consent_kind() {
+                    Some(kind) => format!("kind:{kind:?}"),
+                    None => "kind:none".to_owned(),
+                })
+                .test_id("pending-consent-kind"),
+            )
+            .child(
+                text("translation")
+                    .test_id("pending-consent-translation")
+                    .on_press(move || {
+                        translation.clear_consent_for_test();
+                        translation
+                            .show_bare_consent_for_test(RequestKind::Translation, "translation");
+                    }),
+            )
+            .child(
+                text("revision")
+                    .test_id("pending-consent-revision")
+                    .on_press(move || {
+                        revision.clear_consent_for_test();
+                        revision.show_bare_consent_for_test(RequestKind::Revision, "revision");
+                    }),
+            )
+            .child(
+                text("review")
+                    .test_id("pending-consent-review")
+                    .on_press(move || {
+                        review.clear_consent_for_test();
+                        review.show_bare_consent_for_test(RequestKind::Review, "review");
+                    }),
+            )
             .child(field(state, Language::English))
     }
 

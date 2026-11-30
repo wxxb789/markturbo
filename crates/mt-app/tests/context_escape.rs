@@ -212,9 +212,14 @@ fn escape_cancels_a_translation_in_flight_before_closing_context() {
         app.screen().texts()
     );
 
+    let superseded = mt_app::state::translation_superseded();
     release_response.send(()).expect("release the late answer");
-    app.wait(Duration::from_millis(600))
-        .expect("the late answer lands");
+    support::wait_for_marker(
+        &mut app,
+        "the late translation to be dropped",
+        Duration::from_secs(10),
+        |_| mt_app::state::translation_superseded() > superseded,
+    );
     assert!(
         !app.shows("你好"),
         "the late translation was applied: {:?}",
@@ -245,9 +250,14 @@ fn an_editor_selection_collapses_before_escape_cancels_a_translation() {
     app.wait_for("text:Cancelled — nothing will be applied.")
         .expect("the translation is cancelled");
 
+    let superseded = mt_app::state::translation_superseded();
     release_response.send(()).expect("release the late answer");
-    app.wait(Duration::from_millis(600))
-        .expect("the late answer lands");
+    support::wait_for_marker(
+        &mut app,
+        "the late translation to be dropped",
+        Duration::from_secs(10),
+        |_| mt_app::state::translation_superseded() > superseded,
+    );
     assert!(
         !app.shows("你好"),
         "the late translation was applied: {:?}",

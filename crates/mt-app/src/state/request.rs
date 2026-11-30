@@ -56,15 +56,23 @@ impl TicketSlot {
         Ticket(self.next.get())
     }
 
-    /// Whether `ticket` is still the newest.
+    /// Whether `ticket` is still the newest. A disposed slot — its closed
+    /// tab's owner — accepts nothing.
     pub(crate) fn accepts(&self, ticket: Ticket) -> bool {
-        self.latest() == ticket
+        self.next.try_get().is_some_and(|latest| latest == ticket.0)
     }
 
     /// Advance past every minted ticket without starting one, so a late
     /// answer is refused.
     pub(crate) fn supersede(&self) -> Ticket {
         self.begin()
+    }
+
+    /// Whether the slot's signal still lives; false once its closed tab's
+    /// owner was disposed.
+    #[cfg(test)]
+    pub(crate) fn is_live(&self) -> bool {
+        self.next.try_get().is_some()
     }
 }
 

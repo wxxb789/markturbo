@@ -297,6 +297,8 @@ impl AppState {
         let recovery_key = RecoveryKey::new_memory();
         let text = signal(SharedString::from(text));
         let watch = WatchIdentity::of(&path, None);
+        let (tickets_owner, (reload, disk_generation)) =
+            create_root(|| (TicketSlot::new(), TicketSlot::new()));
         self.tabs.update(|tabs| {
             tabs.push(Tab {
                 id,
@@ -313,8 +315,9 @@ impl AppState {
                 recovery_key,
                 loaded: Rc::new(RefCell::new(loaded)),
                 watch: Rc::new(RefCell::new(watch)),
-                reload: TicketSlot::new(),
-                disk_generation: TicketSlot::new(),
+                reload,
+                disk_generation,
+                tickets_owner: Rc::new(tickets_owner),
                 detected_target: Rc::new(RefCell::new(None)),
             });
         });
@@ -360,6 +363,8 @@ impl AppState {
         if dirty {
             self.note_edit(id);
         }
+        let (tickets_owner, (reload, disk_generation)) =
+            create_root(|| (TicketSlot::new(), TicketSlot::new()));
         self.tabs.update(|tabs| {
             tabs.push(Tab {
                 id,
@@ -376,8 +381,9 @@ impl AppState {
                 recovery_key,
                 loaded: Rc::new(RefCell::new(loaded)),
                 watch: Rc::new(RefCell::new(watch)),
-                reload: TicketSlot::new(),
-                disk_generation: TicketSlot::new(),
+                reload,
+                disk_generation,
+                tickets_owner: Rc::new(tickets_owner),
                 detected_target: Rc::new(RefCell::new(None)),
             });
         });
@@ -495,4 +501,8 @@ impl AppState {
         self.search_ran.set(false);
         self.search_truncated.set(false);
     }
+}
+
+fn untitled_number(title: &str) -> Option<u64> {
+    title.rsplit(' ').next()?.parse().ok()
 }

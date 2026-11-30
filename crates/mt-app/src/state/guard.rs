@@ -321,7 +321,7 @@ impl AppState {
                 let path = path.clone();
                 move || {
                     #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::wait_for_read(&path);
+                    crate::test_vault::wait_for_manual_reload(&path);
                     let loaded = io::load(&path);
                     #[cfg(any(test, feature = "test-vault"))]
                     crate::test_vault::wait_for_commit(&path);
@@ -334,17 +334,24 @@ impl AppState {
             // user replaced and writes nothing.
             if !tab.reload.accepts(request) {
                 #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::note_superseded_reload(&path);
+                {
+                    crate::test_vault::note_superseded_reload(&path);
+                    crate::test_vault::note_manual_reload_answered(&path);
+                }
                 return;
             }
             let loaded = match answer {
                 Ok(Ok(loaded)) => loaded,
                 Ok(Err(error)) => {
                     state.notify_failure(crate::i18n::Key::ReloadFailed, &error);
+                    #[cfg(any(test, feature = "test-vault"))]
+                    crate::test_vault::note_manual_reload_answered(&path);
                     return;
                 }
                 Err(error) => {
                     state.notify_failure(crate::i18n::Key::ReloadFailed, &error);
+                    #[cfg(any(test, feature = "test-vault"))]
+                    crate::test_vault::note_manual_reload_answered(&path);
                     return;
                 }
             };
@@ -355,23 +362,31 @@ impl AppState {
                 .find(|current| current.id == id)
                 .cloned()
             else {
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::note_manual_reload_answered(&path);
                 return;
             };
             // A disk event that moved this tab on while the read was in
             // flight — a delete, a move, another write — owns the tab now:
             // the answer predates it and must not clear its notice.
             if !current.disk_generation.accepts(confirmed_generation) {
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::note_manual_reload_answered(&path);
                 return;
             }
             state.note_detected_target(&current, &loaded);
             if current.revision.get() != confirmed_revision {
                 state.note_conflict_of(&current, Some(&loaded.stamp));
                 state.focus_editor();
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::note_manual_reload_answered(&path);
                 return;
             }
             state.adopt_disk_version(&current, loaded);
             state.notify_named(crate::i18n::Key::Reloaded, &current.path);
             state.focus_editor();
+            #[cfg(any(test, feature = "test-vault"))]
+            crate::test_vault::note_manual_reload_answered(&path);
         });
     }
 
@@ -435,8 +450,9 @@ impl AppState {
         self.cancel_review_owned_by(id);
         self.cancel_revision_owned_by(id);
         self.revision_sessions.borrow_mut().remove(&id);
-        if let Some(tab) = self.tabs.get().iter().find(|tab| tab.id == id).cloned() {
-            self.retire_tab_recovery(&tab);
+        let closed = self.tabs.get().iter().find(|tab| tab.id == id).cloned();
+        if let Some(tab) = &closed {
+            self.retire_tab_recovery(tab);
         }
         self.recovery_tracks.borrow_mut().remove(&id);
         self.review_views.borrow_mut().remove(&id);
@@ -449,6 +465,11 @@ impl AppState {
             self.conflict_compare.set(None);
         }
         self.tabs.update(|tabs| tabs.retain(|tab| tab.id != id));
+        // The tab is out of the graph: its ticket signals go with it, so
+        // opening and closing tabs does not accumulate nodes.
+        if let Some(tab) = closed {
+            tab.tickets_owner.dispose();
+        }
         // The closed tab's directories lose their watches when no other tab
         // reads them.
         self.sync_document_watches();

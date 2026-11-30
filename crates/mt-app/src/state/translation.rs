@@ -96,6 +96,8 @@ impl AppState {
             if !state.translation_request.owns(ticket) {
                 // Withdrawn while the request was out: its answer is not this
                 // surface's to apply.
+                #[cfg(any(test, feature = "test-vault"))]
+                note_superseded_translation();
                 return;
             }
             state.translation_request.finish(ticket);

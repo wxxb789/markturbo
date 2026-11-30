@@ -55,16 +55,26 @@ fn edits_during_the_reload_read_stay_in_the_buffer() {
 
     // The reload's disk read waits on the test's gate: the user edits again
     // while the confirmation is being carried out.
-    mt_app::test_vault::gate_read(&path, &release);
+    mt_app::test_vault::gate_manual_reload(&path, &release);
     app.press("id:conflict-use-disk")
         .expect("ask to reload from disk");
     app.wait_for("id:guard-reload").expect("the reload guard");
     app.press("id:guard-reload").expect("confirm the reload");
+    support::wait_for_marker(
+        &mut app,
+        "the manual reload's read to reach its gate",
+        Duration::from_secs(5),
+        |_| mt_app::test_vault::manual_reload_gate_started(&path) == 1,
+    );
     app.type_text("label:Markdown source", "\n\nWhile reading.")
         .expect("edit during the disk read");
     std::fs::write(&release, "go").expect("release the disk read");
-    app.wait(Duration::from_secs(1))
-        .expect("let the reload task finish");
+    support::wait_for_marker(
+        &mut app,
+        "the reload answer to be decided",
+        Duration::from_secs(10),
+        |_| mt_app::test_vault::manual_reload_answered(&path),
+    );
 
     // The confirmed revision moved: the buffer, its dirty mark and the
     // conflict stay; the disk text never replaces the newer edit.
@@ -91,17 +101,17 @@ fn edits_during_the_reload_read_stay_in_the_buffer() {
 
     // The dirty buffer keeps its crash-recovery record.
     if cfg!(windows) {
-        app.wait(Duration::from_secs(3))
-            .expect("let the checkpoint tick write");
         let record = mt_core::runtime_paths::recovery_dir()
             .expect("the recovery directory")
             .join(format!(
                 "{}.mtrecovery",
                 RecoveryKey::for_path(&mt_core::workspace::long_path(&path)).as_str()
             ));
-        assert!(
-            record.exists(),
-            "the reload retired the recovery record of the kept edits"
+        support::wait_for_path(
+            &mut app,
+            &record,
+            "the kept edit's recovery record",
+            Duration::from_secs(10),
         );
     }
 }
@@ -146,8 +156,10 @@ fn a_stale_reload_answer_does_not_reconflict_a_synced_tab() {
         .expect("the conflict banner's use-disk choice");
 
     // Each of the two Reloads parks on its own release, so the second's
-    // answer is forced to land before the first's.
-    mt_app::test_vault::gate_reads(&path, [first_release.clone(), second_release.clone()]);
+    // answer is forced to land before the first's. The gates belong to the
+    // two confirmed Reloads: an automatic read of the same path takes
+    // neither.
+    mt_app::test_vault::gate_manual_reloads(&path, [first_release.clone(), second_release.clone()]);
     app.press("id:conflict-use-disk")
         .expect("ask to reload from disk");
     app.wait_for("id:guard-reload").expect("the reload guard");
@@ -157,7 +169,7 @@ fn a_stale_reload_answer_does_not_reconflict_a_synced_tab() {
         &mut app,
         "the first reload's read to reach its gate",
         Duration::from_secs(5),
-        |_| mt_app::test_vault::gate_reads_started(&path) == 1,
+        |_| mt_app::test_vault::manual_reload_gate_started(&path) == 1,
     );
     app.press("id:conflict-use-disk")
         .expect("ask to reload from disk again");
@@ -169,7 +181,7 @@ fn a_stale_reload_answer_does_not_reconflict_a_synced_tab() {
         &mut app,
         "the second reload's read to reach its gate",
         Duration::from_secs(5),
-        |_| mt_app::test_vault::gate_reads_started(&path) == 2,
+        |_| mt_app::test_vault::manual_reload_gate_started(&path) == 2,
     );
 
     // The second request's answer arrives first and syncs the tab.
@@ -246,8 +258,10 @@ fn a_stale_reload_failure_writes_no_notice() {
         .expect("the conflict banner's use-disk choice");
 
     // Each of the two Reloads parks on its own release, so the second's
-    // answer is forced to land before the first's.
-    mt_app::test_vault::gate_reads(&path, [first_release.clone(), second_release.clone()]);
+    // answer is forced to land before the first's. The gates belong to the
+    // two confirmed Reloads: an automatic read of the same path takes
+    // neither.
+    mt_app::test_vault::gate_manual_reloads(&path, [first_release.clone(), second_release.clone()]);
     app.press("id:conflict-use-disk")
         .expect("ask to reload from disk");
     app.wait_for("id:guard-reload").expect("the reload guard");
@@ -257,7 +271,7 @@ fn a_stale_reload_failure_writes_no_notice() {
         &mut app,
         "the first reload's read to reach its gate",
         Duration::from_secs(5),
-        |_| mt_app::test_vault::gate_reads_started(&path) == 1,
+        |_| mt_app::test_vault::manual_reload_gate_started(&path) == 1,
     );
     app.press("id:conflict-use-disk")
         .expect("ask to reload from disk again");
@@ -269,7 +283,7 @@ fn a_stale_reload_failure_writes_no_notice() {
         &mut app,
         "the second reload's read to reach its gate",
         Duration::from_secs(5),
-        |_| mt_app::test_vault::gate_reads_started(&path) == 2,
+        |_| mt_app::test_vault::manual_reload_gate_started(&path) == 2,
     );
 
     // The second request's answer arrives first and syncs the tab.
