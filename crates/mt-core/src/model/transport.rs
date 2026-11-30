@@ -1,9 +1,10 @@
+use std::future::Future;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use genai::adapter::AdapterKind;
-use genai::chat::{ChatOptions, ChatRequest, ChatStreamEvent, StreamChunk};
+use genai::chat::{ChatOptions, ChatRequest, ChatResponse, ChatStreamEvent, StreamChunk};
 use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, ModelIden, ServiceTarget};
 use smol::stream::StreamExt as _;
@@ -79,32 +80,16 @@ pub(crate) fn http_client_builder(proxy_policy: ProxyPolicy) -> reqwest::ClientB
 pub(crate) fn request_failure_hint(error: &genai::Error) -> &'static str {
     use genai::webc::Error as WebError;
 
+    if let Some(hint) = stream_failure_hint(error) {
+        return hint;
+    }
     let web_error = match error {
         genai::Error::WebAdapterCall { webc_error, .. }
         | genai::Error::WebModelCall { webc_error, .. } => Some(webc_error),
         _ => None,
     };
     match web_error {
-        Some(WebError::ResponseFailedStatus { status, .. }) if status.is_redirection() => {
-            "the endpoint returned a redirect, which markturbo does not follow; verify the configured base URL."
-        }
-        Some(WebError::ResponseFailedStatus { status, .. })
-            if matches!(status.as_u16(), 401 | 403) =>
-        {
-            "the endpoint rejected authentication; replace or verify the credential."
-        }
-        Some(WebError::ResponseFailedStatus { status, .. }) if status.as_u16() == 404 => {
-            "the endpoint path was not found; verify the API base path and wire format."
-        }
-        Some(WebError::ResponseFailedStatus { status, .. }) if status.as_u16() == 429 => {
-            "the endpoint rate-limited the request; retry after the provider's stated delay."
-        }
-        Some(WebError::ResponseFailedStatus { status, .. }) if status.is_server_error() => {
-            "the endpoint reported a server failure; retry later or inspect the provider separately."
-        }
-        Some(WebError::ResponseFailedStatus { .. }) => {
-            "the endpoint rejected the request; verify the model, endpoint, and credential."
-        }
+        Some(WebError::ResponseFailedStatus { status, .. }) => status_failure_hint(*status),
         Some(WebError::Reqwest(error)) if error.is_timeout() => {
             "the connection timed out; verify endpoint reachability."
         }
@@ -116,6 +101,32 @@ pub(crate) fn request_failure_hint(error: &genai::Error) -> &'static str {
             "the endpoint returned a non-JSON response; verify the API base path and wire format."
         }
         _ => "verify the endpoint, model, credential, and network access.",
+    }
+}
+
+fn status_failure_hint(status: reqwest::StatusCode) -> &'static str {
+    if status.is_redirection() {
+        "the endpoint returned a redirect, which markturbo does not follow; verify the configured base URL."
+    } else if matches!(status.as_u16(), 401 | 403) {
+        "the endpoint rejected authentication; replace or verify the credential."
+    } else if status.as_u16() == 404 {
+        "the endpoint path was not found; verify the API base path and wire format."
+    } else if status.as_u16() == 429 {
+        "the endpoint rate-limited the request; retry after the provider's stated delay."
+    } else if status.is_server_error() {
+        "the endpoint reported a server failure; retry later or inspect the provider separately."
+    } else {
+        "the endpoint rejected the request; verify the model, endpoint, and credential."
+    }
+}
+
+fn stream_failure_hint(error: &genai::Error) -> Option<&'static str> {
+    match error {
+        genai::Error::HttpError { status, .. } => Some(status_failure_hint(*status)),
+        genai::Error::WebStream { error, .. } => error
+            .downcast_ref::<genai::Error>()
+            .and_then(stream_failure_hint),
+        _ => None,
     }
 }
 
@@ -221,6 +232,24 @@ impl PreparedModel {
         }
     }
 
+    /// One decoded exchange whose text is discarded: the credential probe
+    /// passes on any successfully decoded response.
+    pub(crate) fn probe(
+        &self,
+        request: ChatRequest,
+        options: ChatOptions,
+        cancelled: &AtomicBool,
+        timeout: Duration,
+    ) -> Result<(), ExchangeError> {
+        await_chat(
+            self.client
+                .exec_chat(self.target.clone(), request, Some(&options)),
+            cancelled,
+            timeout,
+        )
+        .map(|_| ())
+    }
+
     fn exchange_once(
         &self,
         request: ChatRequest,
@@ -229,26 +258,12 @@ impl PreparedModel {
         timeout: Duration,
         response_byte_limit: usize,
     ) -> Result<ExchangeResponse, ExchangeError> {
-        let future = self
-            .client
-            .exec_chat(self.target.clone(), request, Some(&options));
-        let result = runtime()
-            .map_err(|_| ExchangeError::TransportUnavailable)?
-            .block_on(async {
-                tokio::time::timeout(timeout, async {
-                    tokio::select! {
-                        response = future => response.map_err(|error| ExchangeError::RequestFailed {
-                            hint: request_failure_hint(&error),
-                        }),
-                        _ = wait_for_cancel(cancelled) => Err(ExchangeError::Cancelled),
-                    }
-                })
-                .await
-            });
-        let response = match result {
-            Ok(response) => response?,
-            Err(_) => return Err(ExchangeError::Timeout),
-        };
+        let response = await_chat(
+            self.client
+                .exec_chat(self.target.clone(), request, Some(&options)),
+            cancelled,
+            timeout,
+        )?;
         let model_name = response.provider_model_iden.model_name.to_string();
         let text = response
             .into_first_text()
@@ -321,9 +336,9 @@ impl PreparedModel {
                             Some(Ok(ChatStreamEvent::ToolCallChunk(_))) => {
                                 return Err(ExchangeError::MalformedResponse);
                             }
-                            Some(Err(_)) => {
+                            Some(Err(error)) => {
                                 return Err(ExchangeError::RequestFailed {
-                                    hint: "the streaming response was interrupted",
+                                    hint: request_failure_hint(&error),
                                 });
                             }
                         }
@@ -339,6 +354,31 @@ impl PreparedModel {
             Ok(response) => response,
             Err(_) => Err(ExchangeError::Timeout),
         }
+    }
+}
+
+#[cfg(feature = "model-transport")]
+fn await_chat(
+    future: impl Future<Output = genai::Result<ChatResponse>>,
+    cancelled: &AtomicBool,
+    timeout: Duration,
+) -> Result<ChatResponse, ExchangeError> {
+    let result = runtime()
+        .map_err(|_| ExchangeError::TransportUnavailable)?
+        .block_on(async {
+            tokio::time::timeout(timeout, async {
+                tokio::select! {
+                    response = future => response.map_err(|error| ExchangeError::RequestFailed {
+                        hint: request_failure_hint(&error),
+                    }),
+                    _ = wait_for_cancel(cancelled) => Err(ExchangeError::Cancelled),
+                }
+            })
+            .await
+        });
+    match result {
+        Ok(response) => response,
+        Err(_) => Err(ExchangeError::Timeout),
     }
 }
 

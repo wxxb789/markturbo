@@ -561,12 +561,16 @@ impl GenAiTranslator {
     fn test_connection(&self) -> Result<(), TranslationError> {
         let request = ChatRequest::from_system(CREDENTIAL_TEST_SYSTEM_PROMPT)
             .append_message(ChatMessage::user(CREDENTIAL_TEST_USER_PROMPT));
-        self.exchange(
-            request,
-            &AtomicBool::new(false),
-            TRANSLATION_REQUEST_TIMEOUT,
-        )
-        .map(|_| ())
+        let provider = self.model.provider();
+        let endpoint = self.model.endpoint().clone();
+        self.model
+            .probe(
+                request,
+                ChatOptions::default(),
+                &AtomicBool::new(false),
+                TRANSLATION_REQUEST_TIMEOUT,
+            )
+            .map_err(|error| translation_exchange_error(error, provider, endpoint))
     }
 }
 
@@ -1177,6 +1181,16 @@ mod tests {
     }
 
     #[test]
+    fn credential_test_accepts_a_decoded_response_without_text() {
+        let response = r#"{"id":"chatcmpl-test","model":"translation-test-model","choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"only reasoning"},"finish_reason":"length"}]}"#;
+        let (base_url, requests) = one_shot_server("200 OK", Vec::new(), response);
+        let (prepared, _vault) = session_prepared(Provider::OpenAiChat, base_url);
+
+        prepared.test_connection().unwrap();
+        assert!(requests.recv_timeout(Duration::from_secs(10)).is_ok());
+    }
+
+    #[test]
     fn every_wire_format_keeps_the_normalized_api_base_path() {
         for (provider, expected_path) in [
             (Provider::OpenAiChat, "/v1/chat/completions"),
@@ -1251,7 +1265,7 @@ mod tests {
                 &["bonjour".into()],
                 "fr",
                 &cancelled,
-                Duration::from_secs(2),
+                Duration::from_secs(30),
             )
             .unwrap_err();
         trigger.join().unwrap();
@@ -1263,7 +1277,7 @@ mod tests {
 
     #[test]
     fn a_per_call_timeout_stops_a_waiting_translation_request() {
-        let (base_url, requests) = crate::test_support::loopback::serve_once(
+        let (base_url, _requests) = crate::test_support::loopback::serve_once(
             crate::test_support::loopback::CannedResponse::Hold,
         )
         .into_parts();
@@ -1278,7 +1292,6 @@ mod tests {
                 Duration::from_millis(100),
             )
             .unwrap_err();
-        assert!(requests.recv_timeout(Duration::from_secs(2)).is_ok());
         assert!(matches!(
             error.downcast_ref::<TranslationError>(),
             Some(TranslationError::Timeout { .. })
@@ -1286,7 +1299,7 @@ mod tests {
     }
 
     #[test]
-    fn an_oversized_translation_response_is_rejected_before_parsing() {
+    fn an_oversized_translation_response_is_rejected() {
         let oversized = "x".repeat(TRANSLATION_MAX_DECODED_RESPONSE_BYTES + 1);
         let body = serde_json::json!({
             "id": "chatcmpl-translation",

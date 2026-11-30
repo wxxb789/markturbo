@@ -195,7 +195,7 @@ impl RevisionError {
             Self::Cancelled => "cancelled",
             Self::Timeout => "timeout",
             Self::TransportUnavailable => "transport_unavailable",
-            Self::RequestFailed => "request_failed",
+            Self::RequestFailed { .. } => "request_failed",
             Self::MissingResponseText => "missing_response_text",
             Self::RequestTooLarge => "request_too_large",
             Self::ResponseTooLarge => "response_too_large",
@@ -221,7 +221,9 @@ impl fmt::Display for RevisionError {
             Self::Cancelled => "Revision request was cancelled",
             Self::Timeout => "Revision request timed out",
             Self::TransportUnavailable => "Revision transport could not start",
-            Self::RequestFailed => "Revision provider request failed",
+            Self::RequestFailed { hint } => {
+                return write!(formatter, "Revision provider request failed; {hint}");
+            }
             Self::MissingResponseText => "Revision provider returned no response text",
             Self::RequestTooLarge => "Revision request exceeded its bound",
             Self::ResponseTooLarge => "Revision provider response exceeded its bound",
@@ -1271,7 +1273,7 @@ fn revision_exchange_error(error: ExchangeError) -> RevisionError {
         ExchangeError::Cancelled => RevisionError::Cancelled,
         ExchangeError::Timeout => RevisionError::Timeout,
         ExchangeError::TransportUnavailable => RevisionError::TransportUnavailable,
-        ExchangeError::RequestFailed { .. } => RevisionError::RequestFailed,
+        ExchangeError::RequestFailed { hint } => RevisionError::RequestFailed { hint },
         ExchangeError::MissingResponseText => RevisionError::MissingResponseText,
         ExchangeError::ResponseTooLarge { .. } => RevisionError::ResponseTooLarge,
         ExchangeError::MalformedResponse => RevisionError::MalformedResponse,
@@ -1379,18 +1381,22 @@ const REVISION_SYSTEM_PROMPT: &str = "You are the markturbo Revision provider. T
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "model-transport")]
     use std::sync::atomic::AtomicBool;
+    #[cfg(feature = "model-transport")]
     use std::time::Duration;
 
+    #[cfg(feature = "model-transport")]
     use super::super::test_helpers::{
-        captured_user_payload, contains_key, contains_key_value, empty_review_output, empty_store,
-        frame_with_path, one_shot_server, prepared_revision_for_test, prepared_revision_from_parts,
-        revision_fixture, settings,
+        captured_user_payload, contains_key, contains_key_value, empty_review_output,
+        frame_with_path, one_shot_server, prepared_revision_from_parts,
     };
-    use super::super::{
-        CredentialVault, EndpointIdentity, REVIEW_MAX_OUTPUT_TOKENS, domain_review_schema,
-        revision_request_binding,
+    use super::super::test_helpers::{
+        empty_store, prepared_revision_for_test, revision_fixture, settings,
     };
+    use super::super::{CredentialVault, EndpointIdentity, revision_request_binding};
+    #[cfg(feature = "model-transport")]
+    use super::super::{REVIEW_MAX_OUTPUT_TOKENS, domain_review_schema};
     use super::*;
     #[cfg(feature = "model-transport")]
     use crate::review::ByteRange;
@@ -2016,6 +2022,41 @@ mod tests {
 
     #[cfg(feature = "model-transport")]
     #[test]
+    fn revision_request_failure_carries_the_status_hints() {
+        for (status, expected) in [
+            ("401 Unauthorized", "authentication"),
+            ("429 Too Many Requests", "rate-limited"),
+        ] {
+            let (base_url, requests) = crate::test_support::loopback::serve_once(
+                crate::test_support::loopback::CannedResponse::status(status, Vec::new(), "{}"),
+            )
+            .into_parts();
+            let prepared = prepared_revision_for_test(Provider::OpenAiChat, &base_url);
+            let disclosure = prepared.disclosure().clone();
+            let mut consent = ConsentCapability::from_decision(
+                &disclosure,
+                crate::model::ConsentDecision::Approve,
+            );
+            let authorization = prepared.authorize(&mut consent).unwrap();
+            let error = prepared
+                .execute_with_record(
+                    authorization,
+                    &AtomicBool::new(false),
+                    Duration::from_secs(2),
+                )
+                .unwrap_err();
+
+            let RevisionError::RequestFailed { hint } = error.error() else {
+                panic!("{status}: expected RequestFailed, got {:?}", error.error());
+            };
+            assert!(hint.contains(expected), "{status}: {hint}");
+            assert!(format!("{error}").contains(hint), "{status}: {error}");
+            assert!(requests.recv_timeout(Duration::from_secs(10)).is_ok());
+        }
+    }
+
+    #[cfg(feature = "model-transport")]
+    #[test]
     fn revision_model_failure_retains_answers_but_redacts_source_answer_and_raw_response() {
         let raw_response = "raw-revision-response-sentinel";
         let (base_url, requests) =
@@ -2197,6 +2238,44 @@ mod tests {
         let frame = frame_with_path(&payload, "references/supporting.md");
         assert_eq!(frame["content"], "supporting workspace sentinel");
         assert!(!body.to_string().contains("read_only_review"));
+    }
+
+    #[cfg(feature = "model-transport")]
+    #[test]
+    fn metadata_only_digest_frames_canonically_across_review_and_revision() {
+        let package = doc_review::SkillPackage::new(
+            vec![
+                doc_review::SkillPackageFile::text("SKILL.md", "entrypoint", "entrypoint").unwrap(),
+                doc_review::SkillPackageFile::binary_metadata(
+                    "assets/blob.bin",
+                    9,
+                    "AB".repeat(32),
+                    "binary default",
+                )
+                .unwrap(),
+            ],
+            Vec::new(),
+        )
+        .unwrap();
+        let request =
+            doc_review::ReviewRequest::agent_skill(package, doc_review::SourceSnapshot::default())
+                .unwrap();
+        let provider = document_agent_skill_request(&request).unwrap();
+        assert_eq!(request.outbound_bytes(), provider.framed_payload());
+        let expected_sha256 = crate::hex::sha256(&provider.framed_payload());
+        let output = empty_review_output(&request);
+        let prepared = prepared_revision_from_parts(
+            Provider::OpenAiResponses,
+            "http://127.0.0.1:1/v1/",
+            request,
+            output,
+            RevisionAnswers::empty(),
+        );
+        let payload: serde_json::Value = serde_json::from_str(&prepared.payload).unwrap();
+        assert_eq!(
+            payload["package_sha256"],
+            serde_json::json!(expected_sha256)
+        );
     }
 
     #[cfg(feature = "model-transport")]

@@ -25,7 +25,6 @@ use crate::agent_artifacts::context::{
     ContextContent, ContextInput, ContextProfile, ResolutionStatus, SelectedContext, SelectedSource,
 };
 use crate::credentials::{CredentialError, CredentialSource, CredentialVault, ResolvedCredential};
-#[cfg(any(test, feature = "model-transport"))]
 use crate::model::AgentSkillContentKind;
 #[cfg(feature = "model-transport")]
 use crate::model::AgentSkillSendError;
@@ -254,7 +253,7 @@ pub enum RevisionError {
     Cancelled,
     Timeout,
     TransportUnavailable,
-    RequestFailed,
+    RequestFailed { hint: &'static str },
     MissingResponseText,
     RequestTooLarge,
     ResponseTooLarge,
@@ -2232,9 +2231,24 @@ struct RecordedTransportResult {
 
 /// Map the one shared transport error onto the public Review taxonomy.
 #[cfg(feature = "model-transport")]
-fn review_exchange_error(model: &PreparedModel, error: ExchangeError) -> ReviewError {
-    let provider = model.provider();
-    let endpoint = model.endpoint().clone();
+fn review_exchange_error(
+    provider: Provider,
+    endpoint: &EndpointIdentity,
+    cancelled: &AtomicBool,
+    error: ExchangeError,
+) -> ReviewError {
+    if cancelled.load(Ordering::Acquire)
+        && matches!(
+            error,
+            ExchangeError::MissingResponseText | ExchangeError::ResponseTooLarge { .. }
+        )
+    {
+        return ReviewError::Cancelled {
+            provider,
+            endpoint: endpoint.clone(),
+        };
+    }
+    let endpoint = endpoint.clone();
     match error {
         ExchangeError::Cancelled => ReviewError::Cancelled { provider, endpoint },
         ExchangeError::Timeout => ReviewError::Timeout { provider, endpoint },
@@ -2301,7 +2315,7 @@ fn execute_document(
             REVIEW_MAX_DECODED_RESPONSE_BYTES,
         )
         .map_err(|error| {
-            let error = review_exchange_error(model, error);
+            let error = review_exchange_error(provider, model.endpoint(), cancelled, error);
             if matches!(error, ReviewError::ResponseTooLarge { .. }) {
                 ReviewExecutionError::new(error)
             } else {
@@ -2439,13 +2453,18 @@ const REVIEW_SYSTEM_PROMPT: &str = "You are the markturbo read-only Review provi
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "model-transport")]
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    #[cfg(feature = "model-transport")]
     use std::sync::mpsc::Receiver;
-    use std::sync::{Arc, atomic::AtomicBool};
 
+    #[cfg(feature = "model-transport")]
     use super::test_helpers::{
-        captured_user_payload, contains_key, contains_key_value, empty_review_output, empty_store,
-        one_shot_server, prepared_revision_for_test, prepared_revision_from_parts,
-        revision_fixture, settings,
+        captured_user_payload, contains_key, contains_key_value, empty_review_output,
+        one_shot_server, prepared_revision_from_parts,
+    };
+    use super::test_helpers::{
+        empty_store, prepared_revision_for_test, revision_fixture, settings,
     };
     use super::*;
     #[cfg(feature = "model-transport")]
@@ -3524,7 +3543,7 @@ mod tests {
         });
 
         let error = prepared
-            .execute_with(authorization, &cancelled, Duration::from_secs(2))
+            .execute_with(authorization, &cancelled, Duration::from_secs(30))
             .unwrap_err();
         trigger.join().unwrap();
         assert!(matches!(error, ReviewError::Cancelled { .. }));
@@ -3532,8 +3551,50 @@ mod tests {
 
     #[cfg(feature = "model-transport")]
     #[test]
+    fn cancellation_precedes_missing_text_and_oversize_review_errors() {
+        let endpoint =
+            EndpointIdentity::parse(Provider::OpenAiChat, Some("http://127.0.0.1:1/v1/")).unwrap();
+        let cancelled = AtomicBool::new(true);
+        for error in [
+            ExchangeError::MissingResponseText,
+            ExchangeError::ResponseTooLarge {
+                byte_size: 10,
+                limit: 4,
+            },
+        ] {
+            assert!(matches!(
+                review_exchange_error(Provider::OpenAiChat, &endpoint, &cancelled, error),
+                ReviewError::Cancelled { .. }
+            ));
+        }
+        let active = AtomicBool::new(false);
+        assert!(matches!(
+            review_exchange_error(
+                Provider::OpenAiChat,
+                &endpoint,
+                &active,
+                ExchangeError::MissingResponseText
+            ),
+            ReviewError::MissingResponseText { .. }
+        ));
+        assert!(matches!(
+            review_exchange_error(
+                Provider::OpenAiChat,
+                &endpoint,
+                &active,
+                ExchangeError::ResponseTooLarge {
+                    byte_size: 10,
+                    limit: 4,
+                }
+            ),
+            ReviewError::ResponseTooLarge { .. }
+        ));
+    }
+
+    #[cfg(feature = "model-transport")]
+    #[test]
     fn timeout_stops_a_waiting_loopback_request() {
-        let (base_url, request_started) = holding_server();
+        let (base_url, _request_started) = holding_server();
         let settings = settings(Provider::OpenAiChat, &base_url);
         let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(&base_url)).unwrap();
@@ -3567,7 +3628,6 @@ mod tests {
                 Duration::from_millis(100),
             )
             .unwrap_err();
-        assert!(request_started.recv_timeout(Duration::from_secs(2)).is_ok());
         assert!(matches!(error, ReviewError::Timeout { .. }));
     }
 

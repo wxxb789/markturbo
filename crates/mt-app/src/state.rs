@@ -51,7 +51,7 @@ use mt_core::{
     },
     settings::{Language, RecentTarget, RecentTargetKind, SettingsData, ThemePreference},
     translate::{
-        Scope, TranslationRequest,
+        Scope, TRANSLATION_REQUEST_TIMEOUT, TranslationRequest,
         provider::{PreparedTranslation, PreparedTranslationRequest, TranslationError},
     },
     usage::{ReviewDurationBucket, UsageAggregate, UsageEvent, UsageEventKind, UsageStore},
@@ -527,6 +527,7 @@ pub struct AppState {
     /// is dropped unread.
     revision_generation: Rc<Cell<u64>>,
     revision_cancellation: Rc<RefCell<Option<InFlightRevision>>>,
+    translation_cancellation: Rc<RefCell<Option<Arc<AtomicBool>>>>,
     /// Bumped by every context resolution and reset: only the latest
     /// resolution lands, so a slower one for the document that was active
     /// before cannot replace the chain of the one active now.
@@ -1190,6 +1191,7 @@ impl AppState {
             revision_context: Rc::new(RefCell::new(None)),
             revision_generation: Rc::new(Cell::new(0)),
             revision_cancellation: Rc::default(),
+            translation_cancellation: Rc::default(),
             context_generation: Rc::new(Cell::new(0)),
             pending_revision: Rc::new(RefCell::new(None)),
             pending_translation: Rc::new(RefCell::new(None)),

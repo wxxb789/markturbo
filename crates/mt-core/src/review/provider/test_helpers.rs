@@ -17,6 +17,7 @@ pub(super) fn empty_store() -> Arc<FakeCredentialStore> {
 
 /// Whether any object in `value` carries `key`; schema checks walk the
 /// parsed schema instead of scanning its serialized text.
+#[cfg(feature = "model-transport")]
 pub(super) fn contains_key(value: &serde_json::Value, key: &str) -> bool {
     match value {
         serde_json::Value::Object(object) => {
@@ -28,6 +29,7 @@ pub(super) fn contains_key(value: &serde_json::Value, key: &str) -> bool {
 }
 
 /// Whether any object in `value` maps `key` to exactly `expected`.
+#[cfg(feature = "model-transport")]
 pub(super) fn contains_key_value(
     value: &serde_json::Value,
     key: &str,
@@ -49,6 +51,7 @@ pub(super) fn contains_key_value(
 
 /// The frame with `path`, so a payload assertion names an entry instead of
 /// scanning the serialized body.
+#[cfg(feature = "model-transport")]
 pub(super) fn frame_with_path<'a>(
     payload: &'a serde_json::Value,
     path: &str,

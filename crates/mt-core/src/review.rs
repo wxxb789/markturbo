@@ -683,9 +683,15 @@ impl SkillPackageFile {
         match &self.payload {
             SkillFilePayload::Utf8 { content } => Cow::Borrowed(content.as_bytes()),
             SkillFilePayload::RawBinary { bytes, .. } => Cow::Borrowed(bytes),
-            SkillFilePayload::Binary { sha256 } => Cow::Owned(
-                crate::model::metadata_only_source_content(self.byte_size, sha256),
-            ),
+            SkillFilePayload::Binary { sha256 } => {
+                let canonical = crate::hex::decode::<32>(sha256)
+                    .map(|digest| crate::hex::encode(&digest))
+                    .unwrap_or_else(|| sha256.clone());
+                Cow::Owned(crate::model::metadata_only_source_content(
+                    self.byte_size,
+                    &canonical,
+                ))
+            }
         }
     }
 

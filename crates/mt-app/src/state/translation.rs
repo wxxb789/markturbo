@@ -98,17 +98,27 @@ impl AppState {
             language,
             crate::i18n::Key::ModelRequestWaiting,
         )));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *self.translation_cancellation.borrow_mut() = Some(Arc::clone(&cancelled));
         let target_for_request = target.clone();
         let state = self.clone();
         let generation = self.translation_generation.get_untracked();
         self.spawn_task(async move {
-            let result =
-                blocking(move || prepared.execute(authorization, &target_for_request)).await;
+            let result = blocking(move || {
+                prepared.execute_with(
+                    authorization,
+                    &target_for_request,
+                    &cancelled,
+                    TRANSLATION_REQUEST_TIMEOUT,
+                )
+            })
+            .await;
             if state.translation_generation.get_untracked() != generation {
                 // Withdrawn while the request was out: its answer is not this
                 // surface's to apply.
                 return;
             }
+            state.translation_cancellation.borrow_mut().take();
             state.translation_busy.set(false);
             match result {
                 Ok(Ok(translation)) => {
@@ -169,6 +179,9 @@ impl AppState {
     pub fn cancel_translation_in_flight(&self) {
         self.translation_generation
             .update(|generation| *generation += 1);
+        if let Some(cancelled) = self.translation_cancellation.borrow_mut().take() {
+            cancelled.store(true, Ordering::Release);
+        }
         self.translation_busy.set(false);
         self.notify_at(
             StatusSurface::Editor,
