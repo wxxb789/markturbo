@@ -32,9 +32,14 @@ pub const MAX_REVIEW_GENERATED_TEXT_BYTES: usize = 16 * 1024;
 /// Maximum UTF-8 byte length of one source quote retained by a Review.
 pub const MAX_REVIEW_SOURCE_QUOTE_BYTES: usize = 128 * 1024;
 /// Maximum source bytes represented by one Agent Skill file.
-pub const MAX_SKILL_FILE_BYTES: u64 = 512 * 1024;
+///
+/// The canonical limit lives in [`crate::model::AGENT_SKILL_MAX_FILE_BYTES`];
+/// this alias keeps the document-domain name without restating the number.
+pub const MAX_SKILL_FILE_BYTES: u64 = crate::model::AGENT_SKILL_MAX_FILE_BYTES as u64;
 /// Maximum source bytes represented by one Agent Skill package.
-pub const MAX_SKILL_PACKAGE_BYTES: u64 = 4 * 1024 * 1024;
+///
+/// The canonical limit lives in [`crate::model::AGENT_SKILL_MAX_TOTAL_BYTES`].
+pub const MAX_SKILL_PACKAGE_BYTES: u64 = crate::model::AGENT_SKILL_MAX_TOTAL_BYTES as u64;
 
 /// The kind of artifact the reviewer should understand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -286,13 +291,6 @@ impl ReviewScope {
 
     pub const fn is_selection(self) -> bool {
         matches!(self, Self::Selection { .. })
-    }
-
-    pub const fn selection_range(self) -> Option<ByteRange> {
-        match self {
-            Self::Selection { range, .. } => Some(range),
-            _ => None,
-        }
     }
 
     pub const fn missing_context(self) -> bool {
@@ -765,13 +763,6 @@ impl ReviewSource {
         Self::AgentSkillPackage { package }
     }
 
-    pub fn document_text(&self) -> Option<&str> {
-        match self {
-            Self::Document { text, .. } => Some(text),
-            Self::AgentSkillPackage { .. } => None,
-        }
-    }
-
     pub fn package(&self) -> Option<&SkillPackage> {
         match self {
             Self::Document { .. } => None,
@@ -964,10 +955,6 @@ impl ReviewRequest {
             _ => None,
         }
     }
-
-    pub fn is_current(&self, snapshot: SourceSnapshot) -> bool {
-        self.snapshot.matches(snapshot)
-    }
 }
 
 /// Inert prose supplied by a model.  It has no rendering or execution API.
@@ -1125,11 +1112,6 @@ impl ClarificationQuestion {
             priority,
             impact: None,
         }
-    }
-
-    pub fn with_impact(mut self, impact: impl Into<StructuredText>) -> Self {
-        self.impact = Some(impact.into());
-        self
     }
 }
 
@@ -1482,16 +1464,6 @@ pub enum ReviewStatus {
     Diagnostic,
 }
 
-impl ReviewStatus {
-    pub const fn is_stale(self) -> bool {
-        matches!(self, Self::Stale)
-    }
-
-    pub const fn is_diagnostic(self) -> bool {
-        matches!(self, Self::Diagnostic)
-    }
-}
-
 /// Diagnostics are status, not model content.  They are safe to show when no
 /// provider is configured or a response is cancelled, timed out, malformed,
 /// oversized, or unavailable.
@@ -1600,10 +1572,6 @@ impl ReviewResult {
             }
             _ => Err(ReviewValidationError::InvalidResultState),
         }
-    }
-
-    pub fn is_stale_against(&self, current: SourceSnapshot) -> bool {
-        !self.snapshot.matches(current)
     }
 
     /// Retain the same immutable output while changing only its application
@@ -1978,31 +1946,11 @@ fn sha256_matches(bytes: &[u8], expected: &str) -> bool {
     Sha256::digest(bytes).as_slice() == expected.as_slice()
 }
 
+/// Reuse the one package normalizer; anchors and inventory entries share the
+/// same rule, and only the error taxonomy differs.
 fn normalize_relative_path(raw: &str) -> Result<String, ReviewValidationError> {
-    if raw.is_empty() || raw.contains('\0') {
-        return Err(ReviewValidationError::AnchorPathNotNormalized);
-    }
-    let path = raw.replace('\\', "/");
-    if path.starts_with('/')
-        || path
-            .as_bytes()
-            .get(1)
-            .is_some_and(|character| *character == b':')
-    {
-        return Err(ReviewValidationError::AnchorPathNotNormalized);
-    }
-    let mut components = Vec::new();
-    for component in path.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => return Err(ReviewValidationError::AnchorPathNotNormalized),
-            component => components.push(component),
-        }
-    }
-    if components.is_empty() {
-        return Err(ReviewValidationError::AnchorPathNotNormalized);
-    }
-    Ok(components.join("/"))
+    crate::model::normalize_relative_path(raw)
+        .map_err(|_| ReviewValidationError::AnchorPathNotNormalized)
 }
 
 fn validate_skill_package_entries(

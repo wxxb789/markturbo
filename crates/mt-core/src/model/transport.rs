@@ -1,9 +1,12 @@
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use genai::adapter::AdapterKind;
+use genai::chat::{ChatOptions, ChatRequest, ChatStreamEvent, StreamChunk};
 use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, ModelIden, ServiceTarget};
+use smol::stream::StreamExt as _;
 
 use super::{EndpointIdentity, EndpointLocation, ModelConfig, Provider};
 
@@ -132,5 +135,216 @@ pub(crate) fn runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
             error.kind(),
             "model runtime unavailable",
         )),
+    }
+}
+
+/// A model target frozen before consent: endpoint, credential-bound client,
+/// provider and requested model never change once prepared.
+///
+/// Review, Revision and Translation all build this one value, so the three
+/// operations cannot drift in client selection or model identity.
+#[cfg(feature = "model-transport")]
+pub(crate) struct PreparedModel {
+    target: ServiceTarget,
+    client: Client,
+    provider: Provider,
+    endpoint: EndpointIdentity,
+    requested_model: String,
+}
+
+/// One bounded provider exchange outcome: the exact decoded text and the
+/// provider-reported model identity.
+#[cfg(feature = "model-transport")]
+pub(crate) struct ExchangeResponse {
+    pub(crate) text: String,
+    pub(crate) model_name: String,
+}
+
+/// The one content-free transport error every operation maps onto its own
+/// public taxonomy. It never carries source, credential or response content.
+#[cfg(feature = "model-transport")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExchangeError {
+    Cancelled,
+    Timeout,
+    TransportUnavailable,
+    RequestFailed { hint: &'static str },
+    MissingResponseText,
+    ResponseTooLarge { byte_size: usize, limit: usize },
+    MalformedResponse,
+}
+
+#[cfg(feature = "model-transport")]
+impl PreparedModel {
+    /// Build the runtime, proxy-policy client and credential-bound target once.
+    pub(crate) fn new(config: &ModelConfig, credential: &str) -> Result<Self, ()> {
+        runtime().map_err(|_| ())?;
+        let client = client_for_endpoint(config.endpoint())?.clone();
+        let target = service_target(config, credential);
+        Ok(Self {
+            target,
+            client,
+            provider: config.provider(),
+            endpoint: config.endpoint().clone(),
+            requested_model: config.model().to_owned(),
+        })
+    }
+
+    pub(crate) const fn provider(&self) -> Provider {
+        self.provider
+    }
+
+    pub(crate) fn endpoint(&self) -> &EndpointIdentity {
+        &self.endpoint
+    }
+
+    /// The model identity requested by the user; never the response identity.
+    pub(crate) fn requested_model(&self) -> &str {
+        &self.requested_model
+    }
+
+    /// One exchange over the frozen target. `stream` selects incremental
+    /// reassembly; `response_byte_limit` caps the decoded text either way.
+    pub(crate) fn exchange(
+        &self,
+        request: ChatRequest,
+        options: ChatOptions,
+        stream: bool,
+        cancelled: &AtomicBool,
+        timeout: Duration,
+        response_byte_limit: usize,
+    ) -> Result<ExchangeResponse, ExchangeError> {
+        if stream {
+            self.exchange_stream(request, options, cancelled, timeout, response_byte_limit)
+        } else {
+            self.exchange_once(request, options, cancelled, timeout, response_byte_limit)
+        }
+    }
+
+    fn exchange_once(
+        &self,
+        request: ChatRequest,
+        options: ChatOptions,
+        cancelled: &AtomicBool,
+        timeout: Duration,
+        response_byte_limit: usize,
+    ) -> Result<ExchangeResponse, ExchangeError> {
+        let future = self
+            .client
+            .exec_chat(self.target.clone(), request, Some(&options));
+        let result = runtime()
+            .map_err(|_| ExchangeError::TransportUnavailable)?
+            .block_on(async {
+                tokio::time::timeout(timeout, async {
+                    tokio::select! {
+                        response = future => response.map_err(|error| ExchangeError::RequestFailed {
+                            hint: request_failure_hint(&error),
+                        }),
+                        _ = wait_for_cancel(cancelled) => Err(ExchangeError::Cancelled),
+                    }
+                })
+                .await
+            });
+        let response = match result {
+            Ok(response) => response?,
+            Err(_) => return Err(ExchangeError::Timeout),
+        };
+        let model_name = response.provider_model_iden.model_name.to_string();
+        let text = response
+            .into_first_text()
+            .ok_or(ExchangeError::MissingResponseText)?;
+        if text.len() > response_byte_limit {
+            return Err(ExchangeError::ResponseTooLarge {
+                byte_size: text.len(),
+                limit: response_byte_limit,
+            });
+        }
+        Ok(ExchangeResponse { text, model_name })
+    }
+
+    fn exchange_stream(
+        &self,
+        request: ChatRequest,
+        options: ChatOptions,
+        cancelled: &AtomicBool,
+        timeout: Duration,
+        response_byte_limit: usize,
+    ) -> Result<ExchangeResponse, ExchangeError> {
+        let future = self
+            .client
+            .exec_chat_stream(self.target.clone(), request, Some(&options));
+        let result = runtime()
+            .map_err(|_| ExchangeError::TransportUnavailable)?
+            .block_on(async {
+                tokio::time::timeout(timeout, async {
+                    let response = tokio::select! {
+                        response = future => response.map_err(|error| ExchangeError::RequestFailed {
+                            hint: request_failure_hint(&error),
+                        })?,
+                        _ = wait_for_cancel(cancelled) => return Err(ExchangeError::Cancelled),
+                    };
+                    let model_name = response.model_iden.model_name.to_string();
+                    let mut stream = response.stream;
+                    let mut text = String::new();
+                    loop {
+                        let event = tokio::select! {
+                            value = stream.next() => value,
+                            _ = wait_for_cancel(cancelled) => {
+                                return Err(ExchangeError::Cancelled);
+                            }
+                        };
+                        match event {
+                            Some(Ok(ChatStreamEvent::Start)) => {}
+                            Some(Ok(ChatStreamEvent::Chunk(StreamChunk { content }))) => {
+                                let next_len = text.len().checked_add(content.len()).ok_or(
+                                    ExchangeError::ResponseTooLarge {
+                                        byte_size: usize::MAX,
+                                        limit: response_byte_limit,
+                                    },
+                                )?;
+                                if next_len > response_byte_limit {
+                                    return Err(ExchangeError::ResponseTooLarge {
+                                        byte_size: next_len,
+                                        limit: response_byte_limit,
+                                    });
+                                }
+                                text.push_str(&content);
+                            }
+                            Some(Ok(ChatStreamEvent::End(_))) => break,
+                            None => {
+                                return Err(ExchangeError::RequestFailed {
+                                    hint: "the streaming response ended before completion",
+                                });
+                            }
+                            Some(Ok(ChatStreamEvent::ReasoningChunk(_)))
+                            | Some(Ok(ChatStreamEvent::ThoughtSignatureChunk(_))) => {}
+                            Some(Ok(ChatStreamEvent::ToolCallChunk(_))) => {
+                                return Err(ExchangeError::MalformedResponse);
+                            }
+                            Some(Err(_)) => {
+                                return Err(ExchangeError::RequestFailed {
+                                    hint: "the streaming response was interrupted",
+                                });
+                            }
+                        }
+                    }
+                    if text.is_empty() {
+                        return Err(ExchangeError::MissingResponseText);
+                    }
+                    Ok(ExchangeResponse { text, model_name })
+                })
+                .await
+            });
+        match result {
+            Ok(response) => response,
+            Err(_) => Err(ExchangeError::Timeout),
+        }
+    }
+}
+
+#[cfg(feature = "model-transport")]
+async fn wait_for_cancel(cancelled: &AtomicBool) {
+    while !cancelled.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
