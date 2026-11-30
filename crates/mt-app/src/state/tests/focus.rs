@@ -40,9 +40,7 @@ fn DocumentViewFocusProbe() -> impl IntoElement {
                 .test_id("document-view-block")
                 .focusable(false)
                 .on_press(move |_: &PressEvent| {
-                    block_state
-                        .review_consent
-                        .set(Some(SharedString::from("waiting")));
+                    block_state.show_bare_consent_for_test(RequestKind::Review, "waiting");
                     block_view.blur();
                     block_state.focus_editor();
                 })

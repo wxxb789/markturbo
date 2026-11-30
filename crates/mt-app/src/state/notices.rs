@@ -132,8 +132,7 @@ impl AppState {
         self.status_surface.set(surface);
         self.status_error.set(kind == StatusKind::Error);
         self.status_held.set(kind != StatusKind::Success);
-        self.status_generation
-            .set(self.status_generation.get_untracked().wrapping_add(1));
+        self.status_generation.begin();
         self.status.set(message);
     }
 
@@ -177,8 +176,7 @@ impl AppState {
         action: UndoNotice,
     ) {
         self.commit_pending_undo();
-        let generation = self.undo_generation.get().wrapping_add(1);
-        self.undo_generation.set(generation);
+        let ticket = self.undo_generation.begin();
         self.pending_undo.borrow_mut().replace(action.clone());
         let language = self.settings.get().language;
         self.publish(
@@ -189,7 +187,7 @@ impl AppState {
         let state = self.clone();
         self.spawn_task(async move {
             timer(Duration::from_millis(crate::ui::motion::UNDO_HOLD_MS)).await;
-            if state.undo_generation.get() == generation {
+            if state.undo_generation.accepts(ticket) {
                 state.commit_pending_undo();
             }
         });
@@ -202,7 +200,7 @@ impl AppState {
         };
         match (action.reverse)() {
             Ok(()) => {
-                self.undo_generation.update(|generation| generation + 1);
+                self.undo_generation.supersede();
                 let language = self.settings.get().language;
                 let surface = self.undo_surface();
                 self.publish(
@@ -222,7 +220,7 @@ impl AppState {
     }
 
     pub(super) fn commit_pending_undo(&self) {
-        self.undo_generation.update(|generation| generation + 1);
+        self.undo_generation.supersede();
         let Some(action) = self.pending_undo.borrow_mut().take() else {
             return;
         };
@@ -232,14 +230,12 @@ impl AppState {
         let shown = self.status.get_untracked();
         if shown.text_fn.is_some() {
             self.status.set(StatusMessage::default());
-            self.status_generation
-                .set(self.status_generation.get_untracked().wrapping_add(1));
+            self.status_generation.begin();
         } else if shown.action.is_some() {
             self.status.update(|message| message.action = None);
-            self.status_generation
-                .set(self.status_generation.get_untracked().wrapping_add(1));
+            self.status_generation.begin();
         }
-        if self.review_wait_notice.get() && !self.review_busy_elsewhere.get_untracked() {
+        if self.review_wait_notice.get() && !self.review_busy_elsewhere() {
             self.clear_review_wait_notice();
         }
     }

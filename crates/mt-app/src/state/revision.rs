@@ -67,8 +67,8 @@ impl AppState {
     /// happens once the text changed since the Review: the Review describes
     /// text that is gone, and Review again is the only next step.
     pub fn start_revision(&self) {
-        if self.revision_cancellation.borrow().is_some() {
-            if self.revision_busy_elsewhere.get_untracked() {
+        if self.revision_request.in_flight() {
+            if self.revision_busy_elsewhere() {
                 self.notify_at(
                     StatusSurface::Review,
                     StatusKind::Info,
@@ -154,21 +154,20 @@ impl AppState {
             }
         };
         self.revision_status.set(None);
-        self.revision_consent.set(Some(SharedString::from(
-            crate::i18n::model_request_disclosure(settings.language, bound.disclosure()),
-        )));
+        let disclosure = SharedString::from(crate::i18n::model_request_disclosure(
+            settings.language,
+            bound.disclosure(),
+        ));
         let manifest = self.revision_manifest_of(&bound, tab_id);
-        self.revision_manifest.set(Some(manifest));
-        *self.pending_revision.borrow_mut() = Some((tab_id, bound));
+        self.pending_consent.set(Some(PendingConsent::revision(
+            tab_id, bound, disclosure, manifest,
+        )));
     }
 
     /// Withdraw the waiting Revision consent: the card is modal, one at a
     /// time, so no transport is out beside it.
     pub fn cancel_revision(&self) {
-        if self.pending_revision.borrow_mut().take().is_some() {
-            self.revision_consent.set(None);
-            self.revision_manifest.set(None);
-        }
+        self.cancel_pending_consent_of(RequestKind::Revision);
     }
 
     /// Withdraw the Revision request the tab on screen owns: its transport
@@ -186,47 +185,35 @@ impl AppState {
 
     pub(super) fn cancel_revision_owned_by(&self, tab_id: u64) {
         if self
-            .pending_revision
-            .borrow()
-            .as_ref()
-            .is_some_and(|(owner, _)| *owner == tab_id)
+            .with_pending_revision(|owner, _| owner == tab_id)
+            .unwrap_or(false)
         {
-            *self.pending_revision.borrow_mut() = None;
-            self.revision_consent.set(None);
-            self.revision_manifest.set(None);
+            self.take_pending_revision();
         }
-        let in_flight = self
-            .revision_cancellation
-            .borrow()
-            .as_ref()
-            .is_some_and(|(owner, _)| *owner == tab_id);
-        if !in_flight {
+        if self.revision_request.owner() != Some(tab_id) {
             return;
         }
-        self.revision_generation
-            .set(self.revision_generation.get().wrapping_add(1));
-        if let Some((_, cancelled)) = self.revision_cancellation.borrow_mut().take() {
+        if let Some(cancelled) = self.revision_request.cancel() {
             cancelled.store(true, Ordering::Release);
             if self.status_surface.get_untracked() == StatusSurface::Review {
                 self.clear_status();
             }
         }
-        self.refresh_revision_busy();
     }
 
     /// Send the prepared Revision after one-shot consent, then expose the
     /// validated hunks for explicit per-change approval.
     pub fn send_revision(&self) {
-        let Some((tab_id, bound)) = self.pending_revision.borrow_mut().take() else {
+        let Some((pending, tab_id, bound)) = self.take_pending_revision() else {
             return;
         };
         let language = self.settings.get().language;
-        let generation = self.revision_generation.get();
         let disclosure = bound.disclosure().clone();
         let mut consent = ConsentCapability::from_decision(&disclosure, ConsentDecision::Approve);
         let authorization = match bound.authorize(&mut consent) {
             Ok(authorization) => authorization,
             Err(error) => {
+                self.restore_pending_card(pending);
                 self.set_revision_status(
                     flow_copy::failed(flow_copy::S::RevisionConsentRejected, language, &error),
                     true,
@@ -234,11 +221,10 @@ impl AppState {
                 return;
             }
         };
-        self.revision_consent.set(None);
-        self.revision_manifest.set(None);
         let cancelled = Arc::new(AtomicBool::new(false));
-        *self.revision_cancellation.borrow_mut() = Some((tab_id, Arc::clone(&cancelled)));
-        self.refresh_revision_busy();
+        let ticket = self
+            .revision_request
+            .begin(tab_id, Some(Arc::clone(&cancelled)));
         for answer in bound.answers().as_slice() {
             if matches!(answer, RevisionAnswer::Answered(_)) {
                 self.record_usage(UsageEvent::ClarificationAnswered);
@@ -252,11 +238,10 @@ impl AppState {
                     .map_err(RevisionExecutionError::into_revision_error)
             })
             .await;
-            if state.revision_generation.get() != generation {
+            if !state.revision_request.owns(ticket) {
                 return;
             }
-            state.revision_cancellation.borrow_mut().take();
-            state.refresh_revision_busy();
+            state.revision_request.finish(ticket);
             match result {
                 Ok(Ok(transport)) => state.present_revision_for(tab_id, transport.into_proposal()),
                 Ok(Err(error)) => {
@@ -293,30 +278,6 @@ impl AppState {
         if let Some(tab_id) = self.active.get() {
             self.present_revision_for(tab_id, proposal);
         }
-    }
-
-    /// Arm `tab_id`'s Revision as in flight for a probe: the projection and
-    /// the per-tab cancel paths then read a real owner, with no provider.
-    #[cfg(test)]
-    pub(crate) fn arm_revision_in_flight(&self, tab_id: u64) {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        *self.revision_cancellation.borrow_mut() = Some((tab_id, cancelled));
-        self.refresh_revision_busy();
-    }
-
-    /// Take `tab_id`'s Revision out of flight for a probe, as its task would
-    /// when the answer lands.
-    #[cfg(test)]
-    pub(crate) fn finish_revision_in_flight(&self, tab_id: u64) {
-        let owned = self
-            .revision_cancellation
-            .borrow()
-            .as_ref()
-            .is_some_and(|(owner, _)| *owner == tab_id);
-        if owned {
-            self.revision_cancellation.borrow_mut().take();
-        }
-        self.refresh_revision_busy();
     }
 
     /// Show a validated proposal for per-change decisions: its hunks in the

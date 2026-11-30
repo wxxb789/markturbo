@@ -121,18 +121,17 @@ fn RevisionPerTabProbe() -> impl IntoElement {
         });
     state.start_revision();
     let (output_a, answer_is_a, disclosed) = {
-        let bound = state.pending_revision.borrow();
-        match bound.as_ref() {
-            Some((_, bound)) => {
-                let answer_is_a = bound.answers().as_slice().first().is_some_and(
-                    |answer| matches!(answer, RevisionAnswer::Answered(text) if text == "A answer"),
-                );
-                (
-                    bound.review_output().understood_intent.stated_goal.as_str() == "A goal",
-                    answer_is_a,
-                    state.revision_consent.get().is_some(),
-                )
-            }
+        let read = state.with_pending_revision(|_, bound| {
+            let answer_is_a = bound.answers().as_slice().first().is_some_and(
+                |answer| matches!(answer, RevisionAnswer::Answered(text) if text == "A answer"),
+            );
+            (
+                bound.review_output().understood_intent.stated_goal.as_str() == "A goal",
+                answer_is_a,
+            )
+        });
+        match read {
+            Some((output_a, answer_is_a)) => (output_a, answer_is_a, state.consent_open()),
             None => (false, false, false),
         }
     };
@@ -252,7 +251,7 @@ fn StaleRevisionProbe() -> impl IntoElement {
             tab.revision.update(|revision| *revision += 1);
         }
         state.start_revision();
-        state.revision_consent.get().is_some() || state.revision_status.get().is_some()
+        state.consent_open() || state.revision_status.get().is_some()
     };
     *PREPARED.lock().expect("the outcome") = Some((prepared(false), prepared(true)));
     view()

@@ -1011,7 +1011,7 @@ fn RevisionAcrossDocuments() -> impl IntoElement {
     let approve = state.clone();
     let review_view = state.review_view;
     let hunks = state.revision_hunks;
-    let busy = state.revision_busy;
+    let busy_state = state.clone();
     let tabs = state.tabs;
     view()
         .flex_col()
@@ -1041,7 +1041,9 @@ fn RevisionAcrossDocuments() -> impl IntoElement {
                 .unwrap_or_default()
         }))
         .child(text(move || format!("Hunks: {}", hunks.get().len())))
-        .child(text(move || format!("Busy: {}", busy.get())))
+        .child(text(move || {
+            format!("Busy: {}", busy_state.revision_busy())
+        }))
         .child(text(move || format!("Tabs: {}", tabs.get().len())))
         .child(text(move || {
             format!("Active: {}", state.active.get().unwrap_or_default())

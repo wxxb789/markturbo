@@ -121,15 +121,6 @@ impl AppState {
         self.settings_open.get() || self.guard.get().is_some() || self.consent_open()
     }
 
-    /// Whether a consent card is waiting. While one is open it is modal in
-    /// full: the room's shortcuts are inert, no background result moves the
-    /// keyboard, and the card's own handlers are the only ones that act.
-    pub fn consent_open(&self) -> bool {
-        self.review_consent.get().is_some()
-            || self.revision_consent.get().is_some()
-            || self.translation_consent.get().is_some()
-    }
-
     fn retry_document_focus(&self, active: u64, frames_left: u8) {
         let reading = crate::ui::shell::shows_full_preview(self);
         let focused = if reading {

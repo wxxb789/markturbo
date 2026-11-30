@@ -73,8 +73,10 @@ pub(crate) mod drop;
 pub(crate) mod flow_copy;
 mod focus;
 mod guard;
+mod manifest;
 mod notices;
 mod recovery;
+mod request;
 mod review;
 mod revision;
 mod revision_ledger;
@@ -84,6 +86,9 @@ mod translation;
 mod view;
 mod workspace;
 
+#[cfg(test)]
+pub(crate) use request::RequestPhase;
+pub(crate) use request::{PendingConsent, RequestKind, RequestSlot, Ticket, TicketSlot};
 use revision_ledger::{LedgerRefusal, RevisionLedger};
 
 static FIRST_LAUNCH_CHECKED: AtomicBool = AtomicBool::new(false);
@@ -220,11 +225,11 @@ pub struct Tab {
     watch: Rc<RefCell<WatchIdentity>>,
     /// The latest Reload this tab asked for: an older request's answer that
     /// comes back later writes nothing.
-    reload: Rc<Cell<u64>>,
+    reload: TicketSlot,
     /// Advanced by every path that moves this tab's disk baseline: a save, a
     /// confirmation's overwrite, an adoption, or a disk event. A pending read
     /// or confirmation from an older baseline never commits.
-    disk_generation: Rc<Cell<u64>>,
+    disk_generation: TicketSlot,
     /// The resolved target the latest disk read saw when it differed from the
     /// adopted identity, normalized. A dirty tab's retargeted link keeps this
     /// target watched until the conflict resolves.
@@ -256,13 +261,13 @@ impl PartialEq for Tab {
     }
 }
 
-/// One folder open's request token and the "Opening folder…" status it wrote,
+/// One folder open's request ticket and the "Opening folder…" status it wrote,
 /// so a cancelled open clears a notice that is still its own and never the
 /// newer open's.
 #[derive(Clone, Copy)]
 struct FolderOpenRequest {
-    token: u64,
-    status_generation: u64,
+    ticket: Ticket,
+    status: Ticket,
 }
 
 /// A mounted source editor's handle and the tab it edits.
@@ -351,8 +356,6 @@ impl StatusMessage {
     }
 }
 
-type InFlightRevision = (u64, Arc<AtomicBool>);
-
 struct PendingCredentialRemoval {
     target: String,
     captured: Option<ResolvedCredential>,
@@ -373,7 +376,7 @@ pub struct AppState {
     pub(crate) status_error: Signal<bool>,
     /// Distinguishes notifications even when their text is identical, so an
     /// older fade cannot clear a newer status line.
-    pub(crate) status_generation: Signal<u64>,
+    pub(crate) status_generation: TicketSlot,
     /// Whether the status line's message holds until the next one (an error,
     /// a refusal, a wait) rather than fading after a moment (something done).
     /// Write both through [`AppState::notify`] and [`AppState::notify_held`].
@@ -382,7 +385,6 @@ pub struct AppState {
     pub search_results: Signal<Vec<SearchHit>>,
     pub search_ran: Signal<bool>,
     pub search_truncated: Signal<bool>,
-    pub search_busy: Signal<bool>,
     pub(crate) palette_open: Signal<bool>,
     /// The Settings page's scroll offset: a language or layout rebuild
     /// restores it instead of snapping back to the top.
@@ -407,7 +409,7 @@ pub struct AppState {
     /// again; the settings page is the only reader.
     pub(crate) settings_credential_status: Signal<Option<(CredentialStatusKey, CredentialStatus)>>,
     pending_undo: Rc<RefCell<Option<UndoNotice>>>,
-    undo_generation: Rc<Cell<u64>>,
+    undo_generation: TicketSlot,
     credential_removal_pending: Rc<RefCell<Option<PendingCredentialRemoval>>>,
     settings_base_url_saved: Rc<RefCell<String>>,
     pub usage_counts: Signal<UsageAggregate>,
@@ -417,18 +419,19 @@ pub struct AppState {
     pub context_resolved: Signal<Option<ResolvedContext>>,
     pub context_selected: Signal<Vec<usize>>,
     pub context_error: Signal<Option<SharedString>>,
-    pub context_busy: Signal<bool>,
+    /// The one Effective Agent Context resolution in flight.
+    pub(crate) context_request: RequestSlot<()>,
     pub harness_skills: Signal<Vec<Skill>>,
     pub harness_instructions: Signal<Vec<Instruction>>,
     pub review_open: Signal<bool>,
-    pub review_consent: Signal<Option<SharedString>>,
-    /// The waiting Review consent's structured disclosure and manifest.
-    pub review_manifest: Signal<Option<OutboundConsent>>,
+    /// The one model request waiting for consent — Review, Revision or
+    /// Translation. At most one waits: the card is modal, and the kind is
+    /// the value's own.
+    pub(crate) pending_consent: Signal<Option<PendingConsent>>,
+    /// The one Review request in flight, with the tab and source revision
+    /// its result binds to.
+    pub(crate) review_request: RequestSlot<ReviewOrigin>,
     pub review_view: Signal<Option<ReviewView>>,
-    pub review_busy: Signal<bool>,
-    /// A Review is in flight on a tab other than the active one: the room's
-    /// Review entry points wait for it and say why.
-    pub review_busy_elsewhere: Signal<bool>,
     // Whether the shown status line is the Review wait notice, so a freed
     // Review slot clears exactly that notice and no newer one.
     review_wait_notice: Rc<Cell<bool>>,
@@ -439,32 +442,18 @@ pub struct AppState {
     /// Why the last Review attempt could not be prepared, when it could not:
     /// the field explains it and offers Settings. `None` normally.
     pub review_unavailable: Signal<Option<ReviewUnavailable>>,
-    /// Which Review an in-flight request belongs to. Bumped when a review is
-    /// prepared and when one is withdrawn: a task whose generation is stale
-    /// writes nothing, so a cancelled (or replaced) run can never show its
-    /// result.
-    pub review_generation: Signal<u64>,
-    pub translation_busy: Signal<bool>,
-    /// Which Translation an in-flight request belongs to: bumped when one is
-    /// withdrawn, so its late answer is discarded, never applied.
-    pub translation_generation: Signal<u64>,
-    pub translation_consent: Signal<Option<SharedString>>,
-    /// The waiting Translation consent's structured disclosure and manifest.
-    pub translation_manifest: Signal<Option<OutboundConsent>>,
+    /// The one Translation request in flight; its result binds to the tab
+    /// its task captured.
+    pub(crate) translation_request: RequestSlot<()>,
     /// Whether the mounted source editor holds the keyboard focus: background
     /// results must not steal it ([`ReviewView`] arrival).
     pub source_editor_focused: Signal<bool>,
     pub revision_questions: Signal<Vec<RevisionQuestionView>>,
-    pub revision_consent: Signal<Option<SharedString>>,
-    /// The waiting Revision consent's structured disclosure and manifest.
-    pub revision_manifest: Signal<Option<OutboundConsent>>,
     pub revision_hunks: Signal<Vec<RevisionHunkView>>,
     pub revision_status: Signal<Option<SharedString>>,
     pub(crate) revision_status_error: Signal<bool>,
-    pub revision_busy: Signal<bool>,
-    /// A Revision is in flight on a tab other than the active one: another
-    /// tab's `Prepare revision` waits for it and says why.
-    pub revision_busy_elsewhere: Signal<bool>,
+    /// The one Revision request in flight and the tab its answer will write.
+    pub(crate) revision_request: RequestSlot<u64>,
     /// How many hunks the last `Done` discarded undecided (never written);
     /// zero when there is nothing to report.
     pub revision_not_applied: Signal<usize>,
@@ -485,8 +474,6 @@ pub struct AppState {
     owner: Owner,
     vault: CredentialVault,
     usage: Rc<RefCell<UsageStore>>,
-    pending_review: Rc<RefCell<Option<PreparedDocumentReviewRequest>>>,
-    review_origin: Rc<RefCell<Option<ReviewOrigin>>>,
     /// The non-empty source selection captured, as byte offsets into the
     /// frozen text, when the waiting Review consent was prepared: the
     /// `Selection` scope the card may switch to. `None` offers no selection.
@@ -495,11 +482,6 @@ pub struct AppState {
     /// Its selection is read live when a Review is prepared. A hidden
     /// editor or one mounted for another tab supplies no selection.
     source_editor: Rc<Cell<Option<SourceEditor>>>,
-    /// The tab a sent Review request belongs to, until its answer lands or
-    /// the request stops mattering (replaced or withdrawn). It outlives the
-    /// tab being on screen: switching tabs must not drop an answer nobody
-    /// has read yet.
-    review_in_flight: Rc<RefCell<Option<ReviewOrigin>>>,
     review_binding: Rc<RefCell<Option<ReviewOrigin>>>,
     /// Finished Review results by tab: switching tabs shows the tab's own
     /// result, and an answer that arrives for a background tab never replaces
@@ -522,17 +504,6 @@ pub struct AppState {
     /// normally): a failure on one tab is not shown on another.
     review_unavailable_tabs: Rc<RefCell<HashMap<u64, ReviewUnavailable>>>,
     revision_context: Rc<RefCell<Option<RevisionContext>>>,
-    /// Bumped whenever the revision context is replaced or reset: a Revision
-    /// answer sent under an older generation belongs to no live proposal and
-    /// is dropped unread.
-    revision_generation: Rc<Cell<u64>>,
-    revision_cancellation: Rc<RefCell<Option<InFlightRevision>>>,
-    /// Bumped by every context resolution and reset: only the latest
-    /// resolution lands, so a slower one for the document that was active
-    /// before cannot replace the chain of the one active now.
-    context_generation: Rc<Cell<u64>>,
-    pending_revision: Rc<RefCell<Option<(u64, PreparedRevisionRequest)>>>,
-    pending_translation: Rc<RefCell<Option<PendingTranslation>>>,
     /// Where the live proposal's hunks sit in its tab's text: the one
     /// authority that writes an accepted change, or takes one back.
     revision_ledger: Rc<RefCell<Option<RevisionLedger>>>,
@@ -554,13 +525,13 @@ pub struct AppState {
     palette_view: Rc<Cell<Option<ElementRef>>>,
     /// The latest folder open's request token: a slower earlier scan must
     /// not commit its root, files, context, recents or status.
-    folder_request: Rc<Cell<u64>>,
-    /// The latest search's request token: a slower earlier walk must not
+    folder_request: TicketSlot,
+    /// The latest search's request slot: a slower earlier walk must not
     /// commit its results over a newer query, nor refill a cleared palette.
-    search_request: Rc<Cell<u64>>,
+    search_request: RequestSlot<()>,
     // Shared by the watcher's refresh and Save As: a slower earlier scan of
     // either kind must not commit its entries over a newer one.
-    tree_refresh: Rc<Cell<u64>>,
+    tree_refresh: TicketSlot,
     // The root watch going live re-scans the tree; a document-directory
     // watch-set change re-checks open tabs once their watches are live.
     watcher_generations: Rc<Cell<(u64, u64)>>,
@@ -575,10 +546,10 @@ pub struct AppState {
     /// What a file drag hovering over the window offers; `None` when none is.
     /// The drop screen draws it.
     pub drop_offer: Signal<Option<drop::DropOffer>>,
-    /// The document whose disk version was adopted last, with a generation:
+    /// The document whose disk version was adopted last, with a ticket:
     /// the source editor plays its slip once per new marker.
-    pub reload_slip: Signal<Option<(u64, u64)>>,
-    slip_generation: Rc<Cell<u64>>,
+    pub(crate) reload_slip: Signal<Option<(u64, Ticket)>>,
+    slip_generation: TicketSlot,
     #[cfg(test)]
     pub(crate) focus_last: Signal<Option<FocusTarget>>,
     next_id: Rc<Cell<u64>>,
@@ -616,16 +587,20 @@ impl TrackCurve {
     }
 }
 
-/// A track's generation is owned by its surface; a retarget reads the last
+/// A track's ticket is owned by its surface; a retarget reads the last
 /// published ratio, and a pending frame from the old target cannot write it.
-#[derive(Clone, Default)]
-pub(crate) struct TrackTween(Rc<Cell<u64>>);
+#[derive(Clone)]
+pub(crate) struct TrackTween(TicketSlot);
+
+impl Default for TrackTween {
+    fn default() -> Self {
+        Self(TicketSlot::new())
+    }
+}
 
 impl TrackTween {
-    fn cancel(&self) -> u64 {
-        let next = self.0.get().wrapping_add(1);
-        self.0.set(next);
-        next
+    fn cancel(&self) -> Ticket {
+        self.0.supersede()
     }
 
     pub(crate) fn set_now(&self, value: Signal<f32>, target: f32) {
@@ -657,7 +632,7 @@ impl TrackTween {
 struct TrackFrames {
     owner: Owner,
     tween: TrackTween,
-    generation: u64,
+    generation: Ticket,
     value: Signal<f32>,
     from: f32,
     target: f32,
@@ -670,7 +645,7 @@ impl TrackFrames {
         let owner = self.owner;
         owner.run(|| {
             request_animation_frame(move |at| {
-                if self.tween.0.get() != self.generation {
+                if !self.tween.0.accepts(self.generation) {
                     return;
                 }
                 let elapsed = at.saturating_duration_since(self.start).as_secs_f32() * 1000.0;
@@ -901,7 +876,7 @@ struct RevisionContext {
 
 /// The tab and source state a prepared Review belongs to.
 #[derive(Clone, Copy)]
-struct ReviewOrigin {
+pub(crate) struct ReviewOrigin {
     tab_id: u64,
     snapshot: SourceSnapshot,
 }
@@ -1109,7 +1084,7 @@ impl AppState {
             sidebar_overlay: signal(false),
             view_track: signal(chosen_pane.view().stop()),
             status: signal(status),
-            status_generation: signal(0_u64),
+            status_generation: TicketSlot::new(),
             status_held: signal(notice.is_some()),
             status_surface: signal(StatusSurface::Editor),
             status_error: signal(notice.is_some()),
@@ -1117,7 +1092,6 @@ impl AppState {
             search_results: signal(Vec::new()),
             search_ran: signal(false),
             search_truncated: signal(false),
-            search_busy: signal(false),
             palette_open: signal(false),
             main_window: Rc::new(RefCell::new(None)),
             title_menu_open: signal(false),
@@ -1129,7 +1103,7 @@ impl AppState {
             settings_credential_revision: signal(0_u64),
             settings_credential_status: signal(None),
             pending_undo: Rc::new(RefCell::new(None)),
-            undo_generation: Rc::new(Cell::new(0)),
+            undo_generation: TicketSlot::new(),
             credential_removal_pending: Rc::new(RefCell::new(None)),
             settings_base_url_saved,
             usage_counts: signal(UsageAggregate::default()),
@@ -1139,48 +1113,36 @@ impl AppState {
             context_resolved: signal(None),
             context_selected: signal(Vec::new()),
             context_error: signal(None),
-            context_busy: signal(false),
+            context_request: RequestSlot::new(),
             harness_skills: signal(Vec::new()),
             harness_instructions: signal(Vec::new()),
             review_open: signal(false),
-            review_consent: signal(None),
-            review_manifest: signal(None),
+            pending_consent: signal_with(None, SignalEquals::Never),
             review_view: signal(None),
-            review_busy: signal(false),
-            review_busy_elsewhere: signal(false),
+            review_request: RequestSlot::new(),
             review_wait_notice: Rc::new(Cell::new(false)),
             document_focus: signal(DocumentFocus::default()),
             review_unavailable: signal(None),
-            translation_busy: signal(false),
-            translation_generation: signal(0),
-            translation_consent: signal(None),
-            translation_manifest: signal(None),
+            translation_request: RequestSlot::new(),
             source_editor_focused: signal(false),
             revision_questions: signal(Vec::new()),
-            revision_consent: signal(None),
-            revision_manifest: signal(None),
             revision_hunks: signal(Vec::new()),
             revision_status: signal(None),
             revision_status_error: signal(false),
-            revision_busy: signal(false),
-            revision_busy_elsewhere: signal(false),
+            revision_request: RequestSlot::new(),
             revision_not_applied: signal(0),
             vault,
-            review_generation: signal(0),
             guard: signal(None),
             conflict_compare: signal(None),
             conflict_difference: signal(0),
             conflict_disks: signal(Vec::new()),
             companion_font: crate::ui::fonts::Companion::new(),
             usage: Rc::new(RefCell::new(usage)),
-            pending_review: Rc::new(RefCell::new(None)),
-            review_origin: Rc::new(RefCell::new(None)),
             review_selection: Rc::new(Cell::new(None)),
             source_editor: Rc::new(Cell::new(None)),
             document_view: Rc::new(Cell::new(None)),
             reading_view: Rc::new(Cell::new(None)),
             pending_editor_focus: Rc::new(Cell::new(None)),
-            review_in_flight: Rc::new(RefCell::new(None)),
             review_binding: Rc::new(RefCell::new(None)),
             review_views: Rc::new(RefCell::new(HashMap::new())),
             review_bindings: Rc::new(RefCell::new(HashMap::new())),
@@ -1188,11 +1150,6 @@ impl AppState {
             revision_sessions: Rc::new(RefCell::new(HashMap::new())),
             review_unavailable_tabs: Rc::new(RefCell::new(HashMap::new())),
             revision_context: Rc::new(RefCell::new(None)),
-            revision_generation: Rc::new(Cell::new(0)),
-            revision_cancellation: Rc::default(),
-            context_generation: Rc::new(Cell::new(0)),
-            pending_revision: Rc::new(RefCell::new(None)),
-            pending_translation: Rc::new(RefCell::new(None)),
             review_snapshot: Rc::new(RefCell::new(None)),
             revision_ledger: Rc::new(RefCell::new(None)),
             recovery,
@@ -1205,15 +1162,15 @@ impl AppState {
             compare_view: Rc::new(Cell::new(None)),
             palette_view: Rc::new(Cell::new(None)),
             settings_scroll_offset: Rc::new(Cell::new(0.0)),
-            folder_request: Rc::new(Cell::new(0)),
-            search_request: Rc::new(Cell::new(0)),
-            tree_refresh: Rc::new(Cell::new(0)),
+            folder_request: TicketSlot::new(),
+            search_request: RequestSlot::new(),
+            tree_refresh: TicketSlot::new(),
             watcher_generations: Rc::new(Cell::new((0, 0))),
             watcher: Rc::new(RefCell::new(None)),
             watcher_issue: signal(None),
             drop_offer: signal(None),
             reload_slip: signal(None),
-            slip_generation: Rc::new(Cell::new(0)),
+            slip_generation: TicketSlot::new(),
             #[cfg(test)]
             focus_last: signal(None),
             next_id: Rc::new(Cell::new(1)),
@@ -1272,8 +1229,6 @@ impl AppState {
             self.load_review_result(id);
             self.load_revision_session(id);
             self.load_review_unavailable(id);
-            self.refresh_review_busy();
-            self.refresh_revision_busy();
         }
         if changed && self.context_open.get() {
             self.refresh_context();

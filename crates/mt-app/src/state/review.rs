@@ -9,7 +9,7 @@ impl AppState {
     /// Nothing leaves the machine until [`send_review`](Self::send_review).
     /// A Review in flight on another document waits its turn, and says so.
     pub fn start_review(&self) {
-        if self.review_busy_elsewhere.get_untracked() {
+        if self.review_busy_elsewhere() {
             self.notify_review_waiting();
             return;
         }
@@ -20,7 +20,7 @@ impl AppState {
     /// the request, the disclosure and the bytes are the selected text's
     /// alone. Without a non-empty selection nothing is prepared.
     pub fn start_review_selection(&self) {
-        if self.review_busy_elsewhere.get_untracked() {
+        if self.review_busy_elsewhere() {
             self.notify_review_waiting();
             return;
         }
@@ -55,11 +55,7 @@ impl AppState {
         // replaced, so its generation goes first; another document's request
         // is not this tab's to touch (the entry points wait and say why).
         let active = self.active.get_untracked();
-        let owner = self
-            .review_in_flight
-            .borrow()
-            .as_ref()
-            .map(|origin| origin.tab_id);
+        let owner = self.review_request.owner().map(|origin| origin.tab_id);
         if let Some(owner) = owner {
             if Some(owner) == active {
                 self.cancel_review_owned_by(owner);
@@ -187,11 +183,7 @@ impl AppState {
         };
         let disclosure =
             crate::i18n::model_request_disclosure(settings.language, bound.disclosure());
-        let manifest = self.review_manifest_of(
-            &bound,
-            &tab.path,
-            self.excluded_sources(&tab.path, context_included),
-        );
+        let manifest = self.review_manifest_of(&bound, &tab.path, context_included);
         // The selection is offered only where a selection can be bound: an
         // Agent Skill package is reviewed whole.
         let selectable = matches!(bound.request().source, ReviewSource::Document { .. });
@@ -199,17 +191,14 @@ impl AppState {
         // preparation replaces, then commit it.
         self.park_review_session();
         self.context_open.set(false);
-        self.review_consent.set(None);
-        self.review_manifest.set(None);
-        *self.review_origin.borrow_mut() = None;
         *self.review_binding.borrow_mut() = None;
-        self.review_selection.set(None);
-        *self.pending_review.borrow_mut() = Some(bound);
-        *self.review_origin.borrow_mut() = Some(origin);
         self.review_selection.set(captured.filter(|_| selectable));
-        self.review_consent
-            .set(Some(SharedString::from(disclosure)));
-        self.review_manifest.set(Some(manifest));
+        self.pending_consent.set(Some(PendingConsent::review(
+            bound,
+            origin,
+            SharedString::from(disclosure),
+            manifest,
+        )));
         self.review_open.set(true);
         self.sync_undo_surface();
     }
@@ -230,7 +219,7 @@ impl AppState {
     /// The file the waiting Review consent was bound for, while its tab is
     /// still open.
     fn review_consent_target(&self) -> Option<PathBuf> {
-        let origin = self.review_origin.borrow().as_ref().copied()?;
+        let origin = self.with_pending_review(|_, origin| origin)?;
         self.tabs
             .get()
             .iter()
@@ -268,11 +257,8 @@ impl AppState {
     /// pre-context form, with the file it was bound for and its language.
     fn review_base(&self) -> Option<(PathBuf, ReviewRequest, ReviewLanguage)> {
         let target = self.review_consent_target()?;
-        let (mut request, language) = {
-            let bound = self.pending_review.borrow();
-            let bound = bound.as_ref()?;
-            (bound.request().clone(), bound.language())
-        };
+        let (mut request, language) =
+            self.with_pending_review(|bound, _| (bound.request().clone(), bound.language()))?;
         request.effective_agent_context = None;
         Some((target, request, language))
     }
@@ -284,6 +270,9 @@ impl AppState {
     /// a fresh hold.
     pub fn set_review_consent_scope(&self, choice: ReviewScopeChoice) {
         let Some((target, base, language)) = self.review_base() else {
+            return;
+        };
+        let Some(origin) = self.with_pending_review(|_, origin| origin) else {
             return;
         };
         let copy_language = self.settings.get().language;
@@ -376,42 +365,13 @@ impl AppState {
         };
         let disclosure =
             crate::i18n::model_request_disclosure(settings.language, bound.disclosure());
-        let manifest = self.review_manifest_of(
-            &bound,
-            &target,
-            self.excluded_sources(&target, context_included),
-        );
-        *self.pending_review.borrow_mut() = Some(bound);
-        self.review_consent
-            .set(Some(SharedString::from(disclosure)));
-        self.review_manifest.set(Some(manifest));
-    }
-
-    /// The resolved Effective Agent Context sources that are not in the
-    /// scope: what stays behind, for the consent card's `Stays here`. With the
-    /// context left out of the binding, every resolved source stays, the
-    /// selected ones included.
-    fn excluded_sources(&self, target: &Path, context_included: bool) -> Vec<OutboundItem> {
-        let Some(context) = self.context_resolved.get() else {
-            return Vec::new();
-        };
-        if context.input.target != target {
-            return Vec::new();
-        }
-        let selected = self.context_selected.get();
-        context
-            .sources
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| !context_included || !selected.contains(index))
-            .map(|(_, source)| OutboundItem {
-                origin: OutboundOrigin::ExcludedSource,
-                path: Some(self.display_path(&source.path)),
-                reason: None,
-                bytes: u64::try_from(source.included_bytes).unwrap_or(u64::MAX),
-                content_leaves: false,
-            })
-            .collect()
+        let manifest = self.review_manifest_of(&bound, &target, context_included);
+        self.pending_consent.set(Some(PendingConsent::review(
+            bound,
+            origin,
+            SharedString::from(disclosure),
+            manifest,
+        )));
     }
 
     /// The manifest one bound Review discloses: the document and its named
@@ -420,122 +380,12 @@ impl AppState {
         &self,
         bound: &PreparedDocumentReviewRequest,
         path: &Path,
-        excluded: Vec<OutboundItem>,
+        context_included: bool,
     ) -> OutboundConsent {
-        let disclosure = bound.disclosure().clone();
-        let (items, mut stays) = self.scope_items(bound.request(), disclosure.scope(), Some(path));
-        stays.extend(excluded);
-        OutboundConsent {
-            disclosure,
-            items,
-            stays,
-        }
-    }
-
-    /// What one bound scope discloses: the document and its named sources, or
-    /// every file of an Agent Skill package — plus the items that stay.
-    fn scope_items(
-        &self,
-        request: &ReviewRequest,
-        scope: &OutboundScope,
-        path: Option<&Path>,
-    ) -> (Vec<OutboundItem>, Vec<OutboundItem>) {
-        let mut items = Vec::new();
-        let mut stays = Vec::new();
-        if scope.kind() == OutboundScopeKind::AgentSkillPackage {
-            let inventory = scope
-                .agent_skill_inventory()
-                .expect("an Agent Skill scope owns an inventory");
-            let package = request.source.package();
-            for file in inventory.files() {
-                // A binary entry whose raw bytes were not explicitly selected
-                // leaves as path, size and hash only.
-                let content_leaves = package
-                    .and_then(|package| {
-                        package
-                            .files()
-                            .iter()
-                            .find(|entry| entry.path == file.normalized_relative_path())
-                    })
-                    .is_none_or(|entry| {
-                        matches!(
-                            entry.payload,
-                            SkillFilePayload::Utf8 { .. } | SkillFilePayload::RawBinary { .. }
-                        )
-                    });
-                items.push(OutboundItem {
-                    origin: OutboundOrigin::PackageFile,
-                    path: Some(file.normalized_relative_path().to_owned()),
-                    reason: Some(file.inclusion_reason().to_owned()),
-                    bytes: file.byte_size(),
-                    content_leaves,
-                });
-            }
-            if let Some(package) = package {
-                stays.extend(package.omissions().iter().map(|omission| OutboundItem {
-                    origin: OutboundOrigin::Omission,
-                    path: Some(omission.path.clone()),
-                    reason: Some(omission.reason.clone()),
-                    bytes: 0,
-                    content_leaves: false,
-                }));
-            }
-            // A package reviewed with Effective Agent Context leaves those
-            // sources too: they are named beside its files.
-            items.extend(self.context_items(request.effective_agent_context.as_ref()));
-        } else {
-            if let Some(path) = path {
-                items.push(OutboundItem {
-                    origin: if scope.kind() == OutboundScopeKind::Selection {
-                        OutboundOrigin::Selection
-                    } else {
-                        OutboundOrigin::Document
-                    },
-                    path: Some(self.display_path(path)),
-                    reason: None,
-                    bytes: scope.primary_content_byte_size(),
-                    content_leaves: true,
-                });
-            }
-            items.extend(self.context_items(request.effective_agent_context.as_ref()));
-        }
-        (items, stays)
-    }
-
-    /// The named Effective Agent Context sources of a binding, in order.
-    /// Aliases of one content are counted once, on the first occurrence that
-    /// carries it.
-    fn context_items(&self, context: Option<&SelectedContext>) -> Vec<OutboundItem> {
-        let Some(context) = context else {
-            return Vec::new();
-        };
-        let mut counted: Vec<usize> = Vec::new();
-        context
-            .sources()
-            .iter()
-            .map(|source| {
-                let occurrence = source.occurrence();
-                let first = occurrence.content_index.is_some_and(|index| {
-                    if counted.contains(&index) {
-                        false
-                    } else {
-                        counted.push(index);
-                        true
-                    }
-                });
-                OutboundItem {
-                    origin: OutboundOrigin::NamedSource,
-                    path: Some(self.display_path(&occurrence.path)),
-                    reason: None,
-                    bytes: if first {
-                        u64::try_from(occurrence.included_bytes).unwrap_or(u64::MAX)
-                    } else {
-                        0
-                    },
-                    content_leaves: true,
-                }
-            })
-            .collect()
+        self.manifest_sources(|sources| {
+            let excluded = sources.excluded_sources(path, context_included);
+            sources.review_manifest(bound, Some(path), excluded)
+        })
     }
 
     /// The manifest one bound Revision discloses: the reviewed document, the
@@ -545,75 +395,19 @@ impl AppState {
         bound: &PreparedRevisionRequest,
         tab_id: u64,
     ) -> OutboundConsent {
-        let disclosure = bound.disclosure().clone();
         let path = self
             .tabs
             .get()
             .iter()
             .find(|tab| tab.id == tab_id)
             .map(|tab| tab.path.clone());
-        // A Revision of an Agent Skill package resends the whole package; an
-        // ordinary one resends the document the Review covered.
-        let mut items = match disclosure.scope().kind() {
-            OutboundScopeKind::AgentSkillPackage => {
-                self.scope_items(bound.request(), disclosure.scope(), path.as_deref())
-                    .0
-            }
-            _ => vec![OutboundItem {
-                origin: OutboundOrigin::Document,
-                path: path.as_deref().map(|path| self.display_path(path)),
-                reason: None,
-                bytes: disclosure.scope().primary_content_byte_size(),
-                content_leaves: true,
-            }],
-        };
-        if let Some(details) = disclosure.revision_details() {
-            items.push(OutboundItem {
-                origin: OutboundOrigin::ReviewContext,
-                path: None,
-                reason: None,
-                bytes: details.review_context_bytes(),
-                content_leaves: true,
-            });
-            items.push(OutboundItem {
-                origin: OutboundOrigin::Answers,
-                path: None,
-                reason: None,
-                bytes: details.answers_bytes(),
-                content_leaves: true,
-            });
-        }
-        OutboundConsent {
-            disclosure,
-            items,
-            stays: Vec::new(),
-        }
-    }
-
-    /// A path as a manifest row shows it: relative to the workspace root when
-    /// it is inside it, shortened under the home directory, else itself.
-    pub(super) fn display_path(&self, path: &Path) -> String {
-        let slash = |path: &Path| path.to_string_lossy().replace('\\', "/");
-        if let Some(root) = self.root.get()
-            && let Ok(relative) = path.strip_prefix(&root)
-        {
-            return slash(relative);
-        }
-        if let Some(home) = dirs::home_dir()
-            && let Ok(relative) = path.strip_prefix(&home)
-        {
-            return format!("~/{}", slash(relative));
-        }
-        slash(path)
+        self.manifest_sources(|sources| sources.revision_manifest(bound, path.as_deref()))
     }
 
     /// Send the prepared request. Consent is one-shot and bound to the
     /// disclosure the user just saw.
     pub fn send_review(&self) {
-        let Some(bound) = self.pending_review.borrow_mut().take() else {
-            return;
-        };
-        let Some(origin) = self.review_origin.borrow_mut().take() else {
+        let Some((pending, bound, origin)) = self.take_pending_review() else {
             return;
         };
         let binding = origin;
@@ -628,6 +422,7 @@ impl AppState {
         let authorization = match bound.authorize(&mut consent) {
             Ok(authorization) => authorization,
             Err(error) => {
+                self.restore_pending_card(pending);
                 self.notify_review_error(flow_copy::failed(
                     flow_copy::S::ReviewConsentRejected,
                     self.settings.get().language,
@@ -639,8 +434,6 @@ impl AppState {
 
         self.review_view.set(None);
         self.clear_review_unavailable_for(origin.tab_id);
-        self.review_consent.set(None);
-        self.review_manifest.set(None);
         self.review_snapshot.borrow_mut().take();
         // The sent Review replaces this tab's old result, its binding and the
         // Revision built from it: the in-flight Revision transport ends here,
@@ -649,12 +442,10 @@ impl AppState {
         self.review_bindings.borrow_mut().remove(&origin.tab_id);
         *self.review_binding.borrow_mut() = None;
         self.reset_revision_for(origin.tab_id);
-        *self.review_in_flight.borrow_mut() = Some(origin);
-        self.refresh_review_busy();
+        let ticket = self.review_request.begin(origin, None);
         self.record_usage(UsageEvent::review_started(&revision_request));
         let started = Instant::now();
         let state = self.clone();
-        let generation = self.review_generation.get_untracked();
         let revision = self
             .tabs
             .get()
@@ -664,7 +455,7 @@ impl AppState {
             .unwrap_or_else(|| signal(0));
         self.spawn_task(async move {
             let result = blocking(move || bound.execute(authorization)).await;
-            let stale = state.review_generation.get_untracked() != generation;
+            let stale = !state.review_request.owns(ticket);
             #[cfg(any(test, feature = "test-vault"))]
             crate::test_vault::review_generation_checked();
             if stale {
@@ -673,8 +464,8 @@ impl AppState {
                 // the view, the revision context or the busy flag.
                 return;
             }
-            *state.review_in_flight.borrow_mut() = None;
-            state.refresh_review_busy();
+            state.review_request.finish(ticket);
+            state.review_slot_idle();
             let (view, binding) = match result {
                 Ok(Ok(transport)) => {
                     state.record_usage(UsageEvent::ReviewCompleted(
@@ -723,28 +514,14 @@ impl AppState {
         });
     }
 
-    /// Arm `tab_id`'s Review as in flight for a probe, as a sent request
-    /// would, with no provider.
-    #[cfg(test)]
-    pub(crate) fn arm_review_in_flight(&self, tab_id: u64) {
-        *self.review_in_flight.borrow_mut() = Some(ReviewOrigin {
-            tab_id,
-            snapshot: SourceSnapshot::new(0, 0),
-        });
-        self.refresh_review_busy();
-    }
-
     /// Withdraw the prepared request before it is sent. A parked Review
     /// session comes back unchanged — result, binding, selection scope and
     /// Revision state — and its staleness is recomputed against the
     /// document; a cancel with nothing parked keeps the shown result, or
     /// closes the field cleanly.
     pub fn cancel_review(&self) {
-        self.pending_review.borrow_mut().take();
-        self.review_origin.borrow_mut().take();
-        self.review_consent.set(None);
-        self.review_manifest.set(None);
-        self.refresh_review_busy();
+        self.cancel_pending_consent_of(RequestKind::Review);
+        self.review_slot_idle();
         if let Some(session) = self.review_snapshot.borrow_mut().take() {
             self.restore_review_session(session);
             self.sync_undo_surface();
@@ -814,16 +591,14 @@ impl AppState {
 
     pub(super) fn cancel_review_owned_by(&self, tab_id: u64) {
         let owned = self
-            .review_in_flight
-            .borrow()
-            .as_ref()
+            .review_request
+            .owner()
             .is_some_and(|origin| origin.tab_id == tab_id);
         if !owned {
             return;
         }
-        self.review_generation.update(|generation| *generation += 1);
-        self.review_in_flight.borrow_mut().take();
-        self.refresh_review_busy();
+        self.review_request.cancel();
+        self.review_slot_idle();
     }
 
     /// Withdraw the Review request the tab on screen owns: the task's
@@ -832,9 +607,8 @@ impl AppState {
     /// stays cancelled, and the notice says so without claiming a recall.
     pub fn cancel_review_in_flight(&self) {
         let Some(tab_id) = self
-            .review_in_flight
-            .borrow()
-            .as_ref()
+            .review_request
+            .owner()
             .filter(|origin| self.active.get_untracked() == Some(origin.tab_id))
             .map(|origin| origin.tab_id)
         else {
@@ -855,7 +629,7 @@ impl AppState {
     pub fn close_review(&self) {
         self.review_open.set(false);
         self.clear_review_unavailable();
-        if self.revision_busy.get_untracked()
+        if self.revision_busy()
             || !self.revision_hunks.get_untracked().is_empty()
             || self.revision_status.get_untracked().is_some()
         {
@@ -888,7 +662,7 @@ impl AppState {
     /// Whether a Review entry point must wait: a Review is in flight on
     /// another document, and this tab has no hidden result to reopen.
     pub fn review_start_waiting(&self) -> bool {
-        self.review_busy_elsewhere.get() && !self.can_reopen_review()
+        self.review_busy_elsewhere() && !self.can_reopen_review()
     }
 
     pub(super) fn notify_review_waiting(&self) {

@@ -363,7 +363,7 @@ fn PrepareSnapshotProbe() -> impl IntoElement {
         None,
     );
     state.prepare_review(false);
-    let disclosed = state.review_consent.get().is_some();
+    let disclosed = state.consent_open();
     state.cancel_review();
     let kept = state
         .review_view

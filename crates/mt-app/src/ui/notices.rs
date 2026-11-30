@@ -1158,8 +1158,8 @@ fn card_action(
 
 // ─── status line ──────────────────────────────────────────────────────────
 
-fn clear_status_if_current(state: &AppState, generation: u64) {
-    if state.status_generation.get_untracked() == generation {
+fn clear_status_if_current(state: &AppState, generation: crate::state::Ticket) {
+    if state.status_generation.accepts(generation) {
         state.clear_status();
     }
 }
@@ -1335,12 +1335,12 @@ fn observe_status(watched: AppState, presence: StatusPresence) {
     let active_fade = Cell::new(None::<Spawned<()>>);
     let entry_deadline = Cell::new(None::<nsh_core::time::Instant>);
     let exit_deadline = Rc::new(Cell::new(None::<nsh_core::time::Instant>));
-    let previous = Cell::new(None::<(u64, bool, bool)>);
+    let previous = Cell::new(None::<(crate::state::Ticket, bool, bool)>);
     let opacity = presence.opacity;
     let rise = presence.rise;
     effect(move || {
         let message = watched.status.get();
-        let generation = watched.status_generation.get();
+        let generation = watched.status_generation.latest_tracked();
         // A live Undo on the line holds it open too: its deadline is the
         // hold's, not the message's fade.
         let held = watched.status_held.get_untracked() || message.action.is_some();
@@ -1617,11 +1617,11 @@ mod tests {
             .test_id("status-clear-trigger")
             .on_press(move |_: &PressEvent| {
                 clear_state.notify("First status");
-                let first = clear_state.status_generation.get_untracked();
+                let first = clear_state.status_generation.latest();
                 clear_state.notify_held("Second status");
                 clear_status_if_current(&clear_state, first);
 
-                let second = clear_state.status_generation.get_untracked();
+                let second = clear_state.status_generation.latest();
                 clear_state.notify_held("Second status");
                 clear_status_if_current(&clear_state, second);
             })

@@ -8,7 +8,7 @@ impl AppState {
     /// The editor text is replaced only if the originating tab and source
     /// revision still match after the response returns.
     pub fn translate_active(&self) {
-        if self.translation_busy.get() {
+        if self.translation_request.in_flight() {
             return;
         }
         let Some(tab) = self.active_tab() else {
@@ -43,31 +43,25 @@ impl AppState {
             }
         };
         let prepared: PreparedTranslationRequest = prepared.bind_request(request);
-        let disclosure = prepared.disclosure().clone();
-        let manifest = OutboundConsent {
-            items: vec![OutboundItem {
-                origin: OutboundOrigin::Document,
-                path: Some(self.display_path(&tab.path)),
-                reason: None,
-                bytes: disclosure.scope().primary_content_byte_size(),
-                content_leaves: true,
-            }],
-            stays: Vec::new(),
+        let disclosure = SharedString::from(crate::i18n::model_request_disclosure(
+            language,
+            prepared.disclosure(),
+        ));
+        let manifest =
+            self.manifest_sources(|sources| sources.translation_manifest(&prepared, &tab.path));
+        self.pending_consent.set(Some(PendingConsent::translation(
+            PendingTranslation {
+                prepared,
+                origin,
+                target,
+            },
             disclosure,
-        };
-        self.translation_consent.set(Some(SharedString::from(
-            crate::i18n::model_request_disclosure(language, prepared.disclosure()),
+            manifest,
         )));
-        self.translation_manifest.set(Some(manifest));
-        *self.pending_translation.borrow_mut() = Some(PendingTranslation {
-            prepared,
-            origin,
-            target,
-        });
     }
 
     pub fn send_translation(&self) {
-        let Some(pending) = self.pending_translation.borrow_mut().take() else {
+        let Some(pending) = self.take_pending_translation() else {
             return;
         };
         let language = self.settings.get().language;
@@ -76,8 +70,6 @@ impl AppState {
         let authorization = match pending.prepared.authorize(&mut consent) {
             Ok(authorization) => authorization,
             Err(error) => {
-                self.translation_consent.set(None);
-                self.translation_manifest.set(None);
                 self.notify_error(flow_copy::failed(
                     flow_copy::S::TranslationUnavailable,
                     language,
@@ -91,25 +83,22 @@ impl AppState {
             origin,
             target,
         } = pending;
-        self.translation_consent.set(None);
-        self.translation_manifest.set(None);
-        self.translation_busy.set(true);
         self.notify_held(SharedString::from(crate::i18n::t(
             language,
             crate::i18n::Key::ModelRequestWaiting,
         )));
         let target_for_request = target.clone();
         let state = self.clone();
-        let generation = self.translation_generation.get_untracked();
+        let ticket = self.translation_request.begin((), None);
         self.spawn_task(async move {
             let result =
                 blocking(move || prepared.execute(authorization, &target_for_request)).await;
-            if state.translation_generation.get_untracked() != generation {
+            if !state.translation_request.owns(ticket) {
                 // Withdrawn while the request was out: its answer is not this
                 // surface's to apply.
                 return;
             }
-            state.translation_busy.set(false);
+            state.translation_request.finish(ticket);
             match result {
                 Ok(Ok(translation)) => {
                     let translated = translation.text;
@@ -157,19 +146,15 @@ impl AppState {
     }
 
     pub fn cancel_translation(&self) {
-        self.pending_translation.borrow_mut().take();
-        self.translation_consent.set(None);
-        self.translation_manifest.set(None);
+        self.cancel_pending_consent_of(RequestKind::Translation);
         self.focus_editor();
     }
 
     /// Withdraw a Translation whose request is already in flight: the task's
-    /// generation becomes stale, so its late answer is discarded, and the
-    /// notice says nothing will be applied.
+    /// ticket becomes stale, so its late answer is discarded, and the notice
+    /// says nothing will be applied.
     pub fn cancel_translation_in_flight(&self) {
-        self.translation_generation
-            .update(|generation| *generation += 1);
-        self.translation_busy.set(false);
+        self.translation_request.cancel();
         self.notify_at(
             StatusSurface::Editor,
             StatusKind::Info,

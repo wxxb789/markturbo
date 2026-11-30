@@ -156,9 +156,9 @@ state: the captured result and source identity, the pending consent, answer
 bindings and the live proposal. Core `review::provider` binds frozen requests
 to disclosure and one-use consent, while its private Revision implementation
 validates provider coverage and proposed edits. Each Revision request carries
-the `revision_generation` current when it was sent. Cancel, or resetting the
-Review, cancels the pending transport and advances that generation. A result
-from an older generation cannot change the field or busy flag. Cancel alone
+the ticket minted when it was sent. Cancel, or resetting the Review, cancels
+the pending transport and supersedes that ticket. A result under a superseded
+ticket cannot change the field or busy flag. Cancel alone
 keeps the original Review and its answers. A validated proposal is placed over
 the reviewed tab by a `RevisionLedger` (`state/revision_ledger.rs`); nothing is
 written until the user decides. Each Accept writes that change's replacement

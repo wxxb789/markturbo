@@ -312,9 +312,8 @@ impl AppState {
         // keeping the buffer and its recovery, and so does a newer delete or
         // move, whose notice the older read must never clear.
         let confirmed_revision = tab.revision.get();
-        let confirmed_generation = tab.disk_generation.get();
-        let request = tab.reload.get().wrapping_add(1);
-        tab.reload.set(request);
+        let confirmed_generation = tab.disk_generation.latest();
+        let request = tab.reload.begin();
         let state = self.clone();
         self.spawn_task(async move {
             let path = tab.path.clone();
@@ -333,7 +332,7 @@ impl AppState {
             // A newer Reload took this tab's slot while the disk was read:
             // every answer, a failure included, belongs to the request the
             // user replaced and writes nothing.
-            if tab.reload.get() != request {
+            if !tab.reload.accepts(request) {
                 #[cfg(any(test, feature = "test-vault"))]
                 crate::test_vault::note_superseded_reload(&path);
                 return;
@@ -361,7 +360,7 @@ impl AppState {
             // A disk event that moved this tab on while the read was in
             // flight — a delete, a move, another write — owns the tab now:
             // the answer predates it and must not clear its notice.
-            if current.disk_generation.get() != confirmed_generation {
+            if !current.disk_generation.accepts(confirmed_generation) {
                 return;
             }
             state.note_detected_target(&current, &loaded);
@@ -462,8 +461,6 @@ impl AppState {
                     self.review_view.set(None);
                     *self.review_binding.borrow_mut() = None;
                     self.show_revision_session(&RevisionSession::default());
-                    self.refresh_review_busy();
-                    self.refresh_revision_busy();
                     self.reset_context();
                 }
             }
@@ -484,8 +481,7 @@ impl AppState {
     /// disk version calls this, so a read or confirmation from before cannot
     /// commit over it.
     fn advance_disk_baseline(tab: &Tab) {
-        tab.disk_generation
-            .set(tab.disk_generation.get().wrapping_add(1));
+        tab.disk_generation.begin();
     }
 
     pub(super) fn adopt_disk_version(&self, tab: &Tab, loaded: LoadedFile) {
@@ -519,9 +515,8 @@ impl AppState {
         self.mark_review_stale(tab.id);
         // The slip plays for a successful adoption only: a conflict or a
         // failed read never reaches this.
-        let generation = self.slip_generation.get().wrapping_add(1);
-        self.slip_generation.set(generation);
-        self.reload_slip.set(Some((tab.id, generation)));
+        let ticket = self.slip_generation.begin();
+        self.reload_slip.set(Some((tab.id, ticket)));
         self.retire_tab_recovery(tab);
         self.recovery_tracks.borrow_mut().remove(&tab.id);
         // A retargeted symbolic link reads from a directory the old identity
