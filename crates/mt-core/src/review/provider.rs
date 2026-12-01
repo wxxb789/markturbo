@@ -281,7 +281,9 @@ pub fn revision_request_binding(
         serde_json::to_vec(review_output).map_err(|_| RevisionError::InvalidRequest)?;
     let answers_bytes =
         serde_json::to_vec(&answer_records).map_err(|_| RevisionError::InvalidRequest)?;
-    let source_bytes = request.outbound_bytes();
+    let source_bytes = request
+        .outbound_bytes()
+        .map_err(|_| RevisionError::InvalidRequest)?;
     revision::revision_request_binding_from_bytes(
         request,
         &source_bytes,
@@ -393,7 +395,14 @@ pub fn inspect_document_request(
             document_agent_skill_request(request)?.framed_payload(),
         )?,
         doc_review::ReviewScope::Document | doc_review::ReviewScope::Selection { .. } => {
-            canonical_review_source(request, request.outbound_bytes())?
+            canonical_review_source(
+                request,
+                request
+                    .outbound_bytes()
+                    .map_err(|_| ReviewError::InvalidRequest {
+                        reason: ReviewRequestError::InvalidFrozenFrame,
+                    })?,
+            )?
         }
     };
     Ok(document_request_inspection(
@@ -1484,8 +1493,15 @@ fn document_outbound_scope(
         .map_err(|_| ReviewError::InvalidRequest {
             reason: ReviewRequestError::InvalidFrozenFrame,
         })?;
-        let digest: [u8; 32] =
-            Sha256::digest(canonical_review_source(request, request.outbound_bytes())?).into();
+        let digest: [u8; 32] = Sha256::digest(canonical_review_source(
+            request,
+            request
+                .outbound_bytes()
+                .map_err(|_| ReviewError::InvalidRequest {
+                    reason: ReviewRequestError::InvalidFrozenFrame,
+                })?,
+        )?)
+        .into();
         return Ok(scope.bind_effective_context_request(digest));
     }
     match request.scope {
@@ -2670,10 +2686,18 @@ mod tests {
             build_document_user_payload(&different, ReviewLanguage::English).unwrap();
         assert_eq!(first_payload, second_payload);
         assert!(!first_payload.contains("discovery_digest"));
-        let canonical = canonical_review_source(&request, request.outbound_bytes()).unwrap();
+        let canonical = canonical_review_source(
+            &request,
+            request.outbound_bytes().expect("frame the package"),
+        )
+        .unwrap();
         assert_eq!(
             canonical,
-            canonical_review_source(&different, different.outbound_bytes()).unwrap()
+            canonical_review_source(
+                &different,
+                different.outbound_bytes().expect("frame the package")
+            )
+            .unwrap()
         );
         assert!(
             !canonical
@@ -3162,10 +3186,14 @@ mod tests {
         ]
         .concat();
         assert_eq!(adapter_request.framed_payload(), expected_framed_payload);
-        assert_eq!(request.outbound_bytes(), adapter_request.framed_payload());
+        assert_eq!(
+            request.outbound_bytes().expect("frame the package"),
+            adapter_request.framed_payload()
+        );
         assert!(
             request
                 .outbound_bytes()
+                .expect("frame the package")
                 .windows(raw_source_frame.len())
                 .any(|frame| frame == raw_source_frame)
         );

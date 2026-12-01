@@ -660,11 +660,12 @@ impl SkillPackage {
     /// Encode each frame as path length, path bytes, content length, content
     /// bytes.  Lengths are big-endian u64 values to make the framing
     /// unambiguous and independent of host architecture.
-    pub fn framed_bytes(&self) -> Vec<u8> {
-        self.files
-            .iter()
-            .flat_map(SkillPackageFile::framed_frame)
-            .collect()
+    pub fn framed_bytes(&self) -> Result<Vec<u8>, SkillPackageError> {
+        let mut encoded = Vec::new();
+        for file in &self.files {
+            encoded.extend(file.framed_frame()?);
+        }
+        Ok(encoded)
     }
 }
 
@@ -685,9 +686,22 @@ impl SkillPackageFile {
         }
     }
 
-    fn framed_frame(&self) -> Vec<u8> {
-        crate::model::encode_length_delimited_frame(&self.path, &self.source_content())
-            .expect("the package validated its path and payload size at construction")
+    fn framed_frame(&self) -> Result<Vec<u8>, SkillPackageError> {
+        use crate::model::AgentSkillInventoryError as InventoryError;
+        crate::model::encode_length_delimited_frame(&self.path, &self.source_content()).map_err(
+            |error| match error {
+                InventoryError::InvalidRelativePath => SkillPackageError::InvalidRelativePath,
+                InventoryError::ByteSizeOverflow => SkillPackageError::ByteSizeOverflow,
+                InventoryError::FileTooLarge => SkillPackageError::FileTooLarge {
+                    path: self.path.clone(),
+                    byte_size: self.byte_size,
+                    limit: MAX_SKILL_FILE_BYTES,
+                },
+                other => SkillPackageError::Validation(ReviewValidationError::InvalidSkillPackage(
+                    other.to_string(),
+                )),
+            },
+        )
     }
 }
 
@@ -928,18 +942,20 @@ impl ReviewRequest {
     /// The editable source bytes covered by this request, excluding context
     /// evidence and provider protocol framing. Anchors and Revision always use
     /// this source identity, never a concatenated instruction chain.
-    pub fn outbound_bytes(&self) -> Vec<u8> {
+    pub fn outbound_bytes(&self) -> Result<Vec<u8>, ReviewValidationError> {
         match (&self.scope, &self.source) {
             (ReviewScope::Document, ReviewSource::Document { text, .. }) => {
-                text.as_bytes().to_vec()
+                Ok(text.as_bytes().to_vec())
             }
-            (ReviewScope::Selection { range, .. }, ReviewSource::Document { text, .. }) => text
+            (ReviewScope::Selection { range, .. }, ReviewSource::Document { text, .. }) => Ok(text
                 .get(range.start as usize..range.end as usize)
-                .map_or_else(Vec::new, |slice| slice.as_bytes().to_vec()),
+                .map_or_else(Vec::new, |slice| slice.as_bytes().to_vec())),
             (ReviewScope::AgentSkillPackage, ReviewSource::AgentSkillPackage { package }) => {
-                package.framed_bytes()
+                package
+                    .framed_bytes()
+                    .map_err(|error| ReviewValidationError::InvalidSkillPackage(error.to_string()))
             }
-            _ => Vec::new(),
+            _ => Ok(Vec::new()),
         }
     }
 
@@ -2931,11 +2947,25 @@ mod tests {
         assert!(package.is_partial());
         let frames = package.source_frames();
         assert_eq!(frames[0].path(), "SKILL.md");
-        let bytes = package.framed_bytes();
+        let bytes = package.framed_bytes().expect("frame the package");
         assert_eq!(&bytes[..8], &(8_u64.to_be_bytes()));
         assert_eq!(
             u64::from_be_bytes(bytes[8 + 8..8 + 8 + 8].try_into().unwrap()),
             1
+        );
+    }
+
+    #[test]
+    fn a_path_mutated_after_construction_frames_as_an_error_not_a_panic() {
+        let mut package = SkillPackage::new(
+            vec![SkillPackageFile::text("SKILL.md", "hello", "entry").unwrap()],
+            Vec::new(),
+        )
+        .unwrap();
+        package.files[0].path = "../notes.md".to_owned();
+        assert_eq!(
+            package.framed_bytes(),
+            Err(SkillPackageError::InvalidRelativePath)
         );
     }
 

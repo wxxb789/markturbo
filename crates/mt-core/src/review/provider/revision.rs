@@ -326,7 +326,9 @@ pub(super) fn decode_revision_capture(
         .validate_against(review_output)
         .map_err(|_| RevisionError::InvalidAnswers)?;
     let proposal_source = revision_proposal_source(request)?;
-    let source_binding_bytes = request.outbound_bytes();
+    let source_binding_bytes = request
+        .outbound_bytes()
+        .map_err(|_| RevisionError::InvalidRequest)?;
     let lens_bytes =
         serde_json::to_vec(&request.lens).map_err(|_| RevisionError::InvalidRequest)?;
     let review_bytes =
@@ -402,7 +404,9 @@ impl PreparedReview {
             u64::try_from(answers_bytes.len()).map_err(|_| RevisionError::InvalidRequest)?,
             u32::try_from(answer_records.len()).map_err(|_| RevisionError::InvalidRequest)?,
         );
-        let source_binding_bytes = request.outbound_bytes();
+        let source_binding_bytes = request
+            .outbound_bytes()
+            .map_err(|_| RevisionError::InvalidRequest)?;
         let payload = build_revision_user_payload(
             &request,
             &review_output,
@@ -2261,7 +2265,10 @@ mod tests {
             doc_review::ReviewRequest::agent_skill(package, doc_review::SourceSnapshot::default())
                 .unwrap();
         let provider = document_agent_skill_request(&request).unwrap();
-        assert_eq!(request.outbound_bytes(), provider.framed_payload());
+        assert_eq!(
+            request.outbound_bytes().expect("frame the package"),
+            provider.framed_payload()
+        );
         let expected_sha256 = crate::hex::sha256(&provider.framed_payload());
         let output = empty_review_output(&request);
         let prepared = prepared_revision_from_parts(

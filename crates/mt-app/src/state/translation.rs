@@ -176,13 +176,14 @@ impl AppState {
     /// Withdraw a Translation whose request is already in flight: set the
     /// cancellation token its task was handed, so its late answer is
     /// discarded, and the notice says nothing will be applied. The slot stays
-    /// occupied until the task's own exit releases it.
-    pub fn cancel_translation_in_flight(&self) {
+    /// occupied until the task's own exit releases it. False when the token
+    /// was already set: this Escape did nothing, so the next layer may take it.
+    pub fn cancel_translation_in_flight(&self) -> bool {
         let Some(cancelled) = self.translation_request.cancel_token() else {
-            return;
+            return false;
         };
         if cancelled.swap(true, Ordering::AcqRel) {
-            return;
+            return false;
         }
         self.notify_at(
             StatusSurface::Editor,
@@ -190,5 +191,6 @@ impl AppState {
             flow_copy::S::CancelledNothingApplied.text(self.settings.get().language),
         );
         self.focus_editor();
+        true
     }
 }

@@ -315,6 +315,189 @@ fn escape_keeps_the_single_flight_slot_until_the_request_exits() {
         .expect("the next translation starts after the exit");
 }
 
+fn open_context(app: &mut Headless) {
+    app.press("id:title-settings").expect("open the title menu");
+    app.press("id:title-menu-context").expect("open Context");
+    app.wait_for("id:context-field").expect("the context field");
+}
+
+#[test]
+fn a_second_escape_while_cancellation_pends_closes_context() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = tempfile::tempdir().expect("config dir");
+    let document = dir.path().join("plan.md");
+    std::fs::write(&document, "# Hello\n").expect("write fixture");
+    let base_url = "http://127.0.0.1:1/v1/";
+    let endpoint = mt_core::model::EndpointIdentity::parse(
+        mt_core::model::Provider::OpenAiChat,
+        Some(base_url),
+    )
+    .expect("endpoint");
+    let identity = endpoint.credential_target().to_string();
+    std::fs::write(
+        config.path().join("settings.toml"),
+        format!(
+            "model-provider = \"openai-chat\"\nmodel-name = \"translation-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\ntranslate-to = \"zh\"\n"
+        ),
+    )
+    .expect("write settings");
+
+    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
+    unsafe {
+        std::env::set_var("MARKTURBO_OPEN", &document);
+        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+        std::env::set_var(
+            "MARKTURBO_TEST_LOCK_NAMESPACE",
+            std::process::id().to_string(),
+        );
+        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
+    }
+
+    let release = config.path().join("release-translation-start");
+    mt_app::test_vault::gate_translation_start(&release);
+    let starts_before = mt_app::test_vault::translation_starts_reached();
+
+    let mut app =
+        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
+    app.set_viewport(nsh_core::Size::new(
+        nsh_engine::Points(1280.0),
+        nsh_engine::Points(800.0),
+    ))
+    .expect("wide viewport");
+    app.wait_for("label:Markdown source")
+        .expect("source editor");
+
+    open_context(&mut app);
+
+    app.press("id:title-settings").expect("open the menu");
+    app.press("id:title-menu-translate")
+        .expect("start translation");
+    app.wait_for("id:consent-card")
+        .expect("translation disclosure");
+    support::hold_send(&mut app);
+    support::wait_for_marker(
+        &mut app,
+        "the translation to reach its gate",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::translation_starts_reached() > starts_before,
+    );
+
+    app.press_key("escape").expect("Escape cancels the wait");
+    app.wait_for("text:Cancelled — nothing will be applied.")
+        .expect("the notice says nothing will be applied");
+    assert!(
+        app.screen().matches("id:context-field").expect("selector"),
+        "the cancelling Escape closed Context: {:?}",
+        app.screen().texts()
+    );
+
+    app.press_key("escape").expect("the second Escape");
+    app.wait_for_gone("id:context-field", Duration::from_secs(5))
+        .expect("the second Escape closes the Context field while cancellation pends");
+
+    let finished_before = mt_app::test_vault::translation_tasks_finished();
+    std::fs::write(&release, b"").expect("release the parked translation");
+    support::wait_for_marker(
+        &mut app,
+        "the parked translation to exit",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::translation_tasks_finished() > finished_before,
+    );
+}
+
+#[test]
+fn a_translation_cancelled_before_it_starts_never_reaches_the_wire() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    listener.set_nonblocking(true).expect("non-blocking probe");
+    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = tempfile::tempdir().expect("config dir");
+    let document = dir.path().join("plan.md");
+    std::fs::write(&document, "# Hello\n").expect("write fixture");
+    let endpoint = mt_core::model::EndpointIdentity::parse(
+        mt_core::model::Provider::OpenAiChat,
+        Some(&base_url),
+    )
+    .expect("endpoint");
+    let identity = endpoint.credential_target().to_string();
+    std::fs::write(
+        config.path().join("settings.toml"),
+        format!(
+            "model-provider = \"openai-chat\"\nmodel-name = \"translation-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\ntranslate-to = \"zh\"\n"
+        ),
+    )
+    .expect("write settings");
+
+    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
+    unsafe {
+        std::env::set_var("MARKTURBO_OPEN", &document);
+        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+        std::env::set_var(
+            "MARKTURBO_TEST_LOCK_NAMESPACE",
+            std::process::id().to_string(),
+        );
+        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
+    }
+
+    let release = config.path().join("release-translation-start");
+    mt_app::test_vault::gate_translation_start(&release);
+    let starts_before = mt_app::test_vault::translation_starts_reached();
+
+    let mut app =
+        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
+    app.set_viewport(nsh_core::Size::new(
+        nsh_engine::Points(1280.0),
+        nsh_engine::Points(800.0),
+    ))
+    .expect("wide viewport");
+    app.wait_for("label:Markdown source")
+        .expect("source editor");
+
+    app.press("id:title-settings").expect("open the menu");
+    app.press("id:title-menu-translate")
+        .expect("start translation");
+    app.wait_for("id:consent-card")
+        .expect("translation disclosure");
+    support::hold_send(&mut app);
+    support::wait_for_marker(
+        &mut app,
+        "the translation to reach its gate",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::translation_starts_reached() > starts_before,
+    );
+
+    app.press_key("escape").expect("Escape cancels the wait");
+    app.wait_for("text:Cancelled — nothing will be applied.")
+        .expect("the notice says nothing will be applied");
+
+    let finished_before = mt_app::test_vault::translation_tasks_finished();
+    std::fs::write(&release, b"").expect("release the parked translation");
+    support::wait_for_marker(
+        &mut app,
+        "the parked translation to exit",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::translation_tasks_finished() > finished_before,
+    );
+
+    match listener.accept() {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+        Ok((mut stream, _)) => {
+            let mut bytes = Vec::new();
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let _ = stream.read_to_end(&mut bytes);
+            panic!(
+                "the cancelled translation reached the loopback server: {} bytes",
+                bytes.len()
+            );
+        }
+        Err(error) => panic!("the loopback probe failed: {error}"),
+    }
+}
+
 fn read_http_body(stream: &mut TcpStream) -> Vec<u8> {
     let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
     let mut content_length = 0;
