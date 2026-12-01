@@ -297,12 +297,14 @@ the app only where the behaviour itself needs a restart.
   native dialog's No, then the picker's Escape: the cancel proof; the
   foreground is sampled every 25 ms on the injected clock, without
   activating, from a baseline sample taken before the input that closes each
-  picker is issued on its own worker, and until a sample taken after that
-  input finds the picker gone with the app's own return of the keyboard to
-  the main window, recorded as `picker_focus_return_ms` from the input to the
-  start of that final unbroken return, which never predates the input's own
-  issue; a NULL foreground breaks that return, and a NULL stretch whose
-  neighbouring non-NULL samples bound it at 500 ms — the baseline's own time
+  picker is issued on its own worker, and until a sample that snapshots that
+  input's issue before its own reads finds the picker gone with the app's own
+  return of the keyboard to the main window, recorded as
+  `picker_focus_return_ms` from the input to the start of that final
+  unbroken return, which never predates the input's own issue, so a reading
+  taken before the input was issued never counts; a NULL foreground breaks
+  that return, and a NULL stretch whose neighbouring non-NULL samples bound
+  it at 500 ms — the baseline's own time
   when the baseline is NULL — BLOCKs the run as a desktop loss, and the
   destination stays unchanged),
   `OVERWRITE_YES` (Yes writes the pasted bytes,

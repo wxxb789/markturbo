@@ -1362,6 +1362,62 @@ class SaveAsPickerTests(unittest.TestCase):
             [0.0, 0.0, 0.025, 0.05, 0.075, 0.1, 0.125],
         )
 
+    def test_a_foreground_read_before_the_issued_input_does_not_count(self) -> None:
+        # The worker issues the picker's Escape between the sample at 25 ms
+        # reading the app's window and that sample reading the clock: the
+        # reading predates the input, so it cannot claim the return; the
+        # desktop then stays NULL and BLOCKs. The injection issues the input,
+        # neither `issue_after` nor the join.
+        main = self.MAIN
+        harness, now, events = self.sampling_harness(
+            lambda t: main if t < 0.05 else 0,
+            lambda t: [] if t >= 0.02 else [self.PROMPT],
+            issue_after=100.0,
+            ui_timeout=1.0,
+        )
+        harness.common_file_dialog = lambda _app: self.PROMPT
+        injection: list[Callable[[], None]] = []
+        armed = harness.start_closing_input
+
+        def start_closing_input(issue: Callable[[], None]) -> Callable[[], None]:
+            armed(issue)
+            injection.append(issue)
+            return lambda: None
+
+        harness.start_closing_input = start_closing_input
+        window = harness.win32.foreground_window
+
+        def foreground_window() -> int:
+            value = window()
+            if injection and now["value"] - now["origin"] >= 0.025:
+                injection.pop(0)()
+                now["value"] += 0.001
+            return value
+
+        harness.win32.foreground_window = foreground_window
+
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            harness.select_existing_save_path(self.app(), Path("replace.md"), replace=False)
+
+        self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
+        self.assertEqual(
+            events[:7],
+            [
+                ("click_input:no", 0.0),
+                ("dialogs", 0.0),
+                ("foreground", 0.0),
+                ("dialogs", 0.0),
+                ("foreground", 0.0),
+                ("dialogs", 0.025),
+                ("foreground", 0.025),
+            ],
+        )
+        self.assertEqual(events[7], ("key", 0.025))
+        self.assertAlmostEqual(now["value"], 0.526, places=3)
+        self.assertEqual(harness.win32.recovery_requests, 0)
+        self.assertEqual(harness.win32.activations, [])
+        self.assertEqual(harness.win32.foreground_requests, [])
+
     def test_a_blocked_sampler_wins_over_a_failed_input(self) -> None:
         # The desktop is gone for good and the press fails too: the blocked
         # outcome is the environment's, never the click's.

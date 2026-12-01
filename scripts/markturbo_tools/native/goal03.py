@@ -46,12 +46,13 @@ process's task dialogs, not by main-window ownership. The harness samples the
 foreground every 25 ms on the injected clock and without activating, from a
 baseline sample taken before the input that closes each picker is issued on
 its own worker (a click that waits before and after its mouse event never
-blocks the sampler), and stops at the first sample taken after that input
-whose picker is gone and whose foreground read after that check is the visible
-window: `picker_focus_return_ms` is measured from the input's issue to the
+blocks the sampler), and stops at the first sample that snapshots that input's
+issue before its own reads and finds the picker gone with the visible window
+in front: `picker_focus_return_ms` is measured from the input's issue to the
 start of that final unbroken main-window return, which never predates the
-issue. A NULL foreground breaks that return, and a NULL stretch whose
-neighbouring non-NULL samples bound it at half a second BLOCKs the run
+issue, so a reading taken before the input was issued never counts. A NULL
+foreground breaks that return, and a NULL stretch whose neighbouring
+non-NULL samples bound it at half a second BLOCKs the run
 (desktop unavailable) instead of counting a window the operator restored.
 The app writes the file before it swaps the tab, so the harness waits for the
 title row's file name
@@ -576,15 +577,17 @@ class Goal03Harness(BaseNativeHarness):
         picker: the input runs on a worker, and the sampler, on this thread,
         takes one baseline sample before starting it and then reads the
         foreground every 25 ms on the injected clock and never activates,
-        through the dialog's close and until a sample taken after the input
-        was issued finds the picker gone and an unbroken `app.hwnd` run that
-        began at or after that issue. It reports from the input's issue the
-        milliseconds to the start of that run: a NULL foreground or another
-        window breaks the run, and a NULL stretch whose nearest non-NULL
-        samples bound it at half a second BLOCKs (desktop unavailable)
-        instead of counting a window the operator restored. A failure raised
-        by the input is re-raised with its own code once the sampler has
-        stopped, unless the sampler itself BLOCKed."""
+        through the dialog's close and until a sample finds the picker gone
+        and an unbroken `app.hwnd` run that began at or after the input's
+        issue. Each sample snapshots that issue before its own reads and
+        reads its timestamp after them, so a reading taken before the input
+        was issued never counts as the run. It reports from the input's issue
+        the milliseconds to the start of that run: a NULL foreground or
+        another window breaks the run, and a NULL stretch whose nearest
+        non-NULL samples bound it at half a second BLOCKs (desktop
+        unavailable) instead of counting a window the operator restored. A
+        failure raised by the input is re-raised with its own code once the
+        sampler has stopped, unless the sampler itself BLOCKed."""
         issued_at: list[float] = []
         failures: list[BaseException] = []
 
@@ -601,10 +604,10 @@ class Goal03Harness(BaseNativeHarness):
 
         def focus_returned() -> tuple[float] | None:
             nonlocal null_since, last_non_null_at, focus_run_start
+            issued = issued_at[0] if issued_at else None
             picker_gone = hwnd not in self.win32.task_dialogs(app.process.pid)
             foreground = self.win32.foreground_window()
             now = self.clock()
-            issued = issued_at[0] if issued_at else None
             if foreground == 0:
                 # GetForegroundWindow can read NULL while a window is losing
                 # activation:
