@@ -117,9 +117,11 @@ pub(crate) fn note_superseded_search() {
 static SUPERSEDED_TRANSLATIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// How many translation answers were dropped because their request was
-/// withdrawn while the model worked. A superseded answer writes nothing, so
-/// only this tells a test that the late answer actually came back.
+/// How many successful translation answers were dropped because their
+/// request was withdrawn while the model worked. A superseded answer writes
+/// nothing, so only this tells a test that the late answer actually came
+/// back; a failed one writes nothing whether or not the request was
+/// withdrawn and is not counted.
 #[cfg(any(test, feature = "test-vault"))]
 pub fn translation_superseded() -> usize {
     SUPERSEDED_TRANSLATIONS.load(Ordering::Acquire)

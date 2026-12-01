@@ -1,14 +1,21 @@
 //! `Ctrl+Enter` from the focused source editor runs the app's command for the
-//! state on screen — `Review`, the Revision field's `Done` — and never edits
-//! the text. The editor binds `mod+enter` (insert a line below) every time it
-//! takes the focus, so the app binds again after it, and the tests move the
-//! focus away and back.
+//! state on screen — `Review`, the Revision field's `Done`, the consent
+//! card's hold — and never edits the text. The editor binds `mod+enter`
+//! (insert a line below) every time it takes the focus, so the app binds
+//! again after it, and the tests move the focus away and back.
+//!
+//! The hold's keys are the focused card's raw `KeyDown`/`KeyUp` events; the
+//! headless backend delivers those on `Os::Linux`, as the Windows host does
+//! for a focused custom view.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
-use nsh_core::element::{Idiom, Os};
+use mt_core::test_support::loopback::{CannedResponse, LoopbackEndpoint, serve};
+use nsh_core::{
+    EventKind, EventPayload, KeyEvent,
+    element::{Idiom, Os, SharedString},
+    keymap::Modifiers,
+};
 use nsh_testing::Headless;
 
 mod support;
@@ -17,9 +24,13 @@ const SOURCE: &str = "Original\nUnchanged\n";
 const EDITOR: &str = "label:Markdown source";
 
 /// The app on `SOURCE`, with a loopback provider that answers a Review with
-/// no findings and a Revision of two changes. The temporary directory lives
-/// as long as the returned guards.
-fn start(fixture: &support::AppFixture) -> (Headless, tempfile::TempDir) {
+/// no findings and a Revision of two changes; on the system's clock, or
+/// (`manual_clock`) on a manual one the test moves, under reduced motion. The
+/// temporary directories live as long as the returned guards.
+fn start(
+    fixture: &support::AppFixture,
+    manual_clock: bool,
+) -> (Headless, tempfile::TempDir, LoopbackEndpoint) {
     let review = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "document"},
@@ -57,23 +68,18 @@ fn start(fixture: &support::AppFixture) -> (Headless, tempfile::TempDir) {
         "question_coverage": []
     })
     .to_string();
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else {
-                return;
-            };
-            let body = read_http_body(&mut stream);
-            let request: serde_json::Value =
-                serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
-            if request["stream"].as_bool().unwrap_or(false) {
-                write_sse(&mut stream, &revision);
-            } else {
-                write_review_json(&mut stream, &review);
-            }
+    // The endpoint stays alive for the test: dropping it closes the request
+    // channel, and the fake then closes the connection before answering.
+    let provider = serve(16, move |_, request| {
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&request.body).unwrap_or(serde_json::Value::Null);
+        if parsed["stream"].as_bool().unwrap_or(false) {
+            CannedResponse::sse(revision_events(&revision))
+        } else {
+            CannedResponse::json(review_body(&review))
         }
     });
+    let base_url = provider.base_url().to_string();
     let directory = tempfile::tempdir().expect("document dir");
     let document = directory.path().join("plan.md");
     std::fs::write(&document, SOURCE).expect("write document");
@@ -91,14 +97,17 @@ fn start(fixture: &support::AppFixture) -> (Headless, tempfile::TempDir) {
     )
     .expect("write settings");
     fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
-    let start = support::Start::new()
+    let mut start = support::Start::new()
         .os(Os::Linux)
         .idiom(Idiom::Desktop)
         .viewport(1440.0, 900.0);
+    if manual_clock {
+        start = start.manual_clock().reduce_motion();
+    }
     let mut app = fixture.start_with(start.open(&document));
     app.wait_for(EDITOR).expect("the source editor");
     app.settle();
-    (app, directory)
+    (app, directory, provider)
 }
 
 /// The keyboard focus into the source editor, as a click into it gives it:
@@ -208,7 +217,7 @@ fn ctrl_enter_reviews(app: &mut Headless, what: &str) {
 #[test]
 fn ctrl_enter_from_the_focused_editor_starts_review_after_every_refocus() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture);
+    let (mut app, _directory, _endpoint) = start(&fixture, false);
     focus_editor(&mut app);
     assert_eq!(editor_lines(&app), lines(SOURCE), "the document is loaded");
     assert!(!is_dirty(&app), "a focus edits nothing");
@@ -241,7 +250,7 @@ fn ctrl_enter_from_the_focused_editor_starts_review_after_every_refocus() {
 #[test]
 fn ctrl_enter_from_the_focused_editor_is_done_while_hunks_are_docked() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture);
+    let (mut app, _directory, _endpoint) = start(&fixture, false);
     app.press("id:title-review").expect("start review");
     app.wait_for("id:consent-card").expect("review disclosure");
     support::hold_send(&mut app);
@@ -276,31 +285,122 @@ fn ctrl_enter_from_the_focused_editor_is_done_while_hunks_are_docked() {
     );
 }
 
-fn read_http_body(stream: &mut TcpStream) -> Vec<u8> {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("read timeout");
-    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-    let mut content_length = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read header");
-        if line == "\r\n" || line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().expect("content length");
-        }
-    }
-    let mut body = vec![0; content_length];
-    reader.read_exact(&mut body).expect("read body");
-    body
+/// One raw `KeyDown`/`KeyUp` on the focused card, as the platform's
+/// focused-view delivery sends it (the headless source delivers raw keys on
+/// Linux; the Windows host does the same for a focused custom view).
+fn card_key(app: &mut Headless, key: &str, down: bool, modifiers: Modifiers, repeat: bool) {
+    let id = app.screen().id("id:consent-card").expect("the card");
+    let mut event = KeyEvent::default();
+    event.key = SharedString::from(key.to_owned());
+    event.modifiers = modifiers;
+    event.repeat = repeat;
+    let engine = app.engine().control();
+    engine.dispatch_event(
+        id,
+        if down {
+            EventKind::KeyDown
+        } else {
+            EventKind::KeyUp
+        },
+        EventPayload::Key(event),
+    );
+    let (sent, received) = std::sync::mpsc::channel();
+    engine.flush(move |_| {
+        let _ = sent.send(());
+    });
+    received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the key flushed");
+    app.catch_up();
 }
 
-fn write_review_json(stream: &mut TcpStream, output: &str) {
-    let response = serde_json::json!({
+fn ctrl_enter() -> Modifiers {
+    Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    }
+}
+
+#[test]
+fn a_held_ctrl_enter_on_the_card_charges_the_consent_hold() {
+    let fixture = support::AppFixture::new();
+    // A manual clock: the charge completes only as far as the test moves it.
+    // The card holds the keyboard focus, as it does when the editor's
+    // `Ctrl+Enter` opened it, so the raw key events reach its handlers.
+    let (mut app, _directory, _endpoint) = start(&fixture, true);
+    app.press("id:title-review").expect("start review");
+    app.wait_for("id:consent-card").expect("review disclosure");
+
+    card_key(&mut app, "Enter", true, ctrl_enter(), false);
+    app.run_for(Duration::from_millis(1_000))
+        .expect("the full charge");
+    assert!(
+        app.screen()
+            .matches("text:/^Sent · /")
+            .expect("the selector"),
+        "the held key sent the Review: {:?}",
+        app.screen().texts()
+    );
+    // The send closed the card; nothing is left listening for the release.
+    assert_eq!(editor_lines(&app), lines(SOURCE), "the hold edited nothing");
+    assert!(!is_dirty(&app), "and the document is still clean");
+}
+
+#[test]
+fn a_ctrl_enter_tap_on_the_card_sends_nothing() {
+    let fixture = support::AppFixture::new();
+    let (mut app, _directory, _endpoint) = start(&fixture, true);
+    app.press("id:title-review").expect("start review");
+    app.wait_for("id:consent-card").expect("review disclosure");
+
+    // A whole press: the charge starts and its release ends it.
+    card_key(&mut app, "Enter", true, ctrl_enter(), false);
+    card_key(&mut app, "Enter", false, ctrl_enter(), false);
+    app.run_for(Duration::from_millis(1_200))
+        .expect("past the charge");
+    assert!(
+        app.shows("Nothing was sent."),
+        "a tap's early release says so: {:?}",
+        app.screen().texts()
+    );
+    assert!(
+        !app.screen()
+            .matches("text:/^Sent · /")
+            .expect("the selector"),
+        "a tap authorizes nothing"
+    );
+    assert_eq!(editor_lines(&app), lines(SOURCE), "the tap edited nothing");
+}
+
+#[test]
+fn a_ctrl_release_and_repress_mid_hold_on_the_card_sends_nothing() {
+    let fixture = support::AppFixture::new();
+    let (mut app, _directory, _endpoint) = start(&fixture, true);
+    app.press("id:title-review").expect("start review");
+    app.wait_for("id:consent-card").expect("review disclosure");
+
+    // Ctrl comes up at 548 ms and back down at 556 ms while Enter stays
+    // down: the hold came apart and may not authorize at its old deadline.
+    card_key(&mut app, "Enter", true, ctrl_enter(), false);
+    app.run_for(Duration::from_millis(548)).expect("to 548 ms");
+    card_key(&mut app, "Control", false, Modifiers::default(), false);
+    app.run_for(Duration::from_millis(8)).expect("to 556 ms");
+    card_key(&mut app, "Control", true, Modifiers::default(), false);
+    app.run_for(Duration::from_millis(400))
+        .expect("past the first hold's 900 ms");
+    assert!(
+        !app.screen()
+            .matches("text:/^Sent · /")
+            .expect("the selector"),
+        "a broken hold cannot authorize: {:?}",
+        app.screen().texts()
+    );
+    assert!(app.shows("Send for review?"), "the card stayed up");
+}
+
+/// The chat-completion envelope around a Review's JSON.
+fn review_body(output: &str) -> String {
+    serde_json::json!({
         "id": "chatcmpl-review",
         "object": "chat.completion",
         "model": "review-model",
@@ -310,11 +410,11 @@ fn write_review_json(stream: &mut TcpStream, output: &str) {
             "finish_reason": "stop"
         }]
     })
-    .to_string();
-    write_response(stream, "application/json", response.as_bytes());
+    .to_string()
 }
 
-fn write_sse(stream: &mut TcpStream, output: &str) {
+/// The SSE stream around a Revision's JSON.
+fn revision_events(output: &str) -> String {
     let mut events = String::from("data: ");
     events.push_str(
         &serde_json::json!({
@@ -326,15 +426,5 @@ fn write_sse(stream: &mut TcpStream, output: &str) {
         .to_string(),
     );
     events.push_str("\n\ndata: [DONE]\n\n");
-    write_response(stream, "text/event-stream", events.as_bytes());
-}
-
-fn write_response(stream: &mut TcpStream, content_type: &str, body: &[u8]) {
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        body.len(),
-    );
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
+    events
 }

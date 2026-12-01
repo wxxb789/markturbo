@@ -168,6 +168,13 @@ impl SlipMarks {
             .map(|(node, _)| *node)
     }
 
+    /// The value node the reduced-motion fade set to [`SLIP_DIM`], once its
+    /// tween to full ink was also seen.
+    fn faded_in(&self) -> Option<NodeId> {
+        let ink = self.node_set_to(SLIP_DIM)?;
+        self.starts_to(ink, 1.0).then_some(ink)
+    }
+
     /// The value node `view` binds to a horizontal translation, as mounted.
     fn translate_of(&self, view: NodeId) -> Option<NodeId> {
         self.bindings
@@ -1132,6 +1139,12 @@ fn under_reduced_motion_a_reload_does_not_slide_the_text() {
 
     std::fs::write(&path, "# External\n").expect("external write");
     wait_for_text(&mut app, "# External", "the reloaded text");
+    wait_for_marker(
+        &mut app,
+        "the arriving text's reduced-motion fade",
+        Duration::from_secs(20),
+        |_| marks.lock().unwrap().faded_in().is_some(),
+    );
 
     let editor = node_id(&app, "source-editor");
     let marks = marks.lock().unwrap();
@@ -1193,16 +1206,15 @@ fn a_deleted_file_tab_moves_to_outside_folder() {
     app.wait_for("text:# Plan").expect("the document");
 
     std::fs::remove_file(workspace.path().join("plan.md")).expect("delete plan.md");
-    wait_for_text(&mut app, "Moved or deleted on disk", "the missing banner");
-
     wait_for_marker(
         &mut app,
-        "the deleted tab in Outside folder",
-        Duration::from_secs(20),
+        "the deleted tab in Outside folder with its missing banner",
+        Duration::from_secs(30),
         |screen| {
-            screen
-                .matches("id:sidebar-outside >> id:sidebar-outside-row")
-                .unwrap_or(false)
+            shows(screen, "Moved or deleted on disk")
+                && screen
+                    .matches("id:sidebar-outside >> id:sidebar-outside-row")
+                    .unwrap_or(false)
         },
     );
     assert_eq!(

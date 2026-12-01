@@ -1584,14 +1584,16 @@ mod tests {
         let mut app = Headless::start(config).expect("start the probe");
         app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
             .expect("the probe's window");
-        app.wait_for("text:Original buffer").expect("file loaded");
+        app.wait_for_within("text:Original buffer", std::time::Duration::from_secs(20))
+            .expect("file loaded");
         app
     }
 
     fn conflict_probe() -> Headless {
         let mut app = file_probe();
         press_without_settling(&mut app, "probe-conflict");
-        app.wait_for("id:conflict-banner").expect("conflict banner");
+        app.wait_for_within("id:conflict-banner", std::time::Duration::from_secs(20))
+            .expect("conflict banner");
         app
     }
 
@@ -1600,9 +1602,13 @@ mod tests {
         use nsh_core::MountItem;
 
         let mut app = conflict_probe();
+        // The probe's own banner entry settles first: a reflow still in
+        // flight when the switch lands would read as the switch's.
+        app.settle();
         let batches = capture_batches(&mut app);
         for expected_open in [false, true] {
             press_without_settling(&mut app, "probe-switch-tab");
+            wait_for_banner_open(&mut app, expected_open);
             let height = node(&app, "conflict-banner-slot").bounds.size.height.0;
             assert_eq!(height > 0.0, expected_open, "banner must follow the tab");
             assert!(
@@ -1740,8 +1746,12 @@ mod tests {
         }
 
         let mut app = conflict_probe();
+        // The banner's entry settles before its controls are pressed: a
+        // remount still queued would leave the press on a stale node.
+        app.settle();
         press_without_settling(&mut app, "conflict-compare");
-        app.wait_for("id:conflict-previous").expect("comparison");
+        app.wait_for_within("id:conflict-previous", std::time::Duration::from_secs(20))
+            .expect("comparison");
         let before = app.screen().layout_nodes();
         let watched: Vec<_> = before
             .iter()
@@ -1755,17 +1765,25 @@ mod tests {
             .collect();
         assert_eq!(watched.len(), 3, "Compare controls, counter and disk text");
         press_without_settling(&mut app, "conflict-use-disk");
-        app.wait_for("id:guard-reload").expect("the reload guard");
+        app.wait_for_within("id:guard-reload", std::time::Duration::from_secs(20))
+            .expect("the reload guard");
         // Answer without Headless's settle step, which would finish the fade.
         press_without_settling(&mut app, "guard-reload");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // The answer comes from the reload's read thread: wait for its batch
+        // without moving the manual clock, so the exit fade stays where the
+        // answer left it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while !app
             .screen()
             .matches("id:source-editor >> text:Updated disk contents")
             .unwrap()
         {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            app.next_batch(remaining).expect("reload batch");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the disk version never landed: {:?}",
+                app.screen().texts()
+            );
+            let _ = app.next_batch(std::time::Duration::from_millis(25));
         }
         // Headless clips against the final zero-height frame, not the native
         // interpolated frame. Check the mounted nodes rather than visibility.
@@ -2163,6 +2181,31 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         app.catch_up();
+    }
+
+    /// Waits until the conflict banner slot's height follows the tab the
+    /// press switched to, applying the switch's own batches.
+    fn wait_for_banner_open(app: &mut Headless, expected_open: bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.catch_up();
+            let open = app
+                .screen()
+                .layout_nodes()
+                .iter()
+                .find(|node| node.test_id.as_deref() == Some("conflict-banner-slot"))
+                .is_some_and(|node| node.bounds.size.height.0 > 0.0);
+            if open == expected_open {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the conflict banner never followed the tab: {:?}",
+                app.screen().texts()
+            );
+            app.next_change(std::time::Duration::from_millis(25))
+                .expect("pump the switch");
+        }
     }
 
     /// A layer close returns the keyboard to the layer still open, else to

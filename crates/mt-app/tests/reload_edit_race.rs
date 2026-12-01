@@ -35,7 +35,7 @@ fn edits_during_the_reload_read_stay_in_the_buffer() {
     app.type_text("label:Markdown source", "\nLocal edit.")
         .expect("edit the buffer");
     std::fs::write(&path, "# External change\n").expect("replace the file");
-    app.wait_for("id:conflict-use-disk")
+    app.wait_for_within("id:conflict-use-disk", Duration::from_secs(20))
         .expect("the conflict banner's use-disk choice");
 
     // The reload's disk read waits on the test's gate: the user edits again
@@ -48,7 +48,7 @@ fn edits_during_the_reload_read_stay_in_the_buffer() {
     support::wait_for_marker(
         &mut app,
         "the manual reload's read to reach its gate",
-        Duration::from_secs(5),
+        Duration::from_secs(20),
         |_| mt_app::test_vault::manual_reload_gate_started(&path) == 1,
     );
     app.type_text("label:Markdown source", "\n\nWhile reading.")
@@ -56,9 +56,12 @@ fn edits_during_the_reload_read_stay_in_the_buffer() {
     std::fs::write(&release, "go").expect("release the disk read");
     support::wait_for_marker(
         &mut app,
-        "the reload answer to be decided",
-        Duration::from_secs(10),
-        |_| mt_app::test_vault::manual_reload_answered(&path),
+        "the reload answer to keep the newer edit and its conflict",
+        Duration::from_secs(20),
+        |_| {
+            mt_app::test_vault::manual_reload_answers(&path)
+                .contains(&mt_app::test_vault::ManualReloadAnswer::KeptConflict)
+        },
     );
 
     // The confirmed revision moved: the buffer, its dirty mark and the
@@ -123,7 +126,7 @@ fn a_stale_reload_answer_does_not_reconflict_a_synced_tab() {
     app.type_text("label:Markdown source", "\nLocal edit.")
         .expect("edit the buffer");
     std::fs::write(&path, "# External change\n").expect("replace the file");
-    app.wait_for("id:conflict-use-disk")
+    app.wait_for_within("id:conflict-use-disk", Duration::from_secs(20))
         .expect("the conflict banner's use-disk choice");
 
     // Each of the two Reloads parks on its own release, so the second's
@@ -139,7 +142,7 @@ fn a_stale_reload_answer_does_not_reconflict_a_synced_tab() {
     support::wait_for_marker(
         &mut app,
         "the first reload's read to reach its gate",
-        Duration::from_secs(5),
+        Duration::from_secs(20),
         |_| mt_app::test_vault::manual_reload_gate_started(&path) == 1,
     );
     app.press("id:conflict-use-disk")
@@ -151,7 +154,7 @@ fn a_stale_reload_answer_does_not_reconflict_a_synced_tab() {
     support::wait_for_marker(
         &mut app,
         "the second reload's read to reach its gate",
-        Duration::from_secs(5),
+        Duration::from_secs(20),
         |_| mt_app::test_vault::manual_reload_gate_started(&path) == 2,
     );
 
@@ -211,7 +214,7 @@ fn a_stale_reload_failure_writes_no_notice() {
     app.type_text("label:Markdown source", "\nLocal edit.")
         .expect("edit the buffer");
     std::fs::write(&path, "# External change\n").expect("replace the file");
-    app.wait_for("id:conflict-use-disk")
+    app.wait_for_within("id:conflict-use-disk", Duration::from_secs(20))
         .expect("the conflict banner's use-disk choice");
 
     // Each of the two Reloads parks on its own release, so the second's
@@ -227,7 +230,7 @@ fn a_stale_reload_failure_writes_no_notice() {
     support::wait_for_marker(
         &mut app,
         "the first reload's read to reach its gate",
-        Duration::from_secs(5),
+        Duration::from_secs(20),
         |_| mt_app::test_vault::manual_reload_gate_started(&path) == 1,
     );
     app.press("id:conflict-use-disk")
@@ -239,7 +242,7 @@ fn a_stale_reload_failure_writes_no_notice() {
     support::wait_for_marker(
         &mut app,
         "the second reload's read to reach its gate",
-        Duration::from_secs(5),
+        Duration::from_secs(20),
         |_| mt_app::test_vault::manual_reload_gate_started(&path) == 2,
     );
 
@@ -265,5 +268,67 @@ fn a_stale_reload_failure_writes_no_notice() {
             .any(|text| text.contains("Reload failed")),
         "the stale failure posted over the newer sync: {:?}",
         app.screen().texts()
+    );
+}
+
+#[test]
+fn a_failed_manual_reload_answers_with_the_failure_kind() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("plan.md");
+    let release = dir.path().join("release-reload");
+    std::fs::write(&path, "# Original\n").expect("write fixture");
+
+    let fixture = support::AppFixture::new();
+    let mut app = fixture.start_with(support::Start::new().open(&path));
+    app.wait_for("label:Markdown source")
+        .expect("source editor");
+
+    app.type_text("label:Markdown source", "\nLocal edit.")
+        .expect("edit the buffer");
+    std::fs::write(&path, "# External change\n").expect("replace the file");
+    app.wait_for_within("id:conflict-use-disk", Duration::from_secs(20))
+        .expect("the conflict banner's use-disk choice");
+
+    mt_app::test_vault::gate_manual_reload(&path, &release);
+    app.press("id:conflict-use-disk")
+        .expect("ask to reload from disk");
+    app.wait_for("id:guard-reload").expect("the reload guard");
+    app.press("id:guard-reload").expect("confirm the reload");
+    support::wait_for_marker(
+        &mut app,
+        "the reload's read to reach its gate",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::manual_reload_gate_started(&path) == 1,
+    );
+
+    // The read fails: its source is gone when the gate releases it.
+    std::fs::remove_file(&path).expect("remove the source of the read");
+    std::fs::write(&release, "go").expect("release the disk read");
+    support::wait_for_marker(
+        &mut app,
+        "the failed reload answer",
+        Duration::from_secs(20),
+        |_| {
+            mt_app::test_vault::manual_reload_answers(&path)
+                .contains(&mt_app::test_vault::ManualReloadAnswer::Failed)
+        },
+    );
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("Reload failed")),
+        "the failed read says so: {:?}",
+        app.screen().texts()
+    );
+    assert!(
+        !mt_app::test_vault::manual_reload_answers(&path)
+            .contains(&mt_app::test_vault::ManualReloadAnswer::KeptConflict),
+        "a failed read is not the kept-conflict answer"
+    );
+    assert!(
+        editor_text(&app).contains("Local edit."),
+        "the failed read kept the buffer: {:?}",
+        editor_text(&app)
     );
 }

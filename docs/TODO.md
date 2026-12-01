@@ -174,8 +174,7 @@
 - [ ] **`focus_after_close` strictness (PR #80 review).**
   - The test asserts that the new editor's first focus arrives within the app's own retry window
     (`FOCUS_RETRY_FRAMES`), not that a key typed at the exact frame the editor appears lands.
-  - `reload_edit_race`'s no-notice assertion can still read the screen before a post-marker notice batch.
-  - Tighten both only if nsh-testing gains a frame-exact or task-completion hook.
+  - Tighten it only if nsh-testing gains a frame-exact or task-completion hook.
 - [ ] **Drops while a card or Settings is open (Goal 22 lane 22-B).** The drop handlers live on the
   shell root, so a file dragged over an open consent card, the close guard, or the Settings page still
   shows the drop screen (the overlay layer draws it above the card) and a drop opens documents behind

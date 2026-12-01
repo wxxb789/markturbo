@@ -97,7 +97,11 @@ impl AppState {
                 // Withdrawn while the request was out: its answer is not this
                 // surface's to apply.
                 #[cfg(any(test, feature = "test-vault"))]
-                note_superseded_translation();
+                if matches!(result, Ok(Ok(_))) {
+                    // Only a successful late answer is the kind a test waits
+                    // on: a failed one writes nothing either way.
+                    note_superseded_translation();
+                }
                 return;
             }
             state.translation_request.finish(ticket);

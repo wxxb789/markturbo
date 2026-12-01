@@ -500,7 +500,7 @@ fn a_second_press_mid_slide_retargets_from_the_current_position() {
         }
         assert_stop(&app, before);
         cycle_without_advancing(&mut app, &trace);
-        app.wait(sample).expect("advance part of the slide");
+        support::advance(&mut app, sample).expect("advance part of the slide");
         let x1 = divider_x(&app);
         assert!(
             x1 > intermediate * width && x1 < before * width,
@@ -518,7 +518,7 @@ fn a_second_press_mid_slide_retargets_from_the_current_position() {
             "retarget toward {} points must not jump: {x1:.2} -> {x2:.2}",
             target * width
         );
-        app.wait(sample).expect("advance the retargeted slide");
+        support::advance(&mut app, sample).expect("advance the retargeted slide");
         assert!(
             (divider_x(&app) - x2) * remaining.signum() > 0.0,
             "the retargeted slide moves toward its new stop"
@@ -871,8 +871,7 @@ fn split_web_keeps_the_same_webview_in_preview_and_on_the_way_out() {
         "Split to Preview keeps the same WebView"
     );
     cycle_without_advancing(&mut app, &trace);
-    app.wait(Duration::from_millis(32))
-        .expect("advance into the exit");
+    support::advance(&mut app, Duration::from_millis(32)).expect("advance into the exit");
     assert!(divider_x(&app) < stage_width(&app));
     assert_eq!(
         app.screen().id("id:web-view").unwrap(),

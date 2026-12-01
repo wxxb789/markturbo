@@ -336,7 +336,10 @@ impl AppState {
                 #[cfg(any(test, feature = "test-vault"))]
                 {
                     crate::test_vault::note_superseded_reload(&path);
-                    crate::test_vault::note_manual_reload_answered(&path);
+                    crate::test_vault::note_manual_reload_answer(
+                        &path,
+                        crate::test_vault::ManualReloadAnswer::Superseded,
+                    );
                 }
                 return;
             }
@@ -345,13 +348,19 @@ impl AppState {
                 Ok(Err(error)) => {
                     state.notify_failure(crate::i18n::Key::ReloadFailed, &error);
                     #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::note_manual_reload_answered(&path);
+                    crate::test_vault::note_manual_reload_answer(
+                        &path,
+                        crate::test_vault::ManualReloadAnswer::Failed,
+                    );
                     return;
                 }
                 Err(error) => {
                     state.notify_failure(crate::i18n::Key::ReloadFailed, &error);
                     #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::note_manual_reload_answered(&path);
+                    crate::test_vault::note_manual_reload_answer(
+                        &path,
+                        crate::test_vault::ManualReloadAnswer::Failed,
+                    );
                     return;
                 }
             };
@@ -363,7 +372,10 @@ impl AppState {
                 .cloned()
             else {
                 #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::note_manual_reload_answered(&path);
+                crate::test_vault::note_manual_reload_answer(
+                    &path,
+                    crate::test_vault::ManualReloadAnswer::Closed,
+                );
                 return;
             };
             // A disk event that moved this tab on while the read was in
@@ -371,7 +383,10 @@ impl AppState {
             // the answer predates it and must not clear its notice.
             if !current.disk_generation.accepts(confirmed_generation) {
                 #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::note_manual_reload_answered(&path);
+                crate::test_vault::note_manual_reload_answer(
+                    &path,
+                    crate::test_vault::ManualReloadAnswer::DiskMoved,
+                );
                 return;
             }
             state.note_detected_target(&current, &loaded);
@@ -379,14 +394,20 @@ impl AppState {
                 state.note_conflict_of(&current, Some(&loaded.stamp));
                 state.focus_editor();
                 #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::note_manual_reload_answered(&path);
+                crate::test_vault::note_manual_reload_answer(
+                    &path,
+                    crate::test_vault::ManualReloadAnswer::KeptConflict,
+                );
                 return;
             }
             state.adopt_disk_version(&current, loaded);
             state.notify_named(crate::i18n::Key::Reloaded, &current.path);
             state.focus_editor();
             #[cfg(any(test, feature = "test-vault"))]
-            crate::test_vault::note_manual_reload_answered(&path);
+            crate::test_vault::note_manual_reload_answer(
+                &path,
+                crate::test_vault::ManualReloadAnswer::Applied,
+            );
         });
     }
 

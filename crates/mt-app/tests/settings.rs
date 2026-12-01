@@ -530,10 +530,12 @@ fn an_endpoint_switch_during_a_credential_hold_leaves_the_other_key_alone() {
         "b's hold was still open while a was read"
     );
 
-    app.wait(Duration::from_millis(
-        mt_app::ui::motion::UNDO_HOLD_MS + 500,
-    ))
-    .expect("b's hold elapses");
+    support::wait_for_marker(
+        &mut app,
+        "the credential hold to commit at its deadline",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::stored(&target_b).is_none(),
+    );
     assert_eq!(
         mt_app::test_vault::stored(&target_a).as_deref(),
         Some("synthetic-key-a"),
@@ -623,10 +625,12 @@ fn leaving_settings_keeps_the_credential_hold_running() {
     app.wait_for_within("id:status-undo", Duration::from_secs(1))
         .expect("the editor status line carries the pending Undo");
 
-    app.wait(Duration::from_millis(
-        mt_app::ui::motion::UNDO_HOLD_MS + 500,
-    ))
-    .expect("the hold elapses");
+    support::wait_for_marker(
+        &mut app,
+        "the credential hold to commit at its deadline",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::stored(&target).is_none(),
+    );
     assert_eq!(
         mt_app::test_vault::stored(&target),
         None,

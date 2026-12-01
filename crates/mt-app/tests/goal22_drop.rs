@@ -489,7 +489,7 @@ fn a_drop_behind_a_card_changes_nothing() {
     app.type_text("label:Markdown source", "\nLocal edit.")
         .expect("edit the buffer");
     std::fs::write(&open_path, "# External\n").expect("external write");
-    app.wait_for("text:Changed on disk")
+    app.wait_for_within("text:Changed on disk", Duration::from_secs(20))
         .expect("the conflict banner");
 
     // The reload guard is up: it owns the interaction.
@@ -497,9 +497,14 @@ fn a_drop_behind_a_card_changes_nothing() {
         .expect("ask for the disk version");
     app.wait_for("id:guard-reload").expect("the guard card");
 
+    let before = mt_app::test_vault::blocked_drags();
     drag_enter(&mut app, vec![file_uri(&dropped)]);
-    app.wait(Duration::from_millis(300))
-        .expect("let a screen appear");
+    support::wait_for_marker(
+        &mut app,
+        "the drag behind the card to be refused",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::blocked_drags() > before,
+    );
     assert_eq!(
         app.screen().count("id:drop-screen").expect("selector"),
         0,
@@ -507,10 +512,15 @@ fn a_drop_behind_a_card_changes_nothing() {
         app.screen().texts()
     );
 
+    let before = mt_app::test_vault::blocked_drops();
     app.drop_files("id:shell", vec![file_uri(&dropped)])
         .expect("drop behind the card");
-    app.wait(Duration::from_millis(800))
-        .expect("let a drop commit");
+    support::wait_for_marker(
+        &mut app,
+        "the drop behind the card to be refused",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::blocked_drops() > before,
+    );
     assert_eq!(
         open_tabs(&app),
         1,
@@ -556,9 +566,14 @@ fn a_drop_that_lands_behind_settings_does_not_open() {
         .expect("the Settings item");
     app.press("id:title-menu-settings").expect("open Settings");
 
+    let before = mt_app::test_vault::blocked_drops();
     std::fs::write(&release, b"").expect("let the read finish");
-    app.wait(Duration::from_millis(800))
-        .expect("let the drop commit");
+    support::wait_for_marker(
+        &mut app,
+        "the drop's commit to be refused behind Settings",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::blocked_drops() > before,
+    );
     app.press_key("escape").expect("close Settings");
     app.wait_for("id:welcome-open-folder")
         .expect("the drop opened nothing: the welcome is back");
@@ -599,9 +614,14 @@ fn a_folder_scan_that_lands_behind_settings_does_not_open() {
         .expect("the Settings item");
     app.press("id:title-menu-settings").expect("open Settings");
 
+    let before = mt_app::test_vault::blocked_drops();
     std::fs::write(&release, b"").expect("let the scan finish");
-    app.wait(Duration::from_millis(800))
-        .expect("let the drop commit");
+    support::wait_for_marker(
+        &mut app,
+        "the folder drop's commit to be refused behind Settings",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::blocked_drops() > before,
+    );
     app.press_key("escape").expect("close Settings");
     app.wait_for("id:welcome-open-folder")
         .expect("the workspace stayed closed: the welcome is back");
@@ -631,7 +651,7 @@ fn a_folder_drop_blocked_by_a_card_clears_its_opening_notice() {
     app.type_text("label:Markdown source", "\nLocal edit.")
         .expect("edit the buffer");
     std::fs::write(&path, "# External\n").expect("external write");
-    app.wait_for("text:Changed on disk")
+    app.wait_for_within("text:Changed on disk", Duration::from_secs(20))
         .expect("the conflict banner");
 
     // The drop is accepted while nothing blocks it; its folder scan parks.
@@ -652,9 +672,14 @@ fn a_folder_drop_blocked_by_a_card_clears_its_opening_notice() {
     app.press("id:conflict-use-disk")
         .expect("ask for the disk version");
     app.wait_for("id:guard-reload").expect("the reload guard");
+    let before = mt_app::test_vault::blocked_drops();
     std::fs::write(&release, b"").expect("let the scan finish");
-    app.wait(Duration::from_millis(800))
-        .expect("let the drop land");
+    support::wait_for_marker(
+        &mut app,
+        "the blocked folder drop to clear its notice",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::blocked_drops() > before,
+    );
     assert!(
         !app.screen()
             .texts()
@@ -702,9 +727,14 @@ fn a_superseded_mixed_drop_publishes_no_skipped_notice() {
     app.wait_for("id:workspace-home-file >> text:other.md")
         .expect("B is the workspace");
 
+    let before = mt_app::test_vault::drops_decided();
     std::fs::write(&release, b"").expect("let the slow read finish");
-    app.wait(Duration::from_millis(1_500))
-        .expect("let the drop land");
+    support::wait_for_marker(
+        &mut app,
+        "the superseded drop to finish deciding",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::drops_decided() > before,
+    );
     assert!(
         !app.screen()
             .texts()
@@ -759,9 +789,14 @@ fn a_superseded_document_only_drop_publishes_no_skipped_notice() {
     app.wait_for("id:workspace-home-file >> text:other.md")
         .expect("B is the workspace");
 
+    let before = mt_app::test_vault::drops_decided();
     std::fs::write(&release, b"").expect("let the slow read finish");
-    app.wait(Duration::from_millis(1_500))
-        .expect("let the drop land");
+    support::wait_for_marker(
+        &mut app,
+        "the superseded drop to finish deciding",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::drops_decided() > before,
+    );
     assert!(
         !app.screen()
             .texts()
@@ -806,9 +841,14 @@ fn a_drop_behind_the_review_consent_changes_nothing() {
     app.wait_for("id:consent-card")
         .expect("the Review disclosure");
 
+    let before = mt_app::test_vault::blocked_drags();
     drag_enter(&mut app, vec![file_uri(&dropped)]);
-    app.wait(Duration::from_millis(300))
-        .expect("let a screen appear");
+    support::wait_for_marker(
+        &mut app,
+        "the drag behind the consent card to be refused",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::blocked_drags() > before,
+    );
     assert_eq!(
         app.screen().count("id:drop-screen").expect("selector"),
         0,
@@ -816,10 +856,15 @@ fn a_drop_behind_the_review_consent_changes_nothing() {
         app.screen().texts()
     );
 
+    let before = mt_app::test_vault::blocked_drops();
     app.drop_files("id:shell", vec![file_uri(&dropped)])
         .expect("drop behind the consent");
-    app.wait(Duration::from_millis(800))
-        .expect("let a drop commit");
+    support::wait_for_marker(
+        &mut app,
+        "the drop behind the consent card to be refused",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::blocked_drops() > before,
+    );
     assert_eq!(
         open_tabs(&app),
         1,
@@ -869,9 +914,14 @@ fn a_slow_drop_never_overrides_a_newer_workspace_choice() {
 
     // The older drop's folder must not become the workspace now: the palette
     // still lists B's files and none of A's.
+    let before = mt_app::test_vault::drops_decided();
     std::fs::write(&release, b"").expect("let the slow read finish");
-    app.wait(Duration::from_millis(1_500))
-        .expect("let the drop land");
+    support::wait_for_marker(
+        &mut app,
+        "the slow drop to finish deciding",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::drops_decided() > before,
+    );
     app.press_key("mod+p").expect("open the palette");
     app.wait_for("id:palette-input")
         .expect("the palette's line");
@@ -1156,9 +1206,14 @@ fn a_superseded_drops_read_failure_publishes_no_notice() {
     app.wait_for("id:workspace-home-file >> text:other.md")
         .expect("B is the workspace");
 
+    let before = mt_app::test_vault::drops_decided();
     std::fs::write(&release, b"").expect("let the failing read return");
-    app.wait(Duration::from_millis(1_500))
-        .expect("let the drop land");
+    support::wait_for_marker(
+        &mut app,
+        "the superseded drop to finish deciding",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::drops_decided() > before,
+    );
     assert!(
         !app.screen()
             .texts()
@@ -1216,6 +1271,7 @@ fn a_file_dropped_twice_opens_one_tab() {
     // Two drops of one slow file: both reads are in flight before either
     // commits.
     mt_app::test_vault::gate_reads(&path, [release.clone(), release.clone()]);
+    let before = mt_app::test_vault::drops_decided();
     app.drop_files("id:shell", vec![file_uri(&path)])
         .expect("first drop");
     app.drop_files("id:shell", vec![file_uri(&path)])
@@ -1229,8 +1285,12 @@ fn a_file_dropped_twice_opens_one_tab() {
 
     std::fs::write(&release, b"").expect("let both reads finish");
     app.wait_for("text:# Notes").expect("the document opened");
-    app.wait(Duration::from_millis(800))
-        .expect("let the second drop commit");
+    support::wait_for_marker(
+        &mut app,
+        "both drops to finish deciding",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::drops_decided() >= before + 2,
+    );
     assert_eq!(
         open_tabs(&app),
         1,

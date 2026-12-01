@@ -708,8 +708,6 @@ fn a_late_review_result_leaves_the_card_its_focus() {
     release.send(()).expect("release the Review answer");
     app.wait_for(&format!("text:{question}"))
         .expect("the late questions arrived");
-    app.wait(Duration::from_millis(200))
-        .expect("the arrival's focus step");
 
     // The card kept the keyboard: a character never reaches the answer field
     // behind it...

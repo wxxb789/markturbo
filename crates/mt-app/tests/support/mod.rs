@@ -76,11 +76,10 @@ pub fn wait_for_pending_dialog(app: &mut Headless, what: &str, timeout: Duration
 /// Waits until `done` holds for what the app shows, advancing it between
 /// looks: `Headless::wait_until()` only looks again after a batch, so on the
 /// system clock a marker a background thread sets without scheduling UI work
-/// can time out while the condition already holds. Every look drains the
-/// whole queued batch backlog first (`Headless::catch_up`, what `wait_until`
-/// does before its first check), so a marker that reads true cannot leave a
-/// batch that was already queued unapplied; the pump then waits for the next
-/// one.
+/// can time out while the condition already holds. The queued backlog drains
+/// after the marker reads true (`Headless::catch_up`), so the batch the
+/// marker's event produced is applied before the caller's assertions read
+/// the screen.
 pub fn wait_for_marker(
     app: &mut Headless,
     what: &str,
@@ -89,8 +88,8 @@ pub fn wait_for_marker(
 ) {
     let deadline = Instant::now() + timeout;
     loop {
-        app.catch_up();
         if done(app.screen()) {
+            app.catch_up();
             return;
         }
         assert!(
@@ -103,7 +102,7 @@ pub fn wait_for_marker(
 }
 
 /// A full hold-to-send: the production control declares no long-press delay,
-/// so the harness holds past the charge itself.
+/// so the harness holds until the card closes on the send, then releases.
 pub fn hold_send(app: &mut Headless) {
     use nsh_core::geometry::{point, px};
 
@@ -113,7 +112,35 @@ pub fn hold_send(app: &mut Headless) {
         DragOptions::default(),
     )
     .expect("hold the send control");
-    app.wait(Duration::from_millis(1_100))
-        .expect("the full charge");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app
+        .screen()
+        .matches("id:consent-card")
+        .expect("the consent card selector")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the consent hold never authorized: {:?}",
+            app.screen().texts()
+        );
+        app.next_frame(Duration::from_millis(16))
+            .expect("advance the hold's charge");
+    }
     app.drop_held().expect("release the send control");
+}
+
+/// Moves a manual clock by `time`, a display frame at a time, without
+/// settling: it is the injected advance a test needs to stop mid-animation,
+/// which [`Headless::run_for`] would finish.
+pub fn advance(app: &mut Headless, time: Duration) -> Result<(), String> {
+    assert!(
+        app.clock().is_manual(),
+        "advance() moves the injected clock only"
+    );
+    let mut moved = Duration::ZERO;
+    while moved < time {
+        let by = Duration::from_millis(16).min(time - moved);
+        moved += app.next_frame(by)?;
+    }
+    Ok(())
 }

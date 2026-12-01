@@ -730,7 +730,6 @@ fn rejecting_every_hunk_then_done_keeps_the_exact_bytes() {
     let store = config.path().join("data/usage.json");
     let finalized = std::fs::read(&store).expect("finalized usage aggregate");
     app.press_key("ctrl+enter").expect("Ctrl+Enter again");
-    app.wait(Duration::from_millis(300)).expect("settle");
     assert_eq!(std::fs::read(&store).unwrap(), finalized);
     assert!(app.shows(&bytes) && app.shows("Dirty: false"));
     assert_eq!(std::fs::read(&document).unwrap(), source.as_bytes());
@@ -1013,6 +1012,7 @@ fn RevisionAcrossDocuments() -> impl IntoElement {
     let hunks = state.revision_hunks;
     let busy_state = state.clone();
     let tabs = state.tabs;
+    let active = state.active;
     view()
         .flex_col()
         .child(text("Review").on_press(move || review.start_review()))
@@ -1044,9 +1044,12 @@ fn RevisionAcrossDocuments() -> impl IntoElement {
         .child(text(move || {
             format!("Busy: {}", busy_state.revision_busy())
         }))
+        .child(text(move || {
+            format!("Busy elsewhere: {}", state.revision_busy_elsewhere())
+        }))
         .child(text(move || format!("Tabs: {}", tabs.get().len())))
         .child(text(move || {
-            format!("Active: {}", state.active.get().unwrap_or_default())
+            format!("Active: {}", active.get().unwrap_or_default())
         }))
         .child(text(move || {
             tabs.get()
@@ -1142,8 +1145,10 @@ fn a_prepared_review_keeps_an_in_flight_revision_until_it_is_sent() {
     app.wait_for("text:Tabs: 2")
         .expect("the other document is open");
     app.press("text:Review").expect("review the other document");
-    app.wait(Duration::from_millis(300))
-        .expect("the preparation settles");
+    app.wait_for("text:Busy: false")
+        .expect("the other tab is not busy");
+    app.wait_for("text:Hunks: 0")
+        .expect("the other tab has no Revision hunks");
     assert!(
         app.shows("Busy: false") && app.shows("Hunks: 0"),
         "the other tab shows nothing of the in-flight Revision: {:?}",
@@ -1157,12 +1162,21 @@ fn a_prepared_review_keeps_an_in_flight_revision_until_it_is_sent() {
     // The late answer lands in its own tab's session: the shown tab has no
     // hunks of it, and nothing of it can be applied from there.
     app.press("text:Open other").expect("back to the other tab");
+    app.wait_for("text:Busy elsewhere: true")
+        .expect("the Revision is still out on the background tab");
     release.send(()).expect("release the Revision answer");
     answer_sent
         .recv_timeout(Duration::from_secs(20))
         .expect("the answer is sent");
-    app.wait(Duration::from_millis(1500))
-        .expect("the late answer lands");
+    app.wait_for_within("text:Busy elsewhere: false", Duration::from_secs(20))
+        .expect("the late answer lands while the other tab is shown");
+    app.wait_for("text:Hunks: 0")
+        .expect("the shown tab has none of the late answer's hunks");
+    app.press("text:Open first")
+        .expect("check the reviewed tab's answer");
+    app.wait_for_within("text:Hunks: 2", Duration::from_secs(20))
+        .expect("the late answer's hunks landed on the reviewed tab");
+    app.press("text:Open other").expect("back to the other tab");
     assert!(
         app.shows("Hunks: 0") && app.shows("Busy: false"),
         "a background tab's answer never replaces the shown tab: {:?}",
@@ -1170,7 +1184,6 @@ fn a_prepared_review_keeps_an_in_flight_revision_until_it_is_sent() {
     );
     app.press("text:Approve first hunk")
         .expect("try to accept the other tab's hunk");
-    app.wait(Duration::from_millis(300)).expect("settle");
     let both = format!("[{source}][{other_source}]");
     assert!(
         app.screen()
@@ -1200,7 +1213,7 @@ fn a_prepared_review_keeps_an_in_flight_revision_until_it_is_sent() {
         .expect("send the reviewed tab's Review");
     app.wait_for("text:Hunks: 0")
         .expect("the sent Review cleared the tab's Revision");
-    app.wait(Duration::from_millis(1500))
+    app.wait_for_within("text:Review ready", Duration::from_secs(20))
         .expect("the new Review's answer lands");
     assert_eq!(std::fs::read_to_string(&document).unwrap(), source);
     assert_eq!(std::fs::read_to_string(&other).unwrap(), other_source);
@@ -1306,8 +1319,6 @@ fn a_prepared_revision_lands_on_the_tab_that_prepared_it() {
         .expect("the Revision finished");
     app.wait_for_within("text:Hunks: 2", Duration::from_secs(20))
         .expect("A's own Revision is live");
-    app.wait(Duration::from_millis(300))
-        .expect("the answer settles");
 
     // B, the other tab, has nothing of the answer.
     app.press("text:Open other").expect("back to B");
@@ -1401,8 +1412,6 @@ fn revision_keys_are_inert_under_a_translation_card() {
 
     // `A` is the card's to ignore: no decision, no buffer write.
     app.press_key("a").expect("press A under the card");
-    app.wait(Duration::from_millis(200))
-        .expect("the decision would land by now");
     assert!(
         app.shows("0 of 2 decided"),
         "A decided under the Translation card: {:?}",
@@ -1421,8 +1430,6 @@ fn revision_keys_are_inert_under_a_translation_card() {
         .expect("cancel the Translation");
     app.wait_for_gone("id:consent-card", Duration::from_secs(2))
         .expect("the card closed");
-    app.wait(Duration::from_millis(500))
-        .expect("a late decision would land by now");
     assert!(
         app.shows("0 of 2 decided"),
         "a decision landed after the card closed: {:?}",
@@ -1508,8 +1515,6 @@ fn a_decision_survives_the_cancel_of_a_later_review() {
     app.wait_for("text:1 of 2 decided")
         .expect("the decision survived the cancel");
     app.press_key("a").expect("type in the editor");
-    app.wait(Duration::from_millis(200))
-        .expect("a decision would land by now");
     assert!(
         app.shows("1 of 2 decided"),
         "`a` decided a hunk: {:?}",
