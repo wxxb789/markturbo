@@ -972,7 +972,8 @@ fn normalized_skill_origin_path(
     path: &Path,
 ) -> Result<String, ReviewRequestBuildError> {
     let path = crate::workspace::long_path(path);
-    normalized_skill_relative_path(origin.canonical_root(), &path)
+    let canonical_root = crate::workspace::long_path(origin.canonical_root());
+    normalized_skill_relative_path(&canonical_root, &path)
         .or_else(|_| normalized_skill_relative_path(origin.lexical_root(), &path))
 }
 

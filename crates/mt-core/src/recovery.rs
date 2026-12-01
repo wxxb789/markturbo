@@ -748,21 +748,11 @@ impl RecoveryStore {
     }
 
     /// Non-Windows builds deliberately provide no plaintext fallback.
-    #[cfg(all(not(windows), not(feature = "test-support")))]
+    #[cfg(not(windows))]
     pub fn open() -> Result<(Self, RecoveryMaintenance), RecoveryError> {
         Err(RecoveryError::Unavailable(
             "current-user DPAPI is only available on Windows",
         ))
-    }
-
-    #[cfg(all(not(windows), feature = "test-support"))]
-    pub fn open() -> Result<(Self, RecoveryMaintenance), RecoveryError> {
-        let root = crate::runtime_paths::recovery_dir().ok_or(RecoveryError::Unavailable(
-            "no per-user application-data directory is available",
-        ))?;
-        let store = Self::new_at(root, Arc::new(MemoryProtector))?;
-        let maintenance = store.prune()?;
-        Ok((store, maintenance))
     }
 
     #[cfg(all(test, windows))]

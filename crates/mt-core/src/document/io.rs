@@ -2863,6 +2863,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "content\n");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn load_and_save_as_keep_a_verbatim_trailing_dot_path_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let real = root.join("note");
+        std::fs::write(&real, b"real\n").unwrap();
+        let dotted = root.join("note.");
+
+        let error = load(&dotted).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+
+        let saved = save_as(&dotted, "dotted\n", Newline::Lf, false).unwrap();
+        assert_eq!(saved.path, dotted);
+        assert_eq!(std::fs::read(&dotted).unwrap(), b"dotted\n");
+        assert_eq!(std::fs::read(&real).unwrap(), b"real\n");
+    }
+
     #[test]
     fn save_as_captures_a_new_skill_origin_from_the_committed_source() {
         let dir = tempfile::tempdir().unwrap();

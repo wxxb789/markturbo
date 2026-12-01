@@ -264,43 +264,92 @@ impl WatchWorker {
 /// turned on spells `Plan.md` and `plan.md` as two different files, and the
 /// two must stay two watches, two tabs and two paths.
 ///
+/// The prefix is stripped only when Win32 would resolve the plain spelling to
+/// the same entry: a component Win32 rewrites (a trailing dot or space, a
+/// reserved device name, `..`) or a result past `MAX_PATH` keeps the verbatim
+/// form, because `\\?\C:\Windows\win.ini.` and `C:\Windows\win.ini.` name
+/// different entries.
+///
 /// The result is a path: a caller registers or opens with it as it was given,
 /// minus a Windows verbatim prefix.
 pub fn normalize_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
-        use std::path::{Component, Prefix};
-
-        if let Some(Component::Prefix(prefix)) = path.components().next() {
-            match prefix.kind() {
-                Prefix::VerbatimDisk(letter) => {
-                    let mut plain = PathBuf::from(format!("{}:\\", letter as char));
-                    for component in path.components().skip(2) {
-                        plain.push(component.as_os_str());
-                    }
-                    plain
-                }
-                Prefix::VerbatimUNC(server, share) => {
-                    let mut plain = PathBuf::from(format!(
-                        r"\\{}\{}",
-                        server.to_string_lossy(),
-                        share.to_string_lossy()
-                    ));
-                    for component in path.components().skip(2) {
-                        plain.push(component.as_os_str());
-                    }
-                    plain
-                }
-                _ => path.to_path_buf(),
-            }
-        } else {
-            path.to_path_buf()
+        if let Some(plain) = plain_verbatim_path(path) {
+            return plain;
         }
     }
-    #[cfg(not(windows))]
-    {
-        path.to_path_buf()
+    path.to_path_buf()
+}
+
+#[cfg(windows)]
+fn plain_verbatim_path(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::path::{Component, Prefix};
+
+    let mut components = path.components();
+    let mut plain = match components.next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::VerbatimDisk(letter) => PathBuf::from(format!("{}:\\", letter as char)),
+            Prefix::VerbatimUNC(server, share) => {
+                let server = server.to_str()?;
+                let share = share.to_str()?;
+                if !plain_name_is_verbatim_safe(server) || !plain_name_is_verbatim_safe(share) {
+                    return None;
+                }
+                PathBuf::from(format!(r"\\{server}\{share}"))
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if !matches!(components.next(), Some(Component::RootDir)) {
+        return None;
     }
+    for component in components {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        if !plain_name_is_verbatim_safe(name) {
+            return None;
+        }
+        plain.push(name);
+    }
+    if plain.as_os_str().encode_wide().count() > 260 {
+        return None;
+    }
+    Some(plain)
+}
+
+#[cfg(windows)]
+fn plain_name_is_verbatim_safe(name: impl AsRef<std::ffi::OsStr>) -> bool {
+    const RESERVED: [&str; 22] = [
+        "AUX", "NUL", "PRN", "CON", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+
+    let Some(name) = name.as_ref().to_str() else {
+        return false;
+    };
+    if name.is_empty() || name.encode_utf16().count() > 255 {
+        return false;
+    }
+    if name.bytes().any(|byte| {
+        byte <= 0x1f
+            || matches!(
+                byte,
+                b'<' | b'>' | b':' | b'"' | b'/' | b'\\' | b'|' | b'?' | b'*'
+            )
+    }) {
+        return false;
+    }
+    if name.ends_with([' ', '.']) {
+        return false;
+    }
+    let base = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    !RESERVED
+        .iter()
+        .any(|reserved| base.eq_ignore_ascii_case(reserved))
 }
 
 /// Windows: `path` in the file system's long spelling, so a path held in its
@@ -314,33 +363,39 @@ pub fn normalize_path(path: &Path) -> PathBuf {
 pub fn long_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
-        use windows::{Win32::Storage::FileSystem::GetLongPathNameW, core::PCWSTR};
-
-        let normalized = normalize_path(path);
-        let path = normalized.as_path();
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut buffer = vec![0u16; wide.len()];
-        loop {
-            // SAFETY: `wide` is NUL-terminated and `buffer` is a live buffer
-            // whose length is passed in.
-            let written = unsafe { GetLongPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buffer)) };
-            if written == 0 {
-                return match path.parent() {
-                    Some(parent) => long_path(parent).join(path.file_name().unwrap_or_default()),
-                    None => path.to_path_buf(),
-                };
-            }
-            if (written as usize) < buffer.len() {
-                buffer.truncate(written as usize);
-                return std::ffi::OsString::from_wide(&buffer).into();
-            }
-            buffer.resize(written as usize + 1, 0);
-        }
+        long_path_from(&normalize_path(path))
     }
     #[cfg(not(windows))]
     {
         path.to_path_buf()
+    }
+}
+
+/// `GetLongPathNameW` on one spelling, never re-normalizing an ancestor: a
+/// verbatim spelling kept because its tail is unsafe must not lose the prefix
+/// when only a parent exists.
+#[cfg(windows)]
+fn long_path_from(path: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    use windows::{Win32::Storage::FileSystem::GetLongPathNameW, core::PCWSTR};
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut buffer = vec![0u16; wide.len()];
+    loop {
+        // SAFETY: `wide` is NUL-terminated and `buffer` is a live buffer
+        // whose length is passed in.
+        let written = unsafe { GetLongPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buffer)) };
+        if written == 0 {
+            return match path.parent() {
+                Some(parent) => long_path_from(parent).join(path.file_name().unwrap_or_default()),
+                None => path.to_path_buf(),
+            };
+        }
+        if (written as usize) < buffer.len() {
+            buffer.truncate(written as usize);
+            return std::ffi::OsString::from_wide(&buffer).into();
+        }
+        buffer.resize(written as usize + 1, 0);
     }
 }
 
@@ -1328,6 +1383,30 @@ mod tests {
             normalize_path(Path::new(r"\\?\Volume{8f2a}\Plan.MD")),
             PathBuf::from(r"\\?\Volume{8f2a}\Plan.MD")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_windows_paths_that_win32_would_rewrite_stay_verbatim() {
+        for path in [
+            r"\\?\C:\notes\plan.",
+            r"\\?\C:\notes\plan ",
+            r"\\?\C:\notes\CON",
+            r"\\?\C:\notes\con.txt",
+            r"\\?\C:\notes\plan:stream",
+            r"\\?\C:\notes\plan*",
+            r"\\?\C:\notes\..\plan.md",
+            r"\\?\UNC\server\share\plan.",
+            r"\\?\C:",
+        ] {
+            assert_eq!(
+                normalize_path(Path::new(path)),
+                PathBuf::from(path),
+                "{path} must keep the verbatim spelling"
+            );
+        }
+        let long = format!(r"\\?\C:\notes\{}", "x".repeat(260));
+        assert_eq!(normalize_path(Path::new(&long)), PathBuf::from(&long));
     }
 
     #[cfg(windows)]

@@ -1,5 +1,14 @@
 use super::*;
 
+#[cfg(all(not(windows), feature = "test-support"))]
+#[test]
+fn test_support_open_requires_an_explicit_root() {
+    assert!(matches!(
+        RecoveryStore::open(),
+        Err(RecoveryError::Unavailable(_))
+    ));
+}
+
 #[cfg(windows)]
 #[test]
 fn production_root_rejects_unc_paths_without_network_access() {
