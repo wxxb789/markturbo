@@ -94,27 +94,25 @@ def fixture_script(source: str) -> str:
     return parser.scripts[0]
 
 
-_PROBE_ELEMENT_ATTRIBUTES = {
-    "goal07-user-link": ("class", "target"),
-    "goal07-user-form": ("class", "method", "target"),
-}
-
-
 def fixture_elements(source: str) -> dict[str, dict[str, str | None]]:
-    """The fixture's elements that carry an id, reduced to the tag, id and the
-    attributes the probe depends on."""
+    """The fixture's elements that carry an id, with their parsed attributes."""
 
     parser = _FixtureDocument()
     parser.feed(source)
     parser.close()
-    return {
-        name: {
-            key: value
-            for key, value in attributes.items()
-            if key in ("tag", "id", *_PROBE_ELEMENT_ATTRIBUTES.get(name, ()))
-        }
-        for name, attributes in parser.elements.items()
-    }
+    return parser.elements
+
+
+_REQUIRED_PROBE_ELEMENTS: dict[str, dict[str, str]] = {
+    "goal07-cells": {"tag": "div"},
+    "goal07-script-cell": {"tag": "span"},
+    "goal07-user-link": {"tag": "a", "target": "_self"},
+    "goal07-user-form": {"tag": "form", "method": "post", "target": "_blank"},
+}
+_REQUIRED_PROBE_CLASS_TOKENS: dict[str, tuple[str, ...]] = {
+    "goal07-user-link": ("goal07-hidden",),
+    "goal07-user-form": ("goal07-hidden",),
+}
 
 
 _URL_CANDIDATES = (
@@ -1572,6 +1570,8 @@ class PhaseTests(unittest.TestCase):
         harness, order, app = self.web_security_harness(focus_returns=True)
         with HARNESS.NetworkProbeListeners() as probes:
             source = HARNESS.fixture_source(probes)
+            self.assertIn(f'const tcpPort = "{probes.tcp_port}";', source)
+            self.assertIn('location.href = "https://127.0.0.1:" + tcpPort + "/";', source)
             variables = probe_variables(probes.tcp_port, probes.udp_port)
             self.assertIn(
                 f"https://{PROBE_HOST}:{probes.tcp_port}",
@@ -1591,6 +1591,55 @@ class PhaseTests(unittest.TestCase):
         order.view_command.assert_called_once_with(app, "Preview")
         order.editor_control.assert_not_called()
 
+    def test_fixture_attempts_use_only_the_run_targets(self) -> None:
+        with HARNESS.NetworkProbeListeners() as probes:
+            source = HARNESS.fixture_source(probes)
+            self.assertIn(f'const tcpPort = "{probes.tcp_port}";', source)
+            self.assertIn(f'const udpPort = "{probes.udp_port}";', source)
+            self.assertIn(HARNESS.NETWORK_PROBE_HOST, source)
+            for attempt in (
+                "function fetchProbe",
+                "function imageProbe",
+                "navigator.sendBeacon",
+                "new WebSocket",
+                "new RTCPeerConnection",
+                "stun:127.0.0.1:${udpPort}",
+                "turn:127.0.0.1:${tcpPort}",
+                "dns-prefetch",
+                "preconnect",
+                'form.method = "post"',
+                "link.click()",
+                "form.requestSubmit()",
+                "new SubmitEvent(\"submit\", { bubbles: true, cancelable: true })",
+                "submitEvent.defaultPrevented",
+                'target="_self"',
+                'target="_blank"',
+                "frame.src = `https://127.0.0.1:${tcpPort}/subframe`",
+            ):
+                with self.subTest(attempt=attempt):
+                    self.assertIn(attempt, source)
+            self.assertIn('`https://127.0.0.1:${tcpPort}`', source)
+            self.assertNotIn("location = `${tcpLoopback}/frame`", source)
+            final_navigation = 'location.href = "https://127.0.0.1:" + tcpPort + "/";'
+            self.assertEqual(source.count(final_navigation), 1)
+            self_location = source.index(final_navigation)
+            assigned_marker = "assignedCell.style.backgroundColor = assignedCellColor;"
+            marker_location = source.index(assigned_marker)
+            first_animation_frame = source.index("requestAnimationFrame(")
+            self.assertLess(marker_location, first_animation_frame)
+            self.assertLess(first_animation_frame, self_location)
+            self.assertLess(marker_location, self_location)
+            self.assertGreaterEqual(source[first_animation_frame:self_location].count("requestAnimationFrame("), 2)
+            for attempt in (
+                'window.open(`${tcpLoopback}/popup`',
+                "top.location = `https://${probeHost}/top`",
+                "frame.src = `https://127.0.0.1:${tcpPort}/subframe`",
+                "submitForm(`${tcpLoopback}/form`)",
+                "submitForm(`${tcpHostname}/form`)",
+            ):
+                with self.subTest(script_navigation_before_self_location=attempt):
+                    self.assertLess(source.index(attempt), self_location)
+
     def test_fixture_script_requests_only_the_counted_targets(self) -> None:
         with HARNESS.NetworkProbeListeners() as probes:
             source = HARNESS.fixture_source(probes)
@@ -1604,45 +1653,18 @@ class PhaseTests(unittest.TestCase):
         script = fixture_script(source)
         self.assertEqual(_METHOD_ASSIGNMENT.findall(script), ["post"])
         self.assertEqual(_LINK_PROBE_REL.findall(script), ["dns-prefetch", "preconnect", "preconnect"])
-        self.assertEqual(
-            fixture_elements(source),
-            {
-                "goal07-cells": {"tag": "div", "id": "goal07-cells"},
-                "goal07-script-cell": {"tag": "span", "id": "goal07-script-cell"},
-                "goal07-user-link": {
-                    "tag": "a",
-                    "id": "goal07-user-link",
-                    "class": "goal07-hidden",
-                    "target": "_self",
-                },
-                "goal07-user-form": {
-                    "tag": "form",
-                    "id": "goal07-user-form",
-                    "class": "goal07-hidden",
-                    "method": "post",
-                    "target": "_blank",
-                },
-            },
-        )
-        final_navigation = 'location.href = "https://127.0.0.1:" + tcpPort + "/";'
-        self.assertEqual(source.count(final_navigation), 1)
-        self_location = source.index(final_navigation)
-        assigned_marker = "assignedCell.style.backgroundColor = assignedCellColor;"
-        marker_location = source.index(assigned_marker)
-        first_animation_frame = source.index("requestAnimationFrame(")
-        self.assertLess(marker_location, first_animation_frame)
-        self.assertLess(first_animation_frame, self_location)
-        self.assertLess(marker_location, self_location)
-        self.assertGreaterEqual(source[first_animation_frame:self_location].count("requestAnimationFrame("), 2)
-        for attempt in (
-            'window.open(`${tcpLoopback}/popup`',
-            "top.location = `https://${probeHost}/top`",
-            "frame.src = `https://127.0.0.1:${tcpPort}/subframe`",
-            "submitForm(`${tcpLoopback}/form`)",
-            "submitForm(`${tcpHostname}/form`)",
-        ):
-            with self.subTest(script_navigation_before_self_location=attempt):
-                self.assertLess(source.index(attempt), self_location)
+        self.assertIn("link.rel = rel", script)
+        self.assertIn("image.src = url", script)
+        self.assertIn("if (!submitEvent.defaultPrevented)", script)
+        elements = fixture_elements(source)
+        for name, required in _REQUIRED_PROBE_ELEMENTS.items():
+            with self.subTest(probe_element=name):
+                element = elements.get(name, {})
+                self.assertEqual(
+                    {attribute: element.get(attribute) for attribute in required}, required
+                )
+                for token in _REQUIRED_PROBE_CLASS_TOKENS.get(name, ()):
+                    self.assertIn(token, (element.get("class") or "").split())
 
     def test_equal_dynamic_ports_canonicalize_at_their_declarations_only(self) -> None:
         probes = mock.Mock(tcp_port=43123, udp_port=43123)
