@@ -821,6 +821,26 @@ class Win32:
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
 
+    def wait_foreground_recovery(self) -> None:
+        """Ask the operator once to give the session a foreground window back
+        and wait for any window to hold it. Raise
+        `FOREGROUND_PERMISSION_DENIED` when none returns within
+        `FOREGROUND_RECOVERY_SECONDS`. Never activates: the caller decides
+        what the restored foreground means."""
+        print(FOREGROUND_RECOVERY_PROMPT, file=sys.stderr, flush=True)
+        try:
+            wait_until(
+                lambda: int(self.user32.GetForegroundWindow() or 0) != 0,
+                FOREGROUND_RECOVERY_SECONDS,
+                "FOREGROUND_RECOVERY_TIMEOUT",
+                interval=0.1,
+                clock=self.clock,
+                sleep=self.sleep,
+            )
+        except HarnessFailure:
+            raise HarnessBlocked("FOREGROUND_PERMISSION_DENIED") from None
+        count("foreground_recoveries")
+
     def require_foreground(self, hwnd: int, timeout: float = FOREGROUND_TIMEOUT_SECONDS) -> None:
         """Make `hwnd` the foreground window within at most `FOREGROUND_TIMEOUT_SECONDS`.
 
@@ -843,19 +863,10 @@ class Win32:
                 or error.diagnostics.get("foreground_hwnd") != 0
             ):
                 raise
-            print(FOREGROUND_RECOVERY_PROMPT, file=sys.stderr, flush=True)
             try:
-                wait_until(
-                    lambda: int(self.user32.GetForegroundWindow() or 0) != 0,
-                    FOREGROUND_RECOVERY_SECONDS,
-                    "FOREGROUND_RECOVERY_TIMEOUT",
-                    interval=0.1,
-                    clock=self.clock,
-                    sleep=self.sleep,
-                )
-            except HarnessFailure:
+                self.wait_foreground_recovery()
+            except HarnessBlocked:
                 raise error from None
-            count("foreground_recoveries")
             self._activate(hwnd, min(timeout, FOREGROUND_TIMEOUT_SECONDS))
 
     def _restore_if_minimized(self, hwnd: int) -> bool:
@@ -923,7 +934,7 @@ class Win32:
     def task_dialogs(self, process_id: int, owner_hwnd: int | None = None) -> list[int]:
         """Visible task dialogs (`#32770`) of `process_id`.
 
-        nsh 0.7.1 gives the IFileSaveDialog an owner of the hidden surface
+        nsh 0.7.2 gives the IFileSaveDialog an owner of the hidden surface
         window, not the visible main window, so a picker is found by its
         process. `owner_hwnd` narrows the search to one owner, for the
         nested dialog the picker itself owns (its overwrite confirmation).
@@ -1078,6 +1089,10 @@ class Win32:
     def move_cursor(self, x: int, y: int) -> None:
         if not self.user32.SetCursorPos(x, y):
             raise HarnessFailure("SET_CURSOR_POS_FAILED")
+
+    def click_at(self, x: int, y: int) -> None:
+        self.move_cursor(x, y)
+        self.send_inputs([mouse_input(MOUSEEVENTF_LEFTDOWN), mouse_input(MOUSEEVENTF_LEFTUP)])
 
     def press_and_hold(self, hwnd: int, x: int, y: int, seconds: float) -> None:
         """Hold the primary button at a screen point: a real pointer hold."""

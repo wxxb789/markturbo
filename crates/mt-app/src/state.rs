@@ -1207,7 +1207,7 @@ impl AppState {
     /// Run app-owned async work with the window's lifetime. A `spawn` from a
     /// button handler otherwise inherits that transient element owner and is
     /// cancelled as soon as the handler's view is replaced.
-    fn spawn_task<F>(&self, future: F)
+    pub(crate) fn spawn_task<F>(&self, future: F)
     where
         F: Future<Output = ()> + 'static,
     {

@@ -308,7 +308,7 @@ class FakeEditorWin32:
     def read_clipboard(self, timeout: float | None = None) -> str | None:
         if self.pending_copy:
             self.pending_copy = False
-            # nsh-base 0.7.1 copies an empty selection line-wise, so an empty
+            # nsh-base 0.7.2 copies an empty selection line-wise, so an empty
             # document copies as its one empty line (`editor/commands.rs` `copy`).
             copied = self.copies.pop(0) if self.copies else (self.document or "\n")
             if copied is not None:
@@ -1185,7 +1185,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "DISCARD_EDITOR_ABSENCE_UIA_CONTRACT_MISMATCH")
 
     def test_editor_text_is_copied_by_select_all_and_read_once_it_lands(self) -> None:
-        # An empty document copies line-wise as "\n" (nsh-base 0.7.1
+        # An empty document copies line-wise as "\n" (nsh-base 0.7.2
         # `editor/commands.rs` `copy`), like a document of one line break: a
         # read cannot tell them apart and reports exactly what was copied.
         for value, copied in (
@@ -2170,6 +2170,23 @@ class ForegroundRecoveryTests(unittest.TestCase):
         self.assertEqual(user32.foreground, 123)
         self.assertEqual(metrics.counters["foreground_recoveries"], 1)
         self.assertLess(user32.now[0], 12.0 + 1.0)
+
+    def test_the_recovery_wait_alone_never_activates(self) -> None:
+        user32 = ForegroundRecoveryUser32(foreground=0)
+        user32.restored_at = 1.0
+        win32 = self.win32(user32)
+        metrics = runtime.RunMetrics()
+        token = runtime._ACTIVE_METRICS.set(metrics)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                win32.wait_foreground_recovery()
+        finally:
+            runtime._ACTIVE_METRICS.reset(token)
+
+        self.assertEqual(user32.foreground, 456)
+        self.assertEqual([call for call in user32.calls if call[0] == "SetForegroundWindow"], [])
+        self.assertEqual(stderr.getvalue(), native_win32.FOREGROUND_RECOVERY_PROMPT + "\n")
+        self.assertEqual(metrics.counters["foreground_recoveries"], 1)
 
     def test_a_foreground_that_never_returns_blocks_after_the_recovery_window(self) -> None:
         user32 = ForegroundRecoveryUser32(foreground=0)
