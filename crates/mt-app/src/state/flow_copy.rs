@@ -2,7 +2,7 @@ use mt_core::{
     review::provider::RevisionError, settings::Language, translate::provider::TranslationError,
 };
 
-use crate::ui::titlebar;
+use crate::keys::shortcut;
 
 pub(crate) enum S {
     ReviewUnavailable,
@@ -229,7 +229,7 @@ pub(crate) fn translation_failed(
 }
 
 pub(crate) fn translation_done(language: Language, segments: usize, target: &str) -> String {
-    let shortcut = titlebar::shortcut(false, "S");
+    let shortcut = shortcut(false, "S");
     match language {
         Language::English => {
             format!("Translated {segments} segments into {target}. Press {shortcut} to save.")
@@ -241,7 +241,7 @@ pub(crate) fn translation_done(language: Language, segments: usize, target: &str
 }
 
 pub(crate) fn revision_applied(language: Language) -> String {
-    let shortcut = titlebar::shortcut(false, "S");
+    let shortcut = shortcut(false, "S");
     S::RevisionApplied
         .text(language)
         .replace("{mod+S}", &shortcut)

@@ -71,7 +71,7 @@ use nsh_core::{
     prelude::*,
 };
 
-use crate::ui::{motion, tokens::Layout};
+use crate::{companion::Companion, ui::motion};
 
 mod context;
 mod copy;
@@ -94,6 +94,7 @@ mod translation;
 mod view;
 mod workspace;
 
+pub(crate) use layer::ClosedLayer;
 #[cfg(test)]
 pub(crate) use request::RequestPhase;
 pub(crate) use request::{PendingConsent, RequestKind, RequestSlot, Ticket, TicketSlot};
@@ -504,7 +505,7 @@ pub struct AppState {
     /// entry is ignored while its `conflict` is false.
     pub conflict_disks: Signal<Vec<(u64, String, FileStamp)>>,
     /// The companion CJK face the settings page downloads on request.
-    pub companion_font: crate::ui::fonts::Companion,
+    pub companion_font: Companion,
     owner: Owner,
     vault: CredentialVault,
     usage: Rc<RefCell<UsageStore>>,
@@ -1179,7 +1180,7 @@ impl AppState {
             conflict_compare: signal(None),
             conflict_difference: signal(0),
             conflict_disks: signal(Vec::new()),
-            companion_font: crate::ui::fonts::Companion::new(),
+            companion_font: Companion::new(),
             usage: Rc::new(RefCell::new(usage)),
             review_selection: Rc::new(Cell::new(None)),
             source_editor: Rc::new(Cell::new(None)),
@@ -1222,7 +1223,7 @@ impl AppState {
     /// Run app-owned async work with the window's lifetime. A `spawn` from a
     /// button handler otherwise inherits that transient element owner and is
     /// cancelled as soon as the handler's view is replaced.
-    fn spawn_task<F>(&self, future: F)
+    pub(crate) fn spawn_task<F>(&self, future: F)
     where
         F: Future<Output = ()> + 'static,
     {

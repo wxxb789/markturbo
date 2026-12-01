@@ -499,11 +499,11 @@ impl AppState {
             }
             return;
         }
-        let mut session = self.tab_session(id);
-        if let Some(ledger) = session.revision.ledger.as_mut() {
-            edit(ledger);
-            self.put_tab_session(id, session);
-        }
+        self.update_tab_session(id, |session| {
+            if let Some(ledger) = session.revision.ledger.as_mut() {
+                edit(ledger);
+            }
+        });
     }
 
     /// `Done`: the decisions stand as written — every accepted change is

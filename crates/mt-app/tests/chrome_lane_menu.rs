@@ -145,3 +145,41 @@ fn the_welcome_menu_collapses_empty_groups() {
     app.wait_for_gone("id:title-menu", Duration::from_secs(5))
         .expect("the menu closes");
 }
+
+#[test]
+fn the_menu_folder_picker_survives_the_menu_and_opens_the_folder() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    std::fs::write(workspace.path().join("readme.md"), "# Readme\n").expect("write a document");
+    let gate = tempfile::tempdir().expect("a gate dir");
+    let release = gate.path().join("release-folder");
+
+    let fixture = support::AppFixture::new();
+    fixture.set_var("MARKTURBO_TEST_PICKER_GATE", &release);
+    let mut app = fixture.start();
+    app.wait_for("id:welcome").expect("the welcome page");
+    app.on_pick_paths(vec![workspace.path().to_path_buf()])
+        .expect("answer the folder picker");
+    let before = mt_app::test_vault::picker_focus_returns();
+
+    app.press("id:title-settings")
+        .expect("open the glyph's menu");
+    app.wait_for("id:title-menu-open-folder")
+        .expect("Open folder in the menu");
+    app.press("id:title-menu-open-folder")
+        .expect("choose Open folder");
+    app.wait_for_gone("id:title-menu", Duration::from_secs(5))
+        .expect("the menu unmounts while the picker waits");
+
+    std::fs::write(&release, "go").expect("release the picker");
+
+    app.wait_for_gone("id:welcome", Duration::from_secs(5))
+        .expect("the picked folder replaces the welcome");
+    app.wait_for("id:workspace-home")
+        .expect("the workspace in the column");
+    support::wait_for_marker(
+        &mut app,
+        "the picker to hand the keyboard back",
+        Duration::from_secs(10),
+        |_| mt_app::test_vault::picker_focus_returns() > before,
+    );
+}

@@ -15,7 +15,9 @@
 pub mod app;
 pub mod app_paths;
 pub mod assets;
+pub mod companion;
 pub mod i18n;
+pub(crate) mod keys;
 mod links;
 pub mod logging;
 pub mod state;

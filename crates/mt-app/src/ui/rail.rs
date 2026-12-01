@@ -20,7 +20,7 @@ use crate::{
     i18n::{self, Key},
     state::{AppState, Entry, Tab, TrackCurve, TrackTween},
     ui::{
-        motion, prims, shell,
+        motion, prims, room, shell,
         tokens::{
             self, FONT_INPUT, FONT_UI, HAIRLINE, Layout, RAIL_DOT, RAIL_W, SIDEBAR_CAPTION,
             SIDEBAR_MARK_W, SIDEBAR_ROW_H, SIDEBAR_TICK_H, SIDEBAR_TICK_INSET,
@@ -166,7 +166,7 @@ fn bind_keys(state: &AppState, palette: Palette, open: Signal<bool>, narrow: boo
                         ..KeyOptions::default()
                     },
                     move |_| {
-                        press_state.escape_top_layer();
+                        room::escape(&press_state);
                     },
                 );
             }
@@ -1050,7 +1050,7 @@ fn palette_input(state: AppState, language: Language, palette: Palette) -> impl 
                 .on_submit(move |_: &str| submit(&submit_state, palette))
                 .on_key_press(move |key: &str| {
                     if key == "Escape" {
-                        key_state.escape_top_layer();
+                        room::escape(&key_state);
                     }
                 }),
         )

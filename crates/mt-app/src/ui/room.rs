@@ -6,10 +6,10 @@
 use nsh_core::prelude::*;
 
 use crate::{
-    state::AppState,
+    state::{AppState, ClosedLayer},
     ui::{
         rail::{Palette, PaletteMode},
-        shell,
+        review, shell,
         tokens::Layout,
         welcome,
     },
@@ -97,7 +97,7 @@ const ROOM_KEYS: [RoomKey; 9] = [
     RoomKey {
         key: "mod+b",
         action: |state, keys| {
-            state.toggle_sidebar(Layout::of(shell::client_width_now()));
+            state.toggle_sidebar(Layout::of(shell::client_width_now()).field_overlays());
             if keys.narrow && !keys.open.get_untracked() {
                 state.focus_editor();
             }
@@ -117,5 +117,23 @@ pub(super) fn bind_room_keys(state: &AppState, keys: RoomKeys) {
             }
             (entry.action)(&state, &keys);
         });
+    }
+}
+
+/// Escape: the state's fixed-order stack closes at most one layer; the
+/// Review field's own session finishes the close for the layers whose
+/// display the state cannot name.
+pub(super) fn escape(state: &AppState) -> bool {
+    match state.escape_top_layer() {
+        None => false,
+        Some(ClosedLayer::RevisionConsent | ClosedLayer::RevisionRun) => {
+            review::restore_showing_finding();
+            true
+        }
+        Some(ClosedLayer::ReviewWait) => {
+            review::mark_wait_cancelled();
+            true
+        }
+        Some(_) => true,
     }
 }

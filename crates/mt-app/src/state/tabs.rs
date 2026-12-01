@@ -63,6 +63,16 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    /// Read `tab_id`'s record through a borrow; `None` when the tab keeps no
+    /// session state.
+    pub(super) fn with_tab_session<R>(
+        &self,
+        tab_id: u64,
+        read: impl FnOnce(Option<&TabSession>) -> R,
+    ) -> R {
+        read(self.tab_sessions.borrow().get(&tab_id))
+    }
+
     /// Store `session` under `tab_id`; an empty record is dropped instead, so
     /// the one map never accumulates tabs that keep nothing.
     pub(super) fn put_tab_session(&self, tab_id: u64, session: TabSession) {
@@ -73,12 +83,21 @@ impl AppState {
         }
     }
 
-    /// Read-modify-store `tab_id`'s record. The shown signals are untouched:
-    /// a writer shows exactly the field it changed, never the whole record.
-    pub(super) fn update_tab_session(&self, tab_id: u64, update: impl FnOnce(&mut TabSession)) {
-        let mut session = self.tab_session(tab_id);
-        update(&mut session);
-        self.put_tab_session(tab_id, session);
+    /// Read-modify-store `tab_id`'s record in place. The shown signals are
+    /// untouched: a writer shows exactly the field it changed, never the
+    /// whole record.
+    pub(super) fn update_tab_session<R>(
+        &self,
+        tab_id: u64,
+        update: impl FnOnce(&mut TabSession) -> R,
+    ) -> R {
+        let mut sessions = self.tab_sessions.borrow_mut();
+        let mut session = sessions.remove(&tab_id).unwrap_or_default();
+        let updated = update(&mut session);
+        if !session.is_empty() {
+            sessions.insert(tab_id, session);
+        }
+        updated
     }
 
     /// Forget `tab_id`'s record outright.

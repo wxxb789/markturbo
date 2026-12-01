@@ -561,7 +561,10 @@ fn line_number_style(reading: bool) -> Style {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::OnceLock, time::Duration};
+    use std::{
+        sync::{Arc, OnceLock},
+        time::Duration,
+    };
 
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -569,6 +572,8 @@ mod tests {
     use super::*;
     use crate::state::AppState;
     use crate::state::Pane;
+    use crate::test_vault::NoStore;
+    use mt_core::credentials::CredentialVault;
 
     /// The fixture the probes open; the dir travels with it so it outlives the
     /// app. Sixty lines with a sentinel near the top, a heading and inline code
@@ -1578,6 +1583,58 @@ mod tests {
             stepped.contains(&heading.color),
             "the heading's words are {:?}, not 92% ink",
             heading.color
+        );
+    }
+
+    #[component]
+    fn LateEditorFocusProbe() -> impl IntoElement {
+        let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+        // new_document requests focus before its source view can mount.
+        state.new_document();
+        let mounted = signal(false);
+        view()
+            .flex_col()
+            .w(px(500.0))
+            .h(px(400.0))
+            .child(
+                view()
+                    .test_id("mount-late-editor")
+                    .h(px(40.0))
+                    .w_full()
+                    .focusable(false)
+                    .on_press(move || mounted.set(true)),
+            )
+            .child(when(move || mounted.get(), move || column(state.clone())))
+    }
+
+    #[test]
+    fn a_source_editor_that_mounts_after_the_retry_budget_takes_requested_focus() {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LateEditorFocusProbe>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        config.environment.os = nsh_core::platform::Os::Windows;
+        let mut app = nsh_testing::Headless::start(config).expect("start the late-mount probe");
+        app.wait_for("id:mount-late-editor")
+            .expect("the editor is still gated");
+        app.run_for(Duration::from_millis(
+            32 * (u64::from(AppState::FOCUS_RETRY_FRAMES) + 2),
+        ))
+        .expect("let the frame retries expire before the mount");
+        assert!(!app.screen().matches("id:source-editor").unwrap());
+
+        app.press("id:mount-late-editor")
+            .expect("release the mount, without focusing a control");
+        let editor = "label:Markdown source";
+        app.wait_for(editor).expect("the editor is mounted");
+        app.press_key("x")
+            .expect("type without clicking the editor");
+        assert_eq!(
+            app.screen()
+                .input_text(editor)
+                .expect("read the mounted editor")
+                .as_deref(),
+            Some("x"),
+            "the late mount must take the keyboard after frame retries expire"
         );
     }
 }

@@ -47,7 +47,7 @@ use crate::{
     state::{AppState, GuardChoice, GuardKind, GuardRequest, Tab},
     ui::{
         motion::{self, reduced_motion},
-        prims, shell,
+        prims, room, shell,
         tokens::{self, HAIRLINE, SPACE_2, SPACE_3, SPACE_4, SPACE_5},
     },
 };
@@ -1008,7 +1008,7 @@ fn bind_guard_keys(state: &AppState) {
             ..KeyOptions::default()
         },
         move |_| {
-            escape.escape_top_layer();
+            room::escape(&escape);
         },
     );
     for (key, activate) in [
@@ -1454,7 +1454,7 @@ fn bind_compare_keys(state: &AppState) {
             ..KeyOptions::default()
         },
         move |_| {
-            escape.escape_top_layer();
+            room::escape(&escape);
         },
     );
 }

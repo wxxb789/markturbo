@@ -1,9 +1,11 @@
 use nsh_core::prelude::*;
 
-use crate::ui::{
-    fonts::{Companion, CompanionStatus},
-    prims,
-    tokens::{self, CJK_OPTICS_CAPTURE_VARIANTS, FONT_MODEL, FONT_UI, WEIGHT_MODEL},
+use crate::{
+    companion::{Companion, CompanionStatus},
+    ui::{
+        prims,
+        tokens::{self, CJK_OPTICS_CAPTURE_VARIANTS, FONT_MODEL, FONT_UI, WEIGHT_MODEL},
+    },
 };
 
 pub(crate) const CAPTURE_ENV: &str = "MARKTURBO_GOAL17_CJK_OPTICS";

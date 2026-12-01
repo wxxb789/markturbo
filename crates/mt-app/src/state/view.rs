@@ -146,8 +146,8 @@ impl AppState {
         let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
     }
 
-    pub(crate) fn toggle_sidebar(&self, layout: Layout) {
-        if layout.field_overlays() {
+    pub(crate) fn toggle_sidebar(&self, field_overlays: bool) {
+        if field_overlays {
             self.sidebar_overlay.update(|open| *open = !*open);
         } else {
             self.sidebar_overlay.set(false);

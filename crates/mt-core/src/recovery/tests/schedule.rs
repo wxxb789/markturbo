@@ -1,13 +1,27 @@
 use super::*;
 
 #[test]
-fn checkpoints_after_two_seconds_without_an_edit() {
+fn a_first_checkpoint_is_due_at_once() {
     let now = Instant::now();
     let mut schedule = CheckpointSchedule::default();
     schedule.mark_dirty(now);
 
-    assert!(!schedule.is_due(now + Duration::from_secs(1)));
-    assert!(schedule.is_due(now + Duration::from_secs(2)));
+    assert!(schedule.is_due(now));
+}
+
+#[test]
+fn a_later_checkpoint_waits_two_seconds_without_an_edit() {
+    let now = Instant::now();
+    let mut schedule = CheckpointSchedule::default();
+    schedule.mark_dirty(now);
+    let first = schedule
+        .checkpoint_dispatched(now + Duration::from_secs(1))
+        .unwrap();
+    schedule.checkpoint_written(first);
+    schedule.mark_dirty(now + Duration::from_secs(2));
+
+    assert!(!schedule.is_due(now + Duration::from_secs(3)));
+    assert!(schedule.is_due(now + Duration::from_secs(4)));
 }
 
 #[test]
@@ -19,6 +33,17 @@ fn durable_baseline_waits_ten_seconds_before_refreshing() {
 
     assert!(!schedule.is_due(now + MAX_LOSS_WINDOW - Duration::from_nanos(1)));
     assert!(schedule.is_due(now + MAX_LOSS_WINDOW));
+}
+
+#[test]
+fn an_edit_after_a_durable_baseline_waits_for_the_idle_window() {
+    let now = Instant::now();
+    let mut schedule = CheckpointSchedule::default();
+    schedule.mark_durable_baseline(now);
+    schedule.mark_dirty(now + Duration::from_secs(1));
+
+    assert!(!schedule.is_due(now + Duration::from_secs(2)));
+    assert!(schedule.is_due(now + Duration::from_secs(3)));
 }
 
 #[test]
@@ -72,15 +97,17 @@ fn periodic_attempt_does_not_restore_an_already_durable_edit() {
 }
 
 #[test]
-fn continuous_edits_cannot_postpone_the_uncovered_idle_deadline() {
+fn continuous_edits_cannot_postpone_the_periodic_deadline() {
     let now = Instant::now();
     let mut schedule = CheckpointSchedule::default();
     schedule.mark_dirty(now);
+    let first = schedule.checkpoint_dispatched(now).unwrap();
+    schedule.checkpoint_written(first);
     for second in 1..=9 {
         schedule.mark_dirty(now + Duration::from_secs(second));
     }
 
-    assert_eq!(schedule.next_deadline(), Some(now + IDLE_CHECKPOINT_DELAY));
+    assert_eq!(schedule.next_deadline(), Some(now + MAX_LOSS_WINDOW));
 }
 
 #[test]
@@ -89,10 +116,11 @@ fn a_long_running_completion_does_not_delay_periodic_dispatch_cadence() {
     let mut schedule = CheckpointSchedule::default();
     schedule.mark_dirty(now);
     let attempt = schedule.checkpoint_dispatched(now).unwrap();
+    schedule.mark_dirty(now + Duration::from_secs(9));
     schedule.checkpoint_written(attempt);
 
+    assert!(!schedule.is_due(now + Duration::from_secs(9)));
     assert_eq!(schedule.next_deadline(), Some(now + MAX_LOSS_WINDOW));
-    assert!(schedule.is_due(now + MAX_LOSS_WINDOW));
 }
 
 #[test]
@@ -211,7 +239,7 @@ fn checkpoints_at_least_every_ten_seconds_while_dirty() {
     let mut schedule = CheckpointSchedule::default();
     schedule.mark_dirty(now);
     let first = schedule
-        .checkpoint_dispatched(now + Duration::from_secs(2))
+        .checkpoint_dispatched(now + Duration::from_secs(1))
         .unwrap();
     schedule.checkpoint_written(first);
     schedule.mark_dirty(now + Duration::from_secs(9));
@@ -224,7 +252,7 @@ fn checkpoints_at_least_every_ten_seconds_while_dirty() {
 }
 
 #[test]
-fn continuous_edits_cannot_postpone_the_first_checkpoint_past_two_seconds() {
+fn continuous_edits_do_not_postpone_the_first_checkpoint() {
     let now = Instant::now();
     let mut schedule = CheckpointSchedule::default();
     schedule.mark_dirty(now);
@@ -232,19 +260,24 @@ fn continuous_edits_cannot_postpone_the_first_checkpoint_past_two_seconds() {
         schedule.mark_dirty(now + Duration::from_secs(second));
     }
 
-    assert!(schedule.is_due(now + Duration::from_secs(2)));
+    // The tick after any edit finds a checkpoint-less dirty buffer due.
+    assert!(schedule.is_due(now + Duration::from_secs(10)));
 }
 
 #[test]
-fn an_idle_dirty_buffer_waits_ten_seconds_after_a_completed_checkpoint() {
+fn an_idle_dirty_buffer_waits_the_loss_window_after_its_checkpoint() {
     let now = Instant::now();
     let mut schedule = CheckpointSchedule::default();
     schedule.mark_dirty(now);
-    let first = schedule
-        .checkpoint_dispatched(now + Duration::from_secs(2))
-        .unwrap();
+    let first = schedule.checkpoint_dispatched(now).unwrap();
     schedule.checkpoint_written(first);
 
-    assert!(!schedule.is_due(now + Duration::from_secs(3)));
-    assert!(schedule.is_due(now + Duration::from_secs(12)));
+    assert_eq!(schedule.next_deadline(), Some(now + MAX_LOSS_WINDOW));
+    for second in 1..MAX_LOSS_WINDOW.as_secs() {
+        assert!(
+            !schedule.is_due(now + Duration::from_secs(second)),
+            "the idle buffer rewrote itself {second} s after its checkpoint"
+        );
+    }
+    assert!(schedule.is_due(now + MAX_LOSS_WINDOW));
 }

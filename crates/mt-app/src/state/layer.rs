@@ -11,24 +11,44 @@ enum LayerFocus {
     Editor,
 }
 
-/// One Escape layer: whether it is up, what Escape does (returning whether it
-/// closed the layer — a refusal lets a lower layer take the key), and where
-/// the keyboard goes when it closes.
+/// One Escape layer: whether it is up, what Escape does (returning the layer
+/// it closed — a refusal lets a lower layer take the key), and where the
+/// keyboard goes when it closes.
 struct Layer {
     up: fn(&AppState) -> bool,
-    escape: fn(&AppState) -> bool,
+    escape: fn(&AppState) -> Option<ClosedLayer>,
     focus: LayerFocus,
+}
+
+/// The layer an Escape closed; the surfaces a layer holds close from this
+/// answer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClosedLayer {
+    TitleMenu,
+    Guard,
+    ReviewConsent,
+    RevisionConsent,
+    TranslationConsent,
+    Palette,
+    Sidebar,
+    Settings,
+    ReviewWait,
+    RevisionRun,
+    TranslationWait,
+    Compare,
+    Context,
+    Review,
 }
 
 /// The layers, top first. Every Escape binding calls
 /// [`AppState::escape_top_layer`], so which layer closes never depends on
 /// which binding the keymap offered the key to.
-const LAYERS: [Layer; 12] = [
+const LAYERS: [Layer; 14] = [
     Layer {
         up: |state| state.title_menu_open.get(),
         escape: |state| {
             state.close_title_menu();
-            true
+            Some(ClosedLayer::TitleMenu)
         },
         focus: LayerFocus::Own,
     },
@@ -36,26 +56,31 @@ const LAYERS: [Layer; 12] = [
         up: |state| state.guard.get().is_some(),
         escape: |state| {
             state.guard_cancel();
-            true
+            Some(ClosedLayer::Guard)
         },
         focus: LayerFocus::Own,
     },
     Layer {
-        up: |state| state.pending_consent_kind().is_some(),
-        escape: |state| match state.pending_consent_kind() {
-            Some(RequestKind::Review) => {
-                state.cancel_review();
-                true
-            }
-            Some(RequestKind::Revision) => {
-                crate::ui::review::cancel_revision(state);
-                true
-            }
-            Some(RequestKind::Translation) => {
-                state.cancel_translation();
-                true
-            }
-            None => false,
+        up: |state| state.pending_consent_kind() == Some(RequestKind::Review),
+        escape: |state| {
+            state.cancel_review();
+            Some(ClosedLayer::ReviewConsent)
+        },
+        focus: LayerFocus::Editor,
+    },
+    Layer {
+        up: |state| state.pending_consent_kind() == Some(RequestKind::Revision),
+        escape: |state| {
+            state.cancel_revision();
+            Some(ClosedLayer::RevisionConsent)
+        },
+        focus: LayerFocus::Editor,
+    },
+    Layer {
+        up: |state| state.pending_consent_kind() == Some(RequestKind::Translation),
+        escape: |state| {
+            state.cancel_translation();
+            Some(ClosedLayer::TranslationConsent)
         },
         focus: LayerFocus::Editor,
     },
@@ -63,7 +88,7 @@ const LAYERS: [Layer; 12] = [
         up: |state| state.palette_open.get(),
         escape: |state| {
             state.close_palette();
-            true
+            Some(ClosedLayer::Palette)
         },
         focus: LayerFocus::Own,
     },
@@ -71,7 +96,7 @@ const LAYERS: [Layer; 12] = [
         up: |state| state.sidebar_overlay.get(),
         escape: |state| {
             state.sidebar_overlay.set(false);
-            true
+            Some(ClosedLayer::Sidebar)
         },
         focus: LayerFocus::Editor,
     },
@@ -79,37 +104,40 @@ const LAYERS: [Layer; 12] = [
         up: |state| state.settings_open.get(),
         escape: |state| {
             state.close_settings();
-            true
+            Some(ClosedLayer::Settings)
         },
         focus: LayerFocus::Own,
     },
     Layer {
         up: |state| state.review_busy(),
         escape: |state| {
-            crate::ui::review::mark_wait_cancelled();
             state.cancel_review_in_flight();
-            true
+            Some(ClosedLayer::ReviewWait)
         },
         focus: LayerFocus::Editor,
     },
     Layer {
         up: |state| state.revision_busy(),
         escape: |state| {
-            crate::ui::review::cancel_active_revision(state);
-            true
+            state.cancel_active_revision();
+            Some(ClosedLayer::RevisionRun)
         },
         focus: LayerFocus::Editor,
     },
     Layer {
         up: |state| state.translation_busy(),
-        escape: |state| state.cancel_translation_in_flight(),
+        escape: |state| {
+            state
+                .cancel_translation_in_flight()
+                .then_some(ClosedLayer::TranslationWait)
+        },
         focus: LayerFocus::Own,
     },
     Layer {
         up: |state| state.compare_is_open(),
         escape: |state| {
             state.close_compare();
-            true
+            Some(ClosedLayer::Compare)
         },
         focus: LayerFocus::Own,
     },
@@ -117,7 +145,7 @@ const LAYERS: [Layer; 12] = [
         up: |state| state.context_open.get(),
         escape: |state| {
             state.close_context();
-            true
+            Some(ClosedLayer::Context)
         },
         focus: LayerFocus::Editor,
     },
@@ -125,7 +153,7 @@ const LAYERS: [Layer; 12] = [
         up: |state| state.surface() == FieldSurface::Review,
         escape: |state| {
             state.close_review();
-            true
+            Some(ClosedLayer::Review)
         },
         focus: LayerFocus::Editor,
     },
@@ -137,19 +165,19 @@ impl AppState {
     /// request in flight, the disk comparison, the Agent Context field, the
     /// Review field. Every Escape binding runs this, so which layer closes
     /// never depends on which binding the keymap offered the key to. Returns
-    /// whether one closed.
-    pub fn escape_top_layer(&self) -> bool {
+    /// the closed layer, or `None` when none closed.
+    pub fn escape_top_layer(&self) -> Option<ClosedLayer> {
         for spec in &LAYERS {
             if !(spec.up)(self) {
                 continue;
             }
-            if (spec.escape)(self) {
+            if let Some(layer) = (spec.escape)(self) {
                 if spec.focus == LayerFocus::Editor {
                     self.focus_editor();
                 }
-                return true;
+                return Some(layer);
             }
         }
-        false
+        None
     }
 }

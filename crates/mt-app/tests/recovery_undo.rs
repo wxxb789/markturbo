@@ -440,6 +440,23 @@ fn an_expired_discard_keeps_a_newer_checkpoint_for_the_same_path() {
         !second.exists(),
         "the captured second.md draft is still deleted"
     );
+
+    // The store cannot be opened while the app owns it, so prove the
+    // surviving record once the app is gone: it must still hold the newer
+    // draft, never the one the expired discard captured.
+    drop(seeded.app);
+    let (store, _maintenance) = RecoveryStore::open().expect("open recovery store");
+    let scan = store.recover().expect("scan recovery");
+    let record = scan
+        .records
+        .iter()
+        .find(|record| record.record.key == keys[0])
+        .expect("the newer first.md checkpoint");
+    assert!(
+        record.record.text.contains("A newer draft."),
+        "the commit rolled the newer checkpoint back: {:?}",
+        record.record.text
+    );
 }
 
 /// The commit may only delete the record it captured. When the file under

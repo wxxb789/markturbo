@@ -18,9 +18,10 @@ use nsh_core::{
 use crate::{
     app_paths,
     i18n::{self, Key},
+    keys::shortcut,
     state::{AppState, View as DocumentView, flow_copy},
     ui::{
-        consent, motion, notices, prims, shell,
+        consent, motion, notices, prims, room, shell,
         tokens::{
             self, COLUMN_GAP, HAIRLINE, RAIL_W, SPACE_1, SPACE_2, SPACE_3, TITLE_ROW_H, TYPE_UI,
             TYPE_UI_LINE,
@@ -172,7 +173,7 @@ pub fn title_row(state: AppState, language: Language) -> impl IntoElement {
                 ..KeyOptions::default()
             },
             move |_| {
-                keys_state.escape_top_layer();
+                room::escape(&keys_state);
             },
         );
     });
@@ -191,7 +192,7 @@ pub fn title_row(state: AppState, language: Language) -> impl IntoElement {
             ..KeyOptions::default()
         },
         move |_: &str| {
-            escape_state.escape_top_layer();
+            room::escape(&escape_state);
         },
     );
 
@@ -888,17 +889,6 @@ fn web_row(state: &AppState, language: Language, menu: MenuMotion, web: Signal<b
     .child(
         prims::faint(move || s(if web.get() { S::On } else { S::Off }, language)).flex_shrink_0(),
     )
-}
-
-/// A shortcut as the menu names it: `Ctrl+S`, `Ctrl+Shift+S`; `⌘S`, `⇧⌘S`
-/// where `mod` is Command.
-pub(crate) fn shortcut(shift: bool, key: &str) -> SharedString {
-    SharedString::from(match (apple_keys(), shift) {
-        (true, false) => format!("\u{2318}{key}"),
-        (true, true) => format!("\u{21E7}\u{2318}{key}"),
-        (false, false) => format!("Ctrl+{key}"),
-        (false, true) => format!("Ctrl+Shift+{key}"),
-    })
 }
 
 /// The click-catcher under the menu: a press anywhere else closes it through

@@ -52,7 +52,7 @@ use crate::{
             EASE_IN_OUT, EASE_OUT, IGNITE_MS, LINEAR, OUTBOUND_DECAY_MS, REDUCED_CROSSFADE_MS,
             reduced_motion,
         },
-        prims,
+        prims, room,
         tokens::{
             self, FONT_SOURCE, FONT_UI, HAIRLINE, SPACE_1, SPACE_2, SPACE_4, SPACE_5, TYPE_SOURCE,
             TYPE_SOURCE_LINE, TYPE_UI, TYPE_UI_LINE,
@@ -76,7 +76,7 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
             ..KeyOptions::default()
         },
         move |_| {
-            escape_state.escape_top_layer();
+            room::escape(&escape_state);
         },
     );
     let rows_state = state.clone();

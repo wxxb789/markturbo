@@ -606,7 +606,8 @@ impl AppState {
     /// Flip the tab's shown result to stale when its document moved past the
     /// revision the result was bound to.
     pub(super) fn mark_review_stale(&self, id: u64) {
-        let binding = self.tab_session(id).binding;
+        let binding =
+            self.with_tab_session(id, |session| session.and_then(|session| session.binding));
         let changed = binding.is_some_and(|binding| {
             binding.tab_id == id
                 && self
@@ -619,16 +620,17 @@ impl AppState {
         if !changed {
             return;
         }
-        let mut session = self.tab_session(id);
-        let Some(view) = session.view.as_mut() else {
-            return;
-        };
-        view.status =
-            crate::i18n::t(self.settings.get().language, crate::i18n::Key::ReviewStale).to_owned();
-        view.stale = true;
-        let stale = view.clone();
-        self.put_tab_session(id, session);
-        if self.active.get() == Some(id) {
+        let stale = self.update_tab_session(id, |session| {
+            let view = session.view.as_mut()?;
+            view.status =
+                crate::i18n::t(self.settings.get().language, crate::i18n::Key::ReviewStale)
+                    .to_owned();
+            view.stale = true;
+            Some(view.clone())
+        });
+        if self.active.get() == Some(id)
+            && let Some(stale) = stale
+        {
             self.review_view.set(Some(stale));
         }
     }

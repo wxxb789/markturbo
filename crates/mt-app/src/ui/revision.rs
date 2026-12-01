@@ -61,7 +61,7 @@ use crate::{
     ui::{
         glow,
         motion::{self, EASE_IN_OUT, Heat, LINEAR},
-        prims, review, titlebar,
+        prims, review, room, titlebar,
         tokens::{self, SPACE_1, SPACE_2, SPACE_3},
     },
 };
@@ -904,7 +904,7 @@ fn bind_busy_escape(state: &AppState) {
                 ..KeyOptions::default()
             },
             move |_| {
-                keys.escape_top_layer();
+                room::escape(&keys);
             },
         );
     });

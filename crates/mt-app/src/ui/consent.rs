@@ -77,7 +77,7 @@ use crate::{
     state::{
         AppState, OutboundConsent, OutboundItem, OutboundOrigin, RequestKind, ReviewScopeChoice,
     },
-    ui::{motion, prims, review, tokens},
+    ui::{motion, prims, review, room, tokens},
 };
 
 const FILAMENT_H: f32 = 2.0;
@@ -109,7 +109,7 @@ enum KeyRole {
 /// The watched key of a raw event's logical key. Windows reports Space as
 /// `" "` and the modifier as `Control`; other backends spell
 /// `"Space"`/`"ControlLeft"`. macOS reports Command's press and its release
-/// as `Meta`/`MetaLeft`/`MetaRight` (nsh-platform-macos-0.7.1
+/// as `Meta`/`MetaLeft`/`MetaRight` (nsh-platform-macos-0.7.2
 /// `src/keyboard.rs`), so releasing Command ends the hold as releasing
 /// Control does.
 fn role_of(key: &str) -> KeyRole {
@@ -1053,7 +1053,7 @@ fn keyboard(state: AppState) {
         on_key_with("escape", KeyOptions::default(), {
             let state = state.clone();
             move |_| {
-                state.escape_top_layer();
+                room::escape(&state);
             }
         });
     });

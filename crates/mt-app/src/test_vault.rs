@@ -89,6 +89,27 @@ impl SecureCredentialStore for MemoryStore {
 
 static STORE: LazyLock<Arc<MemoryStore>> = LazyLock::new(Arc::default);
 
+/// A credential store with nothing in it: the test never reaches the
+/// platform's secure store.
+#[cfg(test)]
+pub(crate) struct NoStore;
+
+#[cfg(test)]
+impl SecureCredentialStore for NoStore {
+    fn is_supported(&self) -> bool {
+        false
+    }
+    fn read(&self, _: &str) -> Result<Option<Secret>, CredentialError> {
+        Ok(None)
+    }
+    fn write(&self, _: &str, _: &Secret) -> Result<(), CredentialError> {
+        Ok(())
+    }
+    fn delete(&self, _: &str) -> Result<(), CredentialError> {
+        Ok(())
+    }
+}
+
 /// Whether two paths name the one entry: the same spelling, or the file
 /// system's long spelling of both. A test names the path it asked the app to
 /// open; the app stores the long spelling, so the two still meet.
@@ -276,6 +297,19 @@ pub(crate) fn wait_for_commit(path: &Path) {
     }
 }
 
+static PICKER_FOCUS_RETURNS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many platform pickers have returned the keyboard to the app's own
+/// window. The Win32 foreground cannot be seen headless, so this is how a
+/// test tells that a picker's answer ran the return path.
+pub fn picker_focus_returns() -> usize {
+    PICKER_FOCUS_RETURNS.load(Ordering::Acquire)
+}
+
+pub(crate) fn note_picker_focus_return() {
+    PICKER_FOCUS_RETURNS.fetch_add(1, Ordering::Release);
+}
+
 static SAVE_GATE_REACHED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the Save As test gate has been reached: the save is waiting for
@@ -292,6 +326,23 @@ pub(crate) fn wait_for_save_gate() {
         return;
     };
     SAVE_GATE_REACHED.store(true, Ordering::Release);
+    let release = PathBuf::from(release);
+    while !release.exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+static PICKER_GATE_REACHED: AtomicBool = AtomicBool::new(false);
+
+pub fn picker_gate_reached() -> bool {
+    PICKER_GATE_REACHED.load(Ordering::Acquire)
+}
+
+pub(crate) fn wait_for_picker_gate() {
+    let Some(release) = std::env::var_os("MARKTURBO_TEST_PICKER_GATE") else {
+        return;
+    };
+    PICKER_GATE_REACHED.store(true, Ordering::Release);
     let release = PathBuf::from(release);
     while !release.exists() {
         std::thread::sleep(Duration::from_millis(5));

@@ -26,8 +26,8 @@ fn LayerOrderProbe() -> impl IntoElement {
     let review_closed = !state.review_open.get();
     *LAYER_ORDER.lock().expect("the outcome") = Some((
         overlay_open,
-        closed_one && overlay_first,
-        closed_two,
+        closed_one == Some(ClosedLayer::Sidebar) && overlay_first,
+        closed_two == Some(ClosedLayer::Review),
         review_closed && state.review_view.get().is_some(),
     ));
     view()

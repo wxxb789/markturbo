@@ -26,11 +26,11 @@ use nsh_base::input;
 use nsh_core::{Color, element::ScrollEvent, keymap::When, prelude::*};
 
 use crate::{
+    companion::{Companion, CompanionAction, CompanionFailure, CompanionStatus},
     i18n::{self, Key},
     state::{AppState, CredentialStatus},
     ui::{
-        fonts::{Companion, CompanionAction, CompanionFailure, CompanionStatus},
-        notices, prims,
+        notices, prims, room,
         tokens::{
             self, COLUMN_GAP, FONT_INPUT, FONT_UI, HAIRLINE, MEASURE_NARROW, MEASURE_WIDE, RAIL_W,
             SETTINGS_HEADER_H, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, TYPE_PREVIEW,
@@ -61,7 +61,7 @@ pub(crate) fn page(
             ..KeyOptions::default()
         },
         move |_| {
-            escape_state.escape_top_layer();
+            room::escape(&escape_state);
         },
     );
     let close_state = state.clone();
@@ -781,7 +781,7 @@ fn ink_bar(color: Color) -> impl IntoElement {
 /// The companion Chinese font: what it is and where it would come from, and
 /// the actions available in each state. Nothing is fetched until Download or
 /// Retry is pressed, after the disclosure names the host, size and licence.
-pub(super) fn cjk_font_section(companion: Companion, language: Language) -> impl IntoElement {
+pub(crate) fn cjk_font_section(companion: Companion, language: Language) -> impl IntoElement {
     let status = companion.status;
     let total = companion.size();
     let offers = |action| {
@@ -1977,5 +1977,106 @@ mod tests {
             .expect("open settings again");
         app.wait_for("text:Credential stored securely for this endpoint")
             .expect("the status read the store afresh");
+    }
+
+    #[derive(Default)]
+    struct FailingDeleteStore {
+        values: Mutex<HashMap<String, Secret>>,
+        fail_delete: AtomicBool,
+    }
+
+    impl SecureCredentialStore for FailingDeleteStore {
+        fn is_supported(&self) -> bool {
+            true
+        }
+        fn read(&self, target: &str) -> Result<Option<Secret>, CredentialError> {
+            Ok(self
+                .values
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(target)
+                .cloned())
+        }
+        fn read_versioned(
+            &self,
+            target: &str,
+        ) -> Result<Option<(Secret, Option<u64>)>, CredentialError> {
+            Ok(self.read(target)?.map(|secret| (secret, Some(1))))
+        }
+        fn write(&self, target: &str, secret: &Secret) -> Result<(), CredentialError> {
+            self.values
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(target.to_owned(), secret.clone());
+            Ok(())
+        }
+        fn delete(&self, target: &str) -> Result<(), CredentialError> {
+            if self.fail_delete.load(Ordering::Relaxed) {
+                return Err(Secret::new("").expect_err("an empty secret is refused"));
+            }
+            self.values
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(target);
+            Ok(())
+        }
+    }
+
+    #[component]
+    fn FailedDeleteProbe() -> impl IntoElement {
+        let store = Arc::new(FailingDeleteStore::default());
+        let state = AppState::with_vault(mt_core::credentials::CredentialVault::with_test_store(
+            store.clone(),
+        ));
+        state.settings.update(|settings| {
+            settings.model_provider = "openai-chat".to_owned();
+            settings.model_base_url = "http://127.0.0.1:11434/v1".to_owned();
+        });
+        state
+            .store_persistent_credential("synthetic")
+            .expect("the write succeeds");
+        let remove_state = state.clone();
+        view()
+            .flex_1()
+            .w_full()
+            .h(relative(1.0))
+            .child(prims::primary_action("probe-arm", "Arm", move || {
+                store.fail_delete.store(true, Ordering::Relaxed);
+                remove_state
+                    .remove_credential()
+                    .expect("the capture succeeds");
+                remove_state.open_settings();
+                remove_state.close_settings();
+            }))
+            .child(crate::ui::shell::shell(
+                state,
+                Language::English,
+                tokens::Layout::Wide,
+            ))
+    }
+
+    #[test]
+    fn a_failed_commit_delete_reaches_the_status_line_after_settings_closes() {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FailedDeleteProbe>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
+        let mut app = nsh_testing::Headless::start(config).expect("start the probe");
+        app.set_viewport(nsh_core::Size::new(
+            nsh_engine::Points(1440.0),
+            nsh_engine::Points(900.0),
+        ))
+        .expect("viewport");
+        app.wait_for("id:shell").expect("the shell");
+        app.press("id:probe-arm").expect("arm the removal");
+        app.wait_for_gone("id:settings-page", std::time::Duration::from_secs(5))
+            .expect("the user left Settings");
+        app.run_for(std::time::Duration::from_millis(
+            motion::UNDO_HOLD_MS + 1_000,
+        ))
+        .expect("the undo hold elapses");
+        app.wait_for(
+            "text:Could not delete the stored credential. Try again, or remove it in your OS keychain.",
+        )
+        .expect("the failed delete reaches the editor status line");
     }
 }

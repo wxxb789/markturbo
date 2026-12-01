@@ -454,7 +454,7 @@ impl Layout {
 //   to Adwaita Mono, then DejaVu Sans Mono.
 //
 // Ahead of every platform's CJK face sits the companion the settings page
-// downloads on request (`ui::fonts::Companion`): Source Han Sans CN VF. It is
+// downloads on request (`crate::companion::Companion`): Source Han Sans CN VF. It is
 // one variable file without a typographic name, so both its legacy family
 // (nameID 1) and what `register_font` resolves are `Source Han Sans CN VF`;
 // DirectWrite picks its named instance by weight (300 / 400 / 500 draw the
@@ -550,7 +550,7 @@ pub const FONT_SOURCE: &str = concat!(
 /// every list above.
 pub const FONT_CJK_COMPANION: &str = cjk_companion!();
 /// Text inputs: the UI list. Every platform's input resolves the whole list;
-/// nsh 0.7.1's Windows input finds registered faces too (its
+/// nsh 0.7.2's Windows input finds registered faces too (its
 /// `text::resolve_family` walks the list and the registered collection).
 pub const FONT_INPUT: &str = FONT_UI;
 
@@ -764,7 +764,7 @@ mod tests {
         }
     }
 
-    /// nsh 0.7.1's Windows input resolves the whole family list and finds
+    /// nsh 0.7.2's Windows input resolves the whole family list and finds
     /// registered faces (nsh-platform-windows `text::resolve_family`), so the
     /// input list is the UI list on every platform, Martian first.
     #[test]
