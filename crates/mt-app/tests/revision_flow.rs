@@ -212,17 +212,14 @@ fn partial_accept_records_the_final_split_once() {
     )
     .expect("write settings");
 
-    // SAFETY: the test holds the guard for the process-global variables.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
+    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
 
     let mut app =
         Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
@@ -526,17 +523,14 @@ fn revision_fixture(
     std::fs::write(config.path().join("settings.toml"), format!(
         "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
     )).expect("write settings");
-    // SAFETY: the caller holds the guard for the process-global variables.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
+    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
     (document, directory, config)
 }
 
@@ -1026,18 +1020,15 @@ fn a_prepared_review_keeps_an_in_flight_revision_until_it_is_sent() {
     std::fs::write(config.path().join("settings.toml"), format!(
         "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
     )).expect("write settings");
-    // SAFETY: the test holds the guard for the process-global variables.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_OTHER", &other);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
+    mt_app::test_env::set_var("MARKTURBO_OTHER", &other);
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
+    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
     let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
         RevisionAcrossDocuments,
     >()))
@@ -1166,18 +1157,15 @@ fn a_prepared_revision_lands_on_the_tab_that_prepared_it() {
     std::fs::write(config.path().join("settings.toml"), format!(
         "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
     )).expect("write settings");
-    // SAFETY: the test holds the guard for the process-global variables.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_OTHER", &other);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
+    mt_app::test_env::set_var("MARKTURBO_OTHER", &other);
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
+    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
     let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
         RevisionAcrossDocuments,
     >()))
@@ -1481,17 +1469,14 @@ fn a_background_reviews_answer_leaves_another_tabs_revision_card() {
     std::fs::write(config.path().join("settings.toml"), format!(
         "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
     )).expect("write settings");
-    // SAFETY: the test holds the guard for the process-global variables.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
+    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
     let mut app =
         Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
     app.set_viewport(nsh_core::Size::new(
@@ -1628,17 +1613,14 @@ fn a_background_reviews_answer_leaves_a_sent_revisions_result_alone() {
     std::fs::write(config.path().join("settings.toml"), format!(
         "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
     )).expect("write settings");
-    // SAFETY: the test holds the guard for the process-global variables.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
+    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
     let mut app =
         Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
     app.set_viewport(nsh_core::Size::new(
@@ -1776,17 +1758,14 @@ fn sending_another_tabs_review_leaves_a_sent_revision_alone() {
     std::fs::write(config.path().join("settings.toml"), format!(
         "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
     )).expect("write settings");
-    // SAFETY: the test holds the guard for the process-global variables.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
+    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
     let mut app =
         Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
     app.set_viewport(nsh_core::Size::new(
@@ -1964,17 +1943,14 @@ fn a_revision_on_another_document_waits_and_closing_its_tab_frees_it() {
     std::fs::write(config.path().join("settings.toml"), format!(
         "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
     )).expect("write settings");
-    // SAFETY: the test holds the guard for the process-global variables.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
+    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
     let mut app =
         Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
     app.set_viewport(nsh_core::Size::new(

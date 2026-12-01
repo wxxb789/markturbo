@@ -331,6 +331,19 @@ pub fn picker_gate_reached() -> bool {
     PICKER_GATE_REACHED.load(Ordering::Acquire)
 }
 
+/// Clears the Save As and picker gates, so a wait for this test's own gate
+/// cannot pass on one a test before it in this process reached.
+pub fn reset_gates() {
+    SAVE_GATE_REACHED.store(false, Ordering::Release);
+    PICKER_GATE_REACHED.store(false, Ordering::Release);
+}
+
+/// Makes the next app's opted-in first-launch check run again
+/// ([`crate::state::reset_first_launch_check`]).
+pub fn reset_first_launch_check() {
+    crate::state::reset_first_launch_check();
+}
+
 pub(crate) fn wait_for_picker_gate() {
     let Some(release) = std::env::var_os("MARKTURBO_TEST_PICKER_GATE") else {
         return;

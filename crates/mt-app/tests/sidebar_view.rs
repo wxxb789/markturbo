@@ -42,16 +42,13 @@ impl Fixture {
         };
         let path = fixture.write(startup, body);
         let config = fixture.dir.path().join("config");
-        // SAFETY: The caller holds `test_env::lock` for the whole test.
-        unsafe {
-            std::env::set_var("MARKTURBO_OPEN", path);
-            std::env::set_var("MARKTURBO_CONFIG_DIR", &config);
-            std::env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
-            std::env::set_var(
-                "MARKTURBO_TEST_LOCK_NAMESPACE",
-                std::process::id().to_string(),
-            );
-        }
+        mt_app::test_env::set_var("MARKTURBO_OPEN", path);
+        mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", &config);
+        mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
+        mt_app::test_env::set_var(
+            "MARKTURBO_TEST_LOCK_NAMESPACE",
+            std::process::id().to_string(),
+        );
         fixture
     }
 

@@ -20,11 +20,14 @@ use nsh_testing::{DragOptions, Headless, Screen};
 /// How long one pumped frame waits for the app before the loop looks again.
 const STEP: Duration = Duration::from_millis(25);
 
+/// How long one wait's closing engine round-trip may take.
+const ROUND_TRIP: Duration = Duration::from_secs(5);
+
 fn pump(app: &mut Headless) {
     app.next_change(STEP).expect("settle while waiting");
 }
 
-/// Waits until `path` exists.
+/// Waits until `path` exists, then leaves what the write produced applied.
 pub fn wait_for_path(app: &mut Headless, path: &Path, what: &str, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while !path.exists() {
@@ -35,9 +38,11 @@ pub fn wait_for_path(app: &mut Headless, path: &Path, what: &str, timeout: Durat
         );
         pump(app);
     }
+    round_trip(app, what);
 }
 
-/// Waits until the text at `path` satisfies `holds`.
+/// Waits until the text at `path` satisfies `holds`, then leaves what the
+/// write produced applied.
 pub fn wait_for_file(
     app: &mut Headless,
     path: &Path,
@@ -49,6 +54,7 @@ pub fn wait_for_file(
     loop {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         if holds(&text) {
+            round_trip(app, what);
             return;
         }
         assert!(
@@ -76,10 +82,10 @@ pub fn wait_for_pending_dialog(app: &mut Headless, what: &str, timeout: Duration
 /// Waits until `done` holds for what the app shows, advancing it between
 /// looks: `Headless::wait_until()` only looks again after a batch, so on the
 /// system clock a marker a background thread sets without scheduling UI work
-/// can time out while the condition already holds. The queued backlog drains
-/// after the marker reads true (`Headless::catch_up`), so the batch the
-/// marker's event produced is applied before the caller's assertions read
-/// the screen.
+/// can time out while the condition already holds. The wait ends with one
+/// engine round-trip first (`Headless::catch_up` alone only drains the
+/// batches already queued), so the UI that follows the marker is applied
+/// before the caller's assertions read the screen.
 pub fn wait_for_marker(
     app: &mut Headless,
     what: &str,
@@ -89,7 +95,7 @@ pub fn wait_for_marker(
     let deadline = Instant::now() + timeout;
     loop {
         if done(app.screen()) {
-            app.catch_up();
+            round_trip(app, what);
             return;
         }
         assert!(
@@ -98,6 +104,25 @@ pub fn wait_for_marker(
             app.screen().texts()
         );
         pump(app);
+    }
+}
+
+/// One engine round-trip: the engine queues the batches for everything it had
+/// run, and the screen applies them once it answers. A gone engine applies
+/// nothing more.
+fn round_trip(app: &mut Headless, what: &str) {
+    use std::sync::mpsc::RecvTimeoutError;
+
+    let engine = app.engine().control();
+    let (sent, received) = std::sync::mpsc::channel();
+    engine.flush(move |_| {
+        let _ = sent.send(());
+    });
+    match received.recv_timeout(ROUND_TRIP) {
+        Ok(()) | Err(RecvTimeoutError::Disconnected) => app.catch_up(),
+        Err(RecvTimeoutError::Timeout) => {
+            panic!("{what}: the engine never finished its round-trip")
+        }
     }
 }
 

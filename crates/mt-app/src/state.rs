@@ -97,6 +97,14 @@ use revision_ledger::{LedgerRefusal, RevisionLedger};
 
 static FIRST_LAUNCH_CHECKED: AtomicBool = AtomicBool::new(false);
 
+/// Makes the next app in this process record its opted-in first launch
+/// again: the check is once per process, and one test binary links many
+/// apps.
+#[cfg(any(test, feature = "test-vault"))]
+pub(crate) fn reset_first_launch_check() {
+    FIRST_LAUNCH_CHECKED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[cfg(any(test, feature = "test-vault"))]
 static SUPERSEDED_SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

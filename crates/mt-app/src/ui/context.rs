@@ -1477,7 +1477,7 @@ mod tests {
         root: PathBuf,
         _root: tempfile::TempDir,
         _codex_home: tempfile::TempDir,
-        _serial: std::sync::MutexGuard<'static, ()>,
+        _serial: crate::test_env::EnvLock,
     }
 
     impl Fixture {
@@ -1510,12 +1510,8 @@ mod tests {
             let codex_home = tempfile::tempdir().expect("codex home");
             std::fs::write(codex_home.path().join("AGENTS.md"), "Global rules.\n")
                 .expect("global instructions");
-            // SAFETY: every test that sets a process-global variable holds
-            // `test_env::lock` while its probe reads it.
-            unsafe {
-                std::env::set_var("MT_CONTEXT_FIXTURE", &root_path);
-                std::env::set_var("CODEX_HOME", codex_home.path());
-            }
+            crate::test_env::set_var("MT_CONTEXT_FIXTURE", &root_path);
+            crate::test_env::set_var("CODEX_HOME", codex_home.path());
             Self {
                 root: root_path,
                 _root: root,

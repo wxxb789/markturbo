@@ -325,15 +325,12 @@ fn open_second_window(app: &mut nsh_testing::Headless) {
 #[test]
 fn save_as_returns_the_keyboard_after_the_picker_answers() {
     let _serial = crate::test_env::lock();
+    crate::test_vault::reset_gates();
     let gate = tempfile::tempdir().expect("a gate dir");
     let release = gate.path().join("release-save");
     let picker_release = gate.path().join("release-picker");
-    // SAFETY: nextest runs one test per process, and no other lib test asks
-    // for a Save As.
-    unsafe {
-        std::env::set_var("MARKTURBO_TEST_SAVE_GATE", &release);
-        std::env::set_var("MARKTURBO_TEST_PICKER_GATE", &picker_release);
-    }
+    crate::test_env::set_var("MARKTURBO_TEST_SAVE_GATE", &release);
+    crate::test_env::set_var("MARKTURBO_TEST_PICKER_GATE", &picker_release);
     let mut app = picker_focus_app();
     app.on_pick_save_path(None)
         .expect("answer the picker with Cancel");
@@ -369,23 +366,15 @@ fn save_as_returns_the_keyboard_after_the_picker_answers() {
         Some("x"),
         "the picker's answer left the keyboard dead"
     );
-    // SAFETY: same as the set above.
-    unsafe {
-        std::env::remove_var("MARKTURBO_TEST_SAVE_GATE");
-        std::env::remove_var("MARKTURBO_TEST_PICKER_GATE");
-    }
 }
 
 #[test]
 fn the_folder_picker_returns_the_keyboard_after_it_answers() {
     let _serial = crate::test_env::lock();
+    crate::test_vault::reset_gates();
     let gate = tempfile::tempdir().expect("a gate dir");
     let release = gate.path().join("release-folder");
-    // SAFETY: nextest runs one test per process, and no other lib test opens
-    // the folder picker.
-    unsafe {
-        std::env::set_var("MARKTURBO_TEST_PICKER_GATE", &release);
-    }
+    crate::test_env::set_var("MARKTURBO_TEST_PICKER_GATE", &release);
     let mut app = picker_focus_app();
     app.on_pick_paths(Vec::new())
         .expect("answer the picker with Cancel");
@@ -399,22 +388,15 @@ fn the_folder_picker_returns_the_keyboard_after_it_answers() {
     wait_for_main_window_focus(&mut app);
     app.wait_for("text:focus: Editor")
         .expect("the editor takes the keyboard back");
-    // SAFETY: same as the set above.
-    unsafe {
-        std::env::remove_var("MARKTURBO_TEST_PICKER_GATE");
-    }
 }
 
 #[test]
 fn the_export_picker_returns_the_keyboard_after_it_answers() {
     let _serial = crate::test_env::lock();
+    crate::test_vault::reset_gates();
     let gate = tempfile::tempdir().expect("a gate dir");
     let release = gate.path().join("release-export");
-    // SAFETY: nextest runs one test per process, and no other lib test exports
-    // the usage counters.
-    unsafe {
-        std::env::set_var("MARKTURBO_TEST_PICKER_GATE", &release);
-    }
+    crate::test_env::set_var("MARKTURBO_TEST_PICKER_GATE", &release);
     let mut app = picker_focus_app();
     app.on_pick_save_path(None)
         .expect("answer the picker with Cancel");
@@ -429,8 +411,4 @@ fn the_export_picker_returns_the_keyboard_after_it_answers() {
     std::fs::write(&release, "go").expect("release the focus return");
     wait_for_picker_focus_returns(&mut app, before + 1, "the export picker to return");
     wait_for_main_window_focus(&mut app);
-    // SAFETY: same as the set above.
-    unsafe {
-        std::env::remove_var("MARKTURBO_TEST_PICKER_GATE");
-    }
 }

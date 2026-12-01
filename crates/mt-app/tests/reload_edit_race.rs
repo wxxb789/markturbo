@@ -313,14 +313,8 @@ fn a_failed_manual_reload_answers_with_the_failure_kind() {
                 .contains(&mt_app::test_vault::ManualReloadAnswer::Failed)
         },
     );
-    assert!(
-        app.screen()
-            .texts()
-            .iter()
-            .any(|text| text.contains("Reload failed")),
-        "the failed read says so: {:?}",
-        app.screen().texts()
-    );
+    app.wait_for("text:/^Reload failed/")
+        .expect("the failed read says so");
     assert!(
         !mt_app::test_vault::manual_reload_answers(&path)
             .contains(&mt_app::test_vault::ManualReloadAnswer::KeptConflict),

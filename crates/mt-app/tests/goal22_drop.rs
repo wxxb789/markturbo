@@ -33,19 +33,16 @@ fn folder_uri(path: &Path) -> String {
 
 /// The app, with `MARKTURBO_OPEN` pointed at `open` when there is one.
 fn start(config: &Path, open: Option<&Path>) -> Headless {
-    // SAFETY: The caller holds `test_env::lock` for the whole test.
-    unsafe {
-        match open {
-            Some(path) => std::env::set_var("MARKTURBO_OPEN", path),
-            None => std::env::remove_var("MARKTURBO_OPEN"),
-        }
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config);
-        std::env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
+    match open {
+        Some(path) => mt_app::test_env::set_var("MARKTURBO_OPEN", path),
+        None => mt_app::test_env::remove_var("MARKTURBO_OPEN"),
     }
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config);
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
     let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
     // A drop is a desktop event: the headless default is an iOS phone.
     engine.environment.os = Os::Windows;
@@ -437,16 +434,13 @@ fn under_reduced_motion_the_drop_screen_fades_without_translating() {
     let document = directory.path().join("plan.md");
     std::fs::write(&document, "# plan\n").expect("write plan.md");
 
-    // SAFETY: This test holds `test_env::lock` for its whole duration.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
+    mt_app::test_env::remove_var("MARKTURBO_OPEN");
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
     let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
     engine.environment.os = Os::Windows;
     engine.environment.idiom = Idiom::Desktop;
@@ -849,10 +843,7 @@ fn a_drop_behind_the_review_consent_changes_nothing() {
         ),
     )
     .expect("write settings");
-    // SAFETY: This test holds `test_env::lock` for its whole duration.
-    unsafe {
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
 
     let mut app = start(config.path(), Some(&open_path));
     app.wait_for("text:# Open").expect("the document");
@@ -1318,6 +1309,8 @@ fn a_file_dropped_twice_opens_one_tab() {
         Duration::from_secs(20),
         |_| mt_app::test_vault::drops_decided() >= before + 2,
     );
+    app.wait_for("text:notes.md")
+        .expect("the dropped document's tab");
     assert_eq!(
         open_tabs(&app),
         1,

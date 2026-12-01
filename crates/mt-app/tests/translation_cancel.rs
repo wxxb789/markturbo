@@ -345,17 +345,14 @@ fn configure_translation(config: &Path, document: &Path, base_url: &str) {
     )
     .expect("write settings");
 
-    // SAFETY: Every caller holds the shared test environment lock for the app's lifetime.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config);
-        std::env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    mt_app::test_env::set_var("MARKTURBO_OPEN", document);
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config);
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
+    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
 }
 
 fn start_translation_app() -> Headless {

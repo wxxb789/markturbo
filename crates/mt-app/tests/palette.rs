@@ -117,16 +117,13 @@ fn an_open_title_menu_keeps_the_keyboard_from_a_finishing_load() {
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 fn start_app(workspace: &std::path::Path, config: &std::path::Path) -> Headless {
-    // SAFETY: the caller holds `test_env::lock` for the whole test.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config);
-        std::env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
+    mt_app::test_env::remove_var("MARKTURBO_OPEN");
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config);
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
     let mut app =
         Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
     app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))

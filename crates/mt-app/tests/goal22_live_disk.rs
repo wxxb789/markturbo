@@ -32,19 +32,16 @@ fn file_uri(path: &Path) -> String {
 
 /// The app with `MARKTURBO_OPEN` pointed at `open` (a folder or a file).
 fn start(config: &Path, open: Option<&Path>) -> Headless {
-    // SAFETY: The caller holds `test_env::lock` for the whole test.
-    unsafe {
-        match open {
-            Some(path) => std::env::set_var("MARKTURBO_OPEN", path),
-            None => std::env::remove_var("MARKTURBO_OPEN"),
-        }
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config);
-        std::env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
+    match open {
+        Some(path) => mt_app::test_env::set_var("MARKTURBO_OPEN", path),
+        None => mt_app::test_env::remove_var("MARKTURBO_OPEN"),
     }
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config);
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
     let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
     // A drop is a desktop event: the headless default is an iOS phone.
     engine.environment.os = Os::Windows;
@@ -1076,14 +1073,11 @@ fn a_relative_workspace_path_still_matches_its_own_tree_events() {
     std::fs::create_dir(&workspace).expect("create the workspace");
     std::fs::write(workspace.join("plan.md"), "# Plan\n").expect("write plan.md");
 
-    // SAFETY: This test holds `test_env::lock` for its whole duration.
-    unsafe {
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-    std::env::set_current_dir(parent.path()).expect("enter the parent");
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
+    mt_app::test_env::set_current_dir(parent.path()).expect("enter the parent");
     let mut app = start(config.path(), Some(Path::new("notes")));
     app.wait_for("id:workspace-home-file >> text:plan.md")
         .expect("the relative workspace lists its file");
@@ -1138,16 +1132,13 @@ fn under_reduced_motion_a_reload_does_not_slide_the_text() {
     let path = workspace.path().join("plan.md");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    // SAFETY: This test holds `test_env::lock` for its whole duration.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", workspace.path());
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
+    mt_app::test_env::set_var("MARKTURBO_OPEN", workspace.path());
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
     let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
     engine.environment.os = Os::Windows;
     engine.environment.idiom = Idiom::Desktop;

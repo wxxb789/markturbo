@@ -1483,9 +1483,16 @@ fn usage_metrics_consent_inspection_export_clear_and_localization() {
     app.set_clipboard(Some("PRIVATE-PASTE-SENTINEL".to_owned()));
     // Paste is the welcome state's control: no document is open yet.
     app.press("id:welcome-paste").expect("paste an artifact");
-    support::wait_for_path(&mut app, &store, "count the paste", Duration::from_secs(5));
+    support::wait_for_file(
+        &mut app,
+        &store,
+        |text| text.contains("artifact_pasted"),
+        "count the paste",
+        Duration::from_secs(5),
+    );
     drop(app);
 
+    mt_app::test_vault::reset_first_launch_check();
     let mut app = fixture.start();
     assert!(mt_core::settings::SettingsData::load_from(&settings).usage_metrics_enabled);
     support::open_settings(&mut app);
