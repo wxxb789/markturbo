@@ -182,16 +182,18 @@ How nsh 0.7.1 exposes views to UIA, and so how the harnesses select them:
   leaves a value the read rejects even when the Remote Desktop clipboard relay
   moves the change count without copying, and a copy still missing after
   300 ms is asked for once more. Every clipboard write is read back only after
-  the change count has been still for 150 ms (capped at 2 s), and an unsettled
-  change count is a failed attempt, never the value a relay had exposed
-  mid-round; a write the relay replaces or empties is rewritten, at most four
-  attempts within one 5 s deadline that also caps every clipboard open, before
-  the read blocks as `CLIPBOARD_TEXT_READ_FAILED`; the rewrites are counted as
-  `clipboard_retries`. The run saves the user's text clipboard once, retrying
-  an empty read the same way, and restores it once at its end through the same
-  verified write; a restore the relay replaces reports
-  `CLIPBOARD_RESTORE_FAILED`. A snapshot whose change count never settles
-  blocks the run before any case as `CLIPBOARD_SNAPSHOT_UNKNOWN` and writes
+  the change count has been still for 150 ms (capped at 2 s), and a count that
+  is unsettled before the read, moves across it, or has passed the deadline is
+  a failed attempt, never the value a relay had exposed mid-round; a write the
+  relay replaces or empties is rewritten, at most four attempts within one 5 s
+  deadline that also caps every clipboard open, before the read blocks as
+  `CLIPBOARD_TEXT_READ_FAILED`; the rewrites are counted as
+  `clipboard_retries`. The run saves the user's text clipboard once, accepting
+  a read only when the change count held still across it before the deadline,
+  retrying an empty read the same way, and restores it once at its end through
+  the same verified write; a restore the relay replaces reports
+  `CLIPBOARD_RESTORE_FAILED`. A snapshot the run could not read under those
+  rules blocks it before any case as `CLIPBOARD_SNAPSHOT_UNKNOWN` and writes
   nothing to the clipboard. Selection and Review use the editor's own keys
   (Ctrl+A, Ctrl+Enter).
 - UIA Invoke is one tap. The consent card's `consent-send` sends only after a

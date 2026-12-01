@@ -1155,9 +1155,10 @@ def _wait_clipboard_settled(
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     deadline: float,
-) -> bool:
+) -> int | None:
+    """The change count once it holds still before `deadline`; None if it does not."""
     if clock() >= deadline:
-        return False
+        return None
     last = sequence()
     stable_since = clock()
     while clock() < deadline:
@@ -1168,8 +1169,8 @@ def _wait_clipboard_settled(
             last = current
             stable_since = now
         elif now - stable_since >= CLIPBOARD_SETTLE_SECONDS:
-            return True
-    return False
+            return last
+    return None
 
 
 class _ClipboardApi:
@@ -1250,16 +1251,17 @@ def write_clipboard_text_verified(
         if remaining <= 0.0:
             break
         write(value, remaining)
-        if not _wait_clipboard_settled(
+        settled = _wait_clipboard_settled(
             sequence, clock, sleep, min(deadline, clock() + CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
-        ):
+        )
+        if settled is None:
             continue
         remaining = deadline - clock()
         if remaining <= 0.0:
             break
         if read(remaining) == value:
-            if clock() >= deadline:
-                break
+            if clock() >= deadline or sequence() != settled:
+                continue
             return attempt
         if clock() >= deadline:
             break
@@ -1287,7 +1289,8 @@ def read_clipboard_text_settled(
     show an empty clipboard, so an empty read is retried the same way, and a
     clipboard that truly holds no text is not an error. An unsettled change
     count is a failed attempt that reads nothing, so the snapshot never keeps
-    the relay's intermediate text; None answers only when a settled read
+    the relay's intermediate text, and neither does a change count that moves
+    across the read. None answers only when a settled, still-settled read
     landed before the deadline and found no text, and any other end of the
     loop is `CLIPBOARD_SNAPSHOT_UNKNOWN`, never an empty clipboard.
     """
@@ -1295,19 +1298,19 @@ def read_clipboard_text_settled(
     snapshot: str | None | ClipboardSnapshotUnknown = CLIPBOARD_SNAPSHOT_UNKNOWN
     for _ in range(CLIPBOARD_VERIFY_ATTEMPTS):
         snapshot = CLIPBOARD_SNAPSHOT_UNKNOWN
-        if not _wait_clipboard_settled(
+        settled = _wait_clipboard_settled(
             sequence, clock, sleep, min(deadline, clock() + CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
-        ):
+        )
+        if settled is None:
             continue
         remaining = deadline - clock()
         if remaining <= 0.0:
             break
         snapshot = read(remaining)
-        if snapshot is not None:
-            return snapshot
-        if clock() >= deadline:
+        if clock() >= deadline or sequence() != settled:
             snapshot = CLIPBOARD_SNAPSHOT_UNKNOWN
-            break
+        elif snapshot is not None:
+            return snapshot
     return snapshot
 
 

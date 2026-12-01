@@ -938,6 +938,35 @@ class ClipboardSettlementTests(unittest.TestCase):
         self.assertEqual(clipboard[0], "sentinel")
         self.assertEqual(metrics.counters["clipboard_retries"], 1)
 
+    def test_a_sequence_that_moves_during_the_verify_read_costs_one_rewrite(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        sequence = [11]
+        clipboard: list[str | None] = [None]
+        writes: list[str | None] = []
+        reads: list[object] = []
+        tampered = [1]
+
+        def write(value: str | None, timeout: float | None = None) -> None:
+            writes.append(value)
+            clipboard[0] = value
+            sequence[0] += 1
+
+        def read(timeout: float | None = None) -> str:
+            reads.append(timeout)
+            if tampered[0]:
+                tampered[0] -= 1
+                sequence[0] += 1
+                now[0] += 0.22
+            return "sentinel"
+
+        retries = native_win32.write_clipboard_text_verified(
+            "sentinel", write, read, lambda: sequence[0], clock=clock, sleep=sleep
+        )
+
+        self.assertEqual((retries, writes), (1, ["sentinel", "sentinel"]))
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(clipboard[0], "sentinel")
+
     def test_a_write_the_relay_keeps_replacing_blocks_after_the_attempt_budget(self) -> None:
         now, clock, sleep = self.fake_clock()
         sequence = [11]
@@ -1012,6 +1041,45 @@ class ClipboardSettlementTests(unittest.TestCase):
 
         self.assertEqual(value, "user clipboard")
         self.assertEqual(len(reads), 2)
+
+    def test_a_settled_read_retries_a_sequence_that_moves_during_the_read(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        sequence = [5]
+        clipboard: list[str | None] = ["user clipboard"]
+        moved = [False]
+
+        reads: list[object] = []
+
+        def read(timeout: float | None = None) -> str | None:
+            reads.append(timeout)
+            if not moved[0]:
+                moved[0] = True
+                now[0] += 0.22
+                sequence[0] += 1
+            return clipboard[0]
+
+        value = native_win32.read_clipboard_text_settled(
+            read, sequence=lambda: sequence[0], clock=clock, sleep=sleep
+        )
+
+        self.assertEqual(value, "user clipboard")
+        self.assertEqual(len(reads), 2)
+
+    def test_a_non_empty_read_at_the_deadline_reads_as_unknown(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        reads: list[object] = []
+
+        def read(timeout: float | None = None) -> str:
+            reads.append(timeout)
+            now[0] = native_win32.CLIPBOARD_VERIFY_TIMEOUT_SECONDS + 0.02
+            return "relay text"
+
+        value = native_win32.read_clipboard_text_settled(
+            read, sequence=lambda: 5, clock=clock, sleep=sleep
+        )
+
+        self.assertIs(value, native_win32.CLIPBOARD_SNAPSHOT_UNKNOWN)
+        self.assertEqual(len(reads), 1)
 
     def test_a_clipboard_with_no_text_reads_as_none_not_a_failure(self) -> None:
         now, clock, sleep = self.fake_clock()
