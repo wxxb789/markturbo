@@ -707,11 +707,44 @@ mod tests {
         assert_eq!(back, settings);
     }
 
+    /// Whether any key in the parsed document satisfies `predicate`, however
+    /// deep. Serialization checks walk the parsed document instead of scanning
+    /// its text, so a value that spells a field name cannot decide the answer.
+    fn keys_any(table: &toml::Table, predicate: &impl Fn(&str) -> bool) -> bool {
+        table.iter().any(|(key, value)| {
+            predicate(key)
+                || match value {
+                    toml::Value::Table(nested) => keys_any(nested, predicate),
+                    toml::Value::Array(items) => items.iter().any(|item| match item {
+                        toml::Value::Table(nested) => keys_any(nested, predicate),
+                        _ => false,
+                    }),
+                    _ => false,
+                }
+        })
+    }
+
     #[test]
     fn current_settings_never_serialize_an_api_credential_field() {
         let text = toml::to_string_pretty(&SettingsData::default()).unwrap();
+        let table: toml::Table = toml::from_str(&text).unwrap();
+
+        // The predicate catches the legacy field's own serialized key, so the
+        // check below fails again if that field ever becomes serializable.
+        let legacy: toml::Table = toml::from_str(r#"translate-api-key = "sentinel""#).unwrap();
         assert!(
-            !text.contains("api-key"),
+            keys_any(&legacy, &|key: &str| key.contains("api-key")),
+            "the credential predicate must catch the legacy field's key"
+        );
+        let value_only: toml::Table =
+            toml::from_str(r#"model-base-url = "https://gateway.invalid/v1?api-key=sentinel""#)
+                .unwrap();
+        assert!(
+            !keys_any(&value_only, &|key: &str| key.contains("api-key")),
+            "a value that spells a credential name is not a credential field"
+        );
+        assert!(
+            !keys_any(&table, &|key: &str| key.contains("api-key")),
             "credential field leaked:\n{text}"
         );
     }
@@ -869,13 +902,30 @@ mod tests {
             ..SettingsData::default()
         };
         let text = toml::to_string_pretty(&settings).unwrap();
+        let table: toml::Table = toml::from_str(&text).unwrap();
 
-        assert!(text.contains(r#"theme = "dark""#), "{text}");
-        assert!(text.contains(r#"language = "zh-cn""#), "{text}");
-        assert!(text.contains(r#"skills-group-by = "harness""#), "{text}");
-        assert!(text.contains("theme-light = "), "{text}");
+        assert_eq!(
+            table.get("theme").and_then(toml::Value::as_str),
+            Some("dark"),
+            "{text}"
+        );
+        assert_eq!(
+            table.get("language").and_then(toml::Value::as_str),
+            Some("zh-cn"),
+            "{text}"
+        );
+        assert_eq!(
+            table.get("skills-group-by").and_then(toml::Value::as_str),
+            Some("harness"),
+            "{text}"
+        );
+        assert!(table.contains_key("theme-light"), "{text}");
         assert!(
-            !text.contains("theme_light"),
+            keys_any(&table, &|key: &str| key.contains("theme")),
+            "the field-name walk must see the document's keys"
+        );
+        assert!(
+            !keys_any(&table, &|key: &str| key.contains('_')),
             "field names are kebab-case, not snake:\n{text}"
         );
     }
