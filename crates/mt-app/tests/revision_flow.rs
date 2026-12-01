@@ -1011,7 +1011,7 @@ fn RevisionAcrossDocuments() -> impl IntoElement {
     let approve = state.clone();
     let review_view = state.review_view;
     let hunks = state.revision_hunks;
-    let busy = state.revision_busy;
+    let busy_state = state.clone();
     let tabs = state.tabs;
     view()
         .flex_col()
@@ -1041,7 +1041,9 @@ fn RevisionAcrossDocuments() -> impl IntoElement {
                 .unwrap_or_default()
         }))
         .child(text(move || format!("Hunks: {}", hunks.get().len())))
-        .child(text(move || format!("Busy: {}", busy.get())))
+        .child(text(move || {
+            format!("Busy: {}", busy_state.revision_busy())
+        }))
         .child(text(move || format!("Tabs: {}", tabs.get().len())))
         .child(text(move || {
             format!("Active: {}", state.active.get().unwrap_or_default())
@@ -1661,9 +1663,7 @@ fn a_background_reviews_answer_leaves_another_tabs_revision_card() {
     checked_rx
         .recv_timeout(Duration::from_secs(20))
         .expect("A's answer reached the app");
-    app.wait(Duration::from_millis(200))
-        .expect("the answer lands");
-    app.catch_up();
+    app.settle();
     assert!(
         app.shows("Ask for a revision?"),
         "A's answer closed B's Revision card: {:?}",
@@ -1814,9 +1814,7 @@ fn a_background_reviews_answer_leaves_a_sent_revisions_result_alone() {
     checked_rx
         .recv_timeout(Duration::from_secs(20))
         .expect("A's answer reached the app");
-    app.wait(Duration::from_millis(200))
-        .expect("the answer lands");
-    app.catch_up();
+    app.settle();
     assert!(
         app.screen()
             .matches("id:revision-busy")
@@ -1980,7 +1978,7 @@ fn sending_another_tabs_review_leaves_a_sent_revision_alone() {
     b_checked_rx
         .recv_timeout(Duration::from_secs(20))
         .expect("B's late answer reached its generation check");
-    app.catch_up();
+    app.settle();
     let ids: Vec<String> = app
         .screen()
         .layout_nodes()

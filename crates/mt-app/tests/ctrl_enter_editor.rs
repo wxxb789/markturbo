@@ -10,7 +10,6 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Mutex;
 use std::time::Duration;
 
 use nsh_core::{
@@ -18,12 +17,9 @@ use nsh_core::{
     element::{Idiom, Os, SharedString},
     keymap::Modifiers,
 };
-use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 
 mod support;
-
-static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 const SOURCE: &str = "Original\nUnchanged\n";
 const EDITOR: &str = "label:Markdown source";
@@ -32,7 +28,7 @@ const EDITOR: &str = "label:Markdown source";
 /// no findings and a Revision of two changes; on the system's clock, or
 /// (`manual_clock`) on a manual one the test moves, under reduced motion. The
 /// temporary directories live as long as the returned guards.
-fn start(manual_clock: bool) -> (Headless, tempfile::TempDir, tempfile::TempDir) {
+fn start(fixture: &support::AppFixture, manual_clock: bool) -> (Headless, tempfile::TempDir) {
     let review = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "document"},
@@ -88,7 +84,6 @@ fn start(manual_clock: bool) -> (Headless, tempfile::TempDir, tempfile::TempDir)
         }
     });
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let document = directory.path().join("plan.md");
     std::fs::write(&document, SOURCE).expect("write document");
     let endpoint = mt_core::model::EndpointIdentity::parse(
@@ -98,39 +93,24 @@ fn start(manual_clock: bool) -> (Headless, tempfile::TempDir, tempfile::TempDir)
     .expect("endpoint");
     let identity = endpoint.credential_target();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\n"
         ),
     )
     .expect("write settings");
-    // SAFETY: the tests in this binary serialize app lifetimes and environment changes.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    engine.environment.os = Os::Linux;
-    engine.environment.idiom = Idiom::Desktop;
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
+    let mut start = support::Start::new()
+        .os(Os::Linux)
+        .idiom(Idiom::Desktop)
+        .viewport(1440.0, 900.0);
     if manual_clock {
-        engine.clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
-        engine.environment.reduce_motion = true;
+        start = start.manual_clock().reduce_motion();
     }
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1440.0),
-        nsh_engine::Points(900.0),
-    ))
-    .expect("viewport");
+    let mut app = fixture.start_with(start.open(&document));
     app.wait_for(EDITOR).expect("the source editor");
     app.settle();
-    (app, directory, config)
+    (app, directory)
 }
 
 /// The keyboard focus into the source editor, as a click into it gives it:
@@ -239,8 +219,8 @@ fn ctrl_enter_reviews(app: &mut Headless, what: &str) {
 
 #[test]
 fn ctrl_enter_from_the_focused_editor_starts_review_after_every_refocus() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, _directory, _config) = start(false);
+    let fixture = support::AppFixture::new();
+    let (mut app, _directory) = start(&fixture, false);
     focus_editor(&mut app);
     assert_eq!(editor_lines(&app), lines(SOURCE), "the document is loaded");
     assert!(!is_dirty(&app), "a focus edits nothing");
@@ -272,8 +252,8 @@ fn ctrl_enter_from_the_focused_editor_starts_review_after_every_refocus() {
 
 #[test]
 fn ctrl_enter_from_the_focused_editor_is_done_while_hunks_are_docked() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, _directory, _config) = start(false);
+    let fixture = support::AppFixture::new();
+    let (mut app, _directory) = start(&fixture, false);
     app.press("id:title-review").expect("start review");
     app.wait_for("id:consent-card").expect("review disclosure");
     support::hold_send(&mut app);
@@ -346,11 +326,11 @@ fn ctrl_enter() -> Modifiers {
 
 #[test]
 fn a_held_ctrl_enter_on_the_card_charges_the_consent_hold() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = support::AppFixture::new();
     // A manual clock: the charge completes only as far as the test moves it.
     // The card holds the keyboard focus, as it does when the editor's
     // `Ctrl+Enter` opened it, so the raw key events reach its handlers.
-    let (mut app, _directory, _config) = start(true);
+    let (mut app, _directory) = start(&fixture, true);
     app.press("id:title-review").expect("start review");
     app.wait_for("id:consent-card").expect("review disclosure");
 
@@ -371,8 +351,8 @@ fn a_held_ctrl_enter_on_the_card_charges_the_consent_hold() {
 
 #[test]
 fn a_ctrl_enter_tap_on_the_card_sends_nothing() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, _directory, _config) = start(true);
+    let fixture = support::AppFixture::new();
+    let (mut app, _directory) = start(&fixture, true);
     app.press("id:title-review").expect("start review");
     app.wait_for("id:consent-card").expect("review disclosure");
 
@@ -397,8 +377,8 @@ fn a_ctrl_enter_tap_on_the_card_sends_nothing() {
 
 #[test]
 fn a_ctrl_release_and_repress_mid_hold_on_the_card_sends_nothing() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, _directory, _config) = start(true);
+    let fixture = support::AppFixture::new();
+    let (mut app, _directory) = start(&fixture, true);
     app.press("id:title-review").expect("start review");
     app.wait_for("id:consent-card").expect("review disclosure");
 

@@ -3,30 +3,15 @@
 //! Afterglow: the welcome's New file starts the draft and the title row's
 //! Save routes it through the Save As picker.
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
+mod support;
 
 #[test]
 fn new_document_saves_with_save_as() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let destination = dir.path().join("notes.md");
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start();
     app.wait_for("id:welcome").expect("welcome");
     app.press("label:New file")
         .expect("create untitled document");

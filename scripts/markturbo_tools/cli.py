@@ -79,7 +79,7 @@ def native_exit_code(returncode: int) -> int:
 
 def accept_all(args: Sequence[str]) -> int:
     """Run every native acceptance goal in one process and one shared session."""
-    from .native import evidence, goal02, goal03, goal06, goal07, runtime
+    from .native import evidence, goal02, goal03, goal06, goal07, lifecycle, runtime
 
     modules = {"goal-02": goal02, "goal-03": goal03, "goal-06": goal06, "goal-07": goal07}
     accept = argparse.ArgumentParser(
@@ -122,7 +122,7 @@ def accept_all(args: Sequence[str]) -> int:
             ]
         )
         runs.append((goal, goal_args, module.native_run_plan()))
-    return runtime.main_native_acceptance_suite(runs, keep_going=options.keep_going)
+    return lifecycle.main_native_acceptance_suite(runs, keep_going=options.keep_going)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -2,16 +2,17 @@
 //! recovery banner's Restore as a dirty tab holding exactly the
 //! checkpointed text, and closing that tab with Don't save retires the
 //! record, so the next start offers nothing.
+#![cfg(windows)]
 
 use std::collections::HashSet;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use mt_core::document::io;
 use mt_core::recovery::{RecoveryCheckpoint, RecoveryKey, RecoveryMetadata, RecoveryStore};
 use nsh_core::platform::{Idiom, Os};
-use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::Headless;
+
+mod support;
 
 const EDITOR: &str = "label:Markdown source";
 const ON_DISK: &str = "# Notes\n";
@@ -23,31 +24,12 @@ const CHECKPOINT: &str = "# Notes\n恢复的草稿 🦀 survives.\n";
 const FIRST_DRAFT: &str = "Recovered first draft alpha.";
 const SECOND_DRAFT: &str = "Recovered second draft beta.";
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-
 #[test]
 fn restore_reopens_the_checkpoint_and_dont_save_retires_it() {
-    if !cfg!(windows) {
-        // DPAPI is the production protector; non-Windows builds intentionally
-        // have no plaintext recovery fallback.
-        return;
-    }
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let path = dir.path().join("notes.md");
     std::fs::write(&path, ON_DISK).expect("write fixture");
-
-    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
 
     // The interrupted session's checkpoint, written through the production
     // store the app opens at startup.
@@ -68,12 +50,7 @@ fn restore_reopens_the_checkpoint_and_dont_save_retires_it() {
             .expect("seed the checkpoint");
     }
 
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    engine.environment.os = Os::Windows;
-    engine.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().os(Os::Windows).idiom(Idiom::Desktop));
     app.wait_for("id:recovery-banner")
         .expect("the recovery banner");
     app.press("id:recovery-restore-0").expect("restore");
@@ -117,18 +94,7 @@ fn restore_reopens_the_checkpoint_and_dont_save_retires_it() {
     );
 }
 
-fn seed_two(dir: &std::path::Path) -> tempfile::TempDir {
-    let config = tempfile::tempdir().expect("config dir");
-    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
+fn seed_two(dir: &std::path::Path) {
     for (name, draft) in [("first.md", FIRST_DRAFT), ("second.md", SECOND_DRAFT)] {
         let path = dir.join(name);
         std::fs::write(&path, ON_DISK).expect("write seed");
@@ -147,10 +113,9 @@ fn seed_two(dir: &std::path::Path) -> tempfile::TempDir {
             )
             .expect("seed checkpoint");
     }
-    config
 }
 
-fn bounds(app: &Headless, id: &str) -> nsh_core::geometry::Bounds<Points> {
+fn bounds(app: &Headless, id: &str) -> nsh_core::geometry::Bounds<nsh_engine::Points> {
     app.screen()
         .layout_nodes()
         .into_iter()
@@ -159,22 +124,22 @@ fn bounds(app: &Headless, id: &str) -> nsh_core::geometry::Bounds<Points> {
         .bounds
 }
 
-/// The row text truncates before the actions; the hit test presses Restore
-/// and Discard at 1000 (Source and Split) and 1100 px, and the Restore on
+/// The row text truncates before the actions; at a narrow width the hit
+/// test presses Discard and Restore through the overlay, and the Restore on
 /// the remaining row opens that row's own draft.
 #[test]
 fn recovery_actions_stay_pressable_at_narrow_widths() {
-    if !cfg!(windows) {
-        return;
-    }
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     for (width, split) in [(1000.0, false), (1000.0, true), (1100.0, true)] {
         let work = tempfile::tempdir().expect("workspace");
-        let _config = seed_two(work.path());
+        let fixture = support::AppFixture::new();
+        seed_two(work.path());
         let mut app =
-            Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-        app.set_viewport(nsh_core::Size::new(Points(width), Points(800.0)))
-            .expect("viewport");
+            fixture.start_with(support::Start::new().os(Os::Windows).idiom(Idiom::Desktop));
+        app.set_viewport(nsh_core::Size::new(
+            nsh_engine::Points(width),
+            nsh_engine::Points(800.0),
+        ))
+        .expect("viewport");
         app.wait_for("id:recovery-banner")
             .expect("the recovery banner");
         // A document first: the Source state with a document is what the
@@ -188,21 +153,29 @@ fn recovery_actions_stay_pressable_at_narrow_widths() {
         }
         app.settle();
 
-        let overlay_left = if width < 1040.0 {
-            app.screen()
-                .layout_nodes()
-                .into_iter()
-                .find(|node| node.test_id.as_deref() == Some("field"))
-                .map(|node| node.bounds.origin.x.0 - mt_app::ui::tokens::FIELD_GAP)
-        } else {
-            None
-        };
-        let visible_right = overlay_left.unwrap_or(width);
+        let column = bounds(&app, "column");
+        let source = bounds(&app, "stage-source");
+        let mut visible_right =
+            (column.origin.x.0 + column.size.width.0).min(source.origin.x.0 + source.size.width.0);
+        if split {
+            visible_right = visible_right.min(bounds(&app, "stage-dock").origin.x.0);
+        }
         for id in ["recovery-restore-0", "recovery-discard-0"] {
+            let selector = format!("id:{id}");
+            let named = app.screen().id(&selector).expect("the action is mounted");
+            let target = app
+                .screen()
+                .press_target(&selector)
+                .expect("a valid selector");
+            assert_eq!(
+                target,
+                Some(named),
+                "{id} is not reachable through the overlay at {width}px split={split}"
+            );
             let action = bounds(&app, id);
             assert!(
                 action.origin.x.0 + action.size.width.0 <= visible_right + 0.5,
-                "{id} clips past {visible_right}px at {width}px split={split}: {action:?}"
+                "{id} clips past the visible column at {width}px split={split}: {action:?}"
             );
         }
 
@@ -222,8 +195,16 @@ fn recovery_actions_stay_pressable_at_narrow_widths() {
 
         app.press("id:recovery-discard-0")
             .expect("Discard is hit at its visible position");
-        app.wait_for("id:status-action")
-            .expect("the discarded row leaves");
+        app.wait_until(
+            "the discarded row to leave the banner",
+            Duration::from_secs(5),
+            |screen| {
+                let rows = screen.count("id:recovery-row-0").unwrap_or(0)
+                    + screen.count("id:recovery-row-1").unwrap_or(0);
+                rows == 1
+            },
+        )
+        .expect("the discarded row leaves");
         app.press("label:Restore")
             .expect("Restore is hit at its visible position");
         app.wait_for_gone("id:recovery-banner", Duration::from_secs(5))

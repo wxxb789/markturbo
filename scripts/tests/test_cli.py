@@ -97,7 +97,7 @@ class ToolingCliTests(unittest.TestCase):
 
     def test_accept_all_runs_each_goal_once_in_order_with_the_shared_options(self) -> None:
         with mock.patch(
-            "scripts.markturbo_tools.native.runtime.main_native_acceptance_suite", return_value=2
+            "scripts.markturbo_tools.native.lifecycle.main_native_acceptance_suite", return_value=2
         ) as suite:
             result = cli.main(
                 [

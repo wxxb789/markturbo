@@ -203,7 +203,7 @@ impl AppState {
             return;
         }
         let language = self.settings.get().language;
-        let folder_started_at = self.folder_request.get();
+        let folder_started_at = self.folder_request.latest();
         // The request the skipped count belongs to: the workspace open in
         // force when the drop landed, or the drop's own folder open once the
         // folder commits. A drop's own `begin_folder_open` advances the
@@ -227,13 +227,13 @@ impl AppState {
             let mut may_publish_skipped = plan.folder.is_none();
             if let Some(folder) = plan.folder
                 && !state.drop_blocked()
-                && state.folder_request.get() == folder_started_at
+                && state.folder_request.accepts(folder_started_at)
             {
                 let request = state.begin_folder_open();
-                notice_request = request.token;
+                notice_request = request.ticket;
                 may_publish_skipped = state.finish_folder_open(folder, request, true).await;
             }
-            if skipped > 0 && may_publish_skipped && state.folder_request.get() == notice_request {
+            if skipped > 0 && may_publish_skipped && state.folder_request.accepts(notice_request) {
                 state.notify_held(SharedString::from(copy::skipped_files(language, skipped)));
             }
         });
@@ -250,7 +250,11 @@ impl AppState {
     // One task in order, so the last path ends up active; the tab lookup is
     // repeated after the load by path and resolved target; every notice is
     // bound to the folder request in force when the drop happened.
-    async fn open_dropped_documents(&self, paths: Vec<PathBuf>, workspace_request: u64) -> usize {
+    async fn open_dropped_documents(
+        &self,
+        paths: Vec<PathBuf>,
+        workspace_request: Ticket,
+    ) -> usize {
         let mut skipped = 0;
         for path in paths {
             if self.drop_blocked() {
@@ -289,13 +293,13 @@ impl AppState {
                             // The opened handle refused a non-regular file: a
                             // FIFO or device counts as skipped, never read.
                             skipped += 1;
-                        } else if self.folder_request.get() == workspace_request {
+                        } else if self.folder_request.accepts(workspace_request) {
                             self.notify_failure(crate::i18n::Key::OpenFailed, &error);
                         }
                         continue;
                     }
                     Err(error) => {
-                        if self.folder_request.get() == workspace_request {
+                        if self.folder_request.accepts(workspace_request) {
                             self.notify_failure(crate::i18n::Key::OpenFailed, &error);
                         }
                         continue;
@@ -313,7 +317,7 @@ impl AppState {
             }
             self.add_tab(loaded);
             self.record_usage(UsageEvent::ArtifactOpened);
-            if self.folder_request.get() == workspace_request {
+            if self.folder_request.accepts(workspace_request) {
                 self.notify_named(crate::i18n::Key::Opened, &opened);
             }
         }

@@ -2,33 +2,11 @@
 //! sample, and a directory given on the command line (`MARKTURBO_OPEN`) each
 //! leave the column showing the workspace, whose files open from it.
 
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
+mod support;
 
 const GONE: Duration = Duration::from_secs(5);
-
-fn start(config: &Path, open: Option<&Path>) -> Headless {
-    // SAFETY: this binary has one test, which starts its apps one at a time.
-    unsafe {
-        match open {
-            Some(path) => std::env::set_var("MARKTURBO_OPEN", path),
-            None => std::env::remove_var("MARKTURBO_OPEN"),
-        }
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config);
-        std::env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
-    app
-}
 
 #[test]
 fn opening_a_workspace_replaces_the_welcome() {
@@ -36,8 +14,8 @@ fn opening_a_workspace_replaces_the_welcome() {
     std::fs::write(workspace.path().join("readme.md"), "# Readme\n").expect("write a document");
 
     // The folder picker's choice.
-    let config = tempfile::tempdir().expect("config dir");
-    let mut app = start(config.path(), None);
+    let fixture = support::AppFixture::new();
+    let mut app = fixture.start();
     app.wait_for("id:welcome-open-folder")
         .expect("the welcome's next action");
     app.on_pick_paths(vec![workspace.path().to_path_buf()])
@@ -55,10 +33,11 @@ fn opening_a_workspace_replaces_the_welcome() {
     app.wait_for("label:Markdown source")
         .expect("the document's editor");
     drop(app);
+    drop(fixture);
 
     // Open sample.
-    let config = tempfile::tempdir().expect("config dir");
-    let mut app = start(config.path(), None);
+    let fixture = support::AppFixture::new();
+    let mut app = fixture.start();
     app.wait_for("id:welcome-open-sample")
         .expect("the welcome's Open sample");
     app.press("id:welcome-open-sample")
@@ -68,10 +47,11 @@ fn opening_a_workspace_replaces_the_welcome() {
     app.wait_for("id:workspace-home")
         .expect("the sample workspace in the column");
     drop(app);
+    drop(fixture);
 
     // A directory on the command line never shows the welcome.
-    let config = tempfile::tempdir().expect("config dir");
-    let mut app = start(config.path(), Some(workspace.path()));
+    let fixture = support::AppFixture::new();
+    let mut app = fixture.start_with(support::Start::new().open(workspace.path()));
     app.wait_for("id:workspace-home")
         .expect("the directory's workspace in the column");
     assert_eq!(
@@ -90,11 +70,12 @@ fn opening_a_workspace_replaces_the_welcome() {
         "a folder with a document is not called empty"
     );
     drop(app);
+    drop(fixture);
 
     // An empty folder says so, and lists nothing.
     let empty = tempfile::tempdir().expect("empty workspace");
-    let config = tempfile::tempdir().expect("config dir");
-    let mut app = start(config.path(), Some(empty.path()));
+    let fixture = support::AppFixture::new();
+    let mut app = fixture.start_with(support::Start::new().open(empty.path()));
     app.wait_for("id:workspace-home-empty")
         .expect("the empty folder's line");
     assert_eq!(

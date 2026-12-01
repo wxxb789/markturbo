@@ -1155,7 +1155,7 @@ fn notice(state: &AppState, palette: &Palette, language: Language) -> Option<Sha
                 .then(|| SharedString::from(i18n::t(language, Key::NoMatches)))
         }
         PaletteMode::Search => {
-            if state.search_busy.get() {
+            if state.search_busy() {
                 Some(SharedString::from(i18n::t(language, Key::Searching)))
             } else if state.search_ran.get() && state.search_results.get().is_empty() {
                 Some(SharedString::from(i18n::t(language, Key::NoMatches)))

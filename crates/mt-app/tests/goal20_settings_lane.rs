@@ -1,77 +1,39 @@
-use std::{sync::Mutex, time::Duration};
+use std::time::Duration;
 
 use mt_core::model::{EndpointIdentity, Provider};
 use nsh_core::{
     Size,
     element::{Idiom, Os},
-    platform::ColorScheme,
 };
-use nsh_engine::{EngineConfig, Points, Root};
+use nsh_engine::Points;
 use nsh_testing::Headless;
+
+mod support;
 
 const EDITOR: &str = "label:Markdown source";
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-fn start() -> (Headless, tempfile::TempDir, tempfile::TempDir) {
-    start_with(None)
-}
-
-/// [`start`] with the app's clock under the test's control, so an Undo hold
-/// elapses only when the test runs the clock.
-fn start_with_manual_clock() -> (Headless, tempfile::TempDir, tempfile::TempDir) {
-    start_with(Some(nsh_core::time::Clock::manual(
-        std::time::SystemTime::now(),
-    )))
-}
-
-fn start_with(
-    clock: Option<nsh_core::time::Clock>,
-) -> (Headless, tempfile::TempDir, tempfile::TempDir) {
-    start_with_config(tempfile::tempdir().expect("config dir"), clock)
-}
-
-fn start_with_config(
-    config: tempfile::TempDir,
-    clock: Option<nsh_core::time::Clock>,
-) -> (Headless, tempfile::TempDir, tempfile::TempDir) {
-    let codex_home = tempfile::tempdir().expect("Codex home");
-    let data_dir = config.path().join("data");
-    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::remove_var("OPENAI_API_KEY");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", data_dir);
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("CODEX_HOME", codex_home.path());
+/// The app on the fixture's config tree; `manual_clock` puts its Undo holds
+/// under the test's control.
+fn start(fixture: &support::AppFixture, manual_clock: bool) -> Headless {
+    let codex_home = fixture.config().join("codex-home");
+    std::fs::create_dir_all(&codex_home).expect("Codex home");
+    fixture.remove_var("OPENAI_API_KEY");
+    fixture.set_var("CODEX_HOME", &codex_home);
+    let mut start = support::Start::new()
+        .os(Os::Windows)
+        .idiom(Idiom::Desktop)
+        .light()
+        .viewport(1280.0, 900.0);
+    if manual_clock {
+        start = start.manual_clock();
     }
-
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    engine.environment.os = Os::Windows;
-    engine.environment.idiom = Idiom::Desktop;
-    engine.environment.color_scheme = ColorScheme::Light;
-    if let Some(clock) = clock {
-        engine.clock = clock;
-    }
-    let mut app = Headless::start(engine).expect("start app");
-    app.set_viewport(Size::new(Points(1280.0), Points(900.0)))
-        .expect("900px viewport");
+    let mut app = fixture.start_with(start);
     app.wait_for("id:shell").expect("shell");
-    (app, config, codex_home)
+    app
 }
 
-fn open_settings(app: &mut Headless) {
-    app.press("id:title-settings").expect("open title menu");
-    app.press("id:title-menu-settings").expect("open settings");
-    app.wait_for("id:settings-page").expect("settings page");
-}
-
-fn persisted(config: &tempfile::TempDir) -> mt_core::settings::SettingsData {
-    mt_core::settings::SettingsData::load_from(&config.path().join("settings.toml"))
+fn persisted(fixture: &support::AppFixture) -> mt_core::settings::SettingsData {
+    mt_core::settings::SettingsData::load_from(&fixture.config().join("settings.toml"))
 }
 
 fn openai_target(base_url: &str) -> String {
@@ -92,20 +54,19 @@ fn set_base_url(app: &mut Headless, url: &str) {
 
 #[test]
 fn escape_closes_settings_and_the_editor_takes_typing_again() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
     app.set_viewport(Size::new(Points(2400.0), Points(1200.0)))
         .expect("a viewport tall enough for both status lines");
     app.press("id:welcome-new-file").expect("new document");
     app.wait_for(EDITOR).expect("the source editor");
-    open_settings(&mut app);
+    support::open_settings(&mut app);
 
     app.press_key("escape").expect("escape");
     app.wait_for_gone("id:settings-page", Duration::from_secs(5))
         .expect("Settings closes on Escape");
     app.wait_for(EDITOR).expect("the editor is back");
-    app.wait(Duration::from_millis(500))
-        .expect("the focus request lands");
+    app.settle();
     app.press_key("z")
         .expect("a character goes to the focused editor");
     app.wait_for("id:source-editor >> text:/^z$/")
@@ -114,9 +75,9 @@ fn escape_closes_settings_and_the_editor_takes_typing_again() {
 
 #[test]
 fn escape_closes_the_title_menu_before_settings() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     app.press("id:title-settings").expect("open the title menu");
     app.wait_for("id:title-menu")
         .expect("the menu is disclosed");
@@ -138,8 +99,8 @@ fn escape_closes_the_title_menu_before_settings() {
 
 #[test]
 fn the_shortcut_toggles_settings() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
     app.press_key("mod+,")
         .expect("open Settings with the shortcut");
     app.wait_for("id:settings-page").expect("Settings opens");
@@ -151,9 +112,9 @@ fn the_shortcut_toggles_settings() {
 
 #[test]
 fn settings_auto_save_without_the_save_control() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     assert!(
         !app.screen()
             .matches("id:settings-save")
@@ -170,7 +131,7 @@ fn settings_auto_save_without_the_save_control() {
         "the choice press persisted without a receipt"
     );
     assert_eq!(
-        persisted(&config).model_provider,
+        persisted(&fixture).model_provider,
         "openai-chat",
         "the choice press persisted the wire format"
     );
@@ -181,7 +142,7 @@ fn settings_auto_save_without_the_save_control() {
     app.type_text("id:settings-model", "")
         .expect("blur the base URL");
     assert_eq!(
-        persisted(&config).model_base_url,
+        persisted(&fixture).model_base_url,
         "http://127.0.0.1:8000/v1",
         "the blur saved the valid base URL"
     );
@@ -189,9 +150,9 @@ fn settings_auto_save_without_the_save_control() {
 
 #[test]
 fn an_invalid_base_url_keeps_the_last_valid_value_saved() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     app.press("text:OpenAI Chat Completions")
         .expect("choose a wire format");
     app.wait_for("text:No credential stored")
@@ -221,7 +182,7 @@ fn an_invalid_base_url_keeps_the_last_valid_value_saved() {
         "the field keeps the invalid edit for correction"
     );
     assert_eq!(
-        persisted(&config).model_base_url,
+        persisted(&fixture).model_base_url,
         "http://127.0.0.1:8000/v1",
         "the invalid edit never replaced the last valid value on disk"
     );
@@ -229,9 +190,9 @@ fn an_invalid_base_url_keeps_the_last_valid_value_saved() {
 
 #[test]
 fn an_endpoint_switch_during_a_credential_hold_leaves_the_other_key_alone() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     app.press("text:OpenAI Chat Completions")
         .expect("choose a wire format");
     set_base_url(&mut app, "http://127.0.0.1:11441/v1");
@@ -300,9 +261,9 @@ fn an_endpoint_switch_during_a_credential_hold_leaves_the_other_key_alone() {
 
 #[test]
 fn a_second_tier_two_action_commits_the_first_at_once() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     app.press("text:OpenAI Chat Completions")
         .expect("choose a wire format");
     set_base_url(&mut app, "http://127.0.0.1:11443/v1");
@@ -347,9 +308,9 @@ fn a_second_tier_two_action_commits_the_first_at_once() {
 
 #[test]
 fn leaving_settings_keeps_the_credential_hold_running() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     app.press("text:OpenAI Chat Completions")
         .expect("choose a wire format");
     set_base_url(&mut app, "http://127.0.0.1:11444/v1");
@@ -388,18 +349,18 @@ fn leaving_settings_keeps_the_credential_hold_running() {
 
 #[test]
 fn typing_alone_does_not_save_but_blur_does() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     app.press("text:OpenAI Chat Completions")
         .expect("choose a wire format");
-    let before = persisted(&config);
+    let before = persisted(&fixture);
 
     app.clear("id:settings-base-url").expect("clear the field");
     app.type_text("id:settings-base-url", "http://127.0.0.1:11445/v1")
         .expect("type a URL");
     assert_eq!(
-        persisted(&config).model_base_url,
+        persisted(&fixture).model_base_url,
         before.model_base_url,
         "typing alone saved the base URL"
     );
@@ -407,7 +368,7 @@ fn typing_alone_does_not_save_but_blur_does() {
     app.type_text("id:settings-model", "")
         .expect("blur the base URL");
     assert_eq!(
-        persisted(&config).model_base_url,
+        persisted(&fixture).model_base_url,
         "http://127.0.0.1:11445/v1",
         "the blur saved the base URL"
     );
@@ -415,13 +376,13 @@ fn typing_alone_does_not_save_but_blur_does() {
 
 #[test]
 fn a_valid_model_saves_while_the_base_url_is_invalid() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     app.press("text:OpenAI Chat Completions")
         .expect("choose a wire format");
     set_base_url(&mut app, "http://127.0.0.1:11446/v1");
-    let valid = persisted(&config).model_base_url;
+    let valid = persisted(&fixture).model_base_url;
     assert_eq!(valid, "http://127.0.0.1:11446/v1");
 
     app.clear("id:settings-base-url").expect("clear the field");
@@ -434,7 +395,7 @@ fn a_valid_model_saves_while_the_base_url_is_invalid() {
     app.type_text("id:settings-target-language", "")
         .expect("blur the model");
 
-    let saved = persisted(&config);
+    let saved = persisted(&fixture);
     assert_eq!(
         saved.model_name, "valid-model",
         "the valid model was blocked by the invalid base URL"
@@ -447,9 +408,9 @@ fn a_valid_model_saves_while_the_base_url_is_invalid() {
 
 #[test]
 fn the_page_renders_the_wire_format_and_model_help() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     app.wait_for("text:Wire format")
         .expect("the provider row is renamed");
     app.wait_for("text:/Selects the API protocol/")
@@ -462,14 +423,14 @@ fn the_page_renders_the_wire_format_and_model_help() {
 
 #[test]
 fn an_invalid_base_url_stays_out_of_settings_when_usage_is_toggled() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     app.press("text:OpenAI Chat Completions")
         .expect("choose a wire format");
     set_base_url(&mut app, "http://127.0.0.1:11448/v1");
     assert_eq!(
-        persisted(&config).model_base_url,
+        persisted(&fixture).model_base_url,
         "http://127.0.0.1:11448/v1"
     );
 
@@ -485,12 +446,12 @@ fn an_invalid_base_url_stays_out_of_settings_when_usage_is_toggled() {
         .expect("the consent persisted");
 
     assert_eq!(
-        persisted(&config).model_base_url,
+        persisted(&fixture).model_base_url,
         "http://127.0.0.1:11448/v1",
         "the usage toggle saved the invalid base URL"
     );
     let settings =
-        std::fs::read_to_string(config.path().join("settings.toml")).expect("the settings file");
+        std::fs::read_to_string(fixture.config().join("settings.toml")).expect("the settings file");
     assert!(
         !settings.contains("secret"),
         "the invalid URL's userinfo reached the settings file"
@@ -509,11 +470,11 @@ fn an_invalid_base_url_stays_out_of_settings_when_usage_is_toggled() {
 
 #[test]
 fn a_rejected_base_url_cannot_reach_disk_after_settings_closes() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, config, _codex_home) = start();
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
     app.press("id:welcome-new-file").expect("new document");
     app.wait_for(EDITOR).expect("the source editor");
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.press("text:OpenAI Chat Completions")
         .expect("choose a wire format");
     set_base_url(&mut app, "http://127.0.0.1:11451/v1");
@@ -534,13 +495,13 @@ fn a_rejected_base_url_cannot_reach_disk_after_settings_closes() {
         .expect("the preview pane is current");
 
     let settings =
-        std::fs::read_to_string(config.path().join("settings.toml")).expect("the settings file");
+        std::fs::read_to_string(fixture.config().join("settings.toml")).expect("the settings file");
     assert!(
         !settings.contains("user") && !settings.contains("secret"),
         "a rejected URL's userinfo reached the settings file: {settings}"
     );
     assert_eq!(
-        persisted(&config).model_base_url,
+        persisted(&fixture).model_base_url,
         "http://127.0.0.1:11451/v1",
         "the pane switch replaced the last valid base URL"
     );
@@ -548,11 +509,11 @@ fn a_rejected_base_url_cannot_reach_disk_after_settings_closes() {
 
 #[test]
 fn a_pending_removal_blocks_the_review_from_using_the_credential() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
     app.press("id:welcome-new-file").expect("new document");
     app.wait_for(EDITOR).expect("the source editor");
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.press("text:OpenAI Chat Completions")
         .expect("choose a wire format");
     set_base_url(&mut app, "http://127.0.0.1:11449/v1");
@@ -587,11 +548,11 @@ fn a_pending_removal_blocks_the_review_from_using_the_credential() {
 
 #[test]
 fn a_pending_undo_survives_closing_the_review_panel() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start_with_manual_clock();
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, true);
     app.press("id:welcome-new-file").expect("new document");
     app.wait_for(EDITOR).expect("the source editor");
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.press("text:OpenAI Chat Completions")
         .expect("choose a wire format");
     set_base_url(&mut app, "http://127.0.0.1:11450/v1");
@@ -637,9 +598,9 @@ fn a_pending_undo_survives_closing_the_review_panel() {
 
 #[test]
 fn credential_actions_wait_for_a_configured_endpoint() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     app.wait_for(
         "text:Choose a wire format above (not Best available) to configure its credential.",
     )
@@ -669,9 +630,9 @@ fn credential_actions_wait_for_a_configured_endpoint() {
 
 #[test]
 fn the_usage_row_carries_its_accessible_label() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     app.scroll("id:settings-scroll", Points(10_000.0))
         .expect("scroll to usage settings");
     app.settle();
@@ -687,13 +648,13 @@ fn the_usage_row_carries_its_accessible_label() {
 
 #[test]
 fn clearing_a_corrupt_usage_file_deletes_it_at_once() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, config, _codex_home) = start();
-    let store = config.path().join("data").join("usage.json");
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    let store = fixture.config().join("data").join("usage.json");
     std::fs::create_dir_all(store.parent().expect("the data directory"))
         .expect("the data directory");
     std::fs::write(&store, "PRIVATE-INPUT").expect("a corrupt store");
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.scroll("id:settings-scroll", Points(10_000.0))
         .expect("scroll to the usage counters");
     app.settle();
@@ -711,9 +672,9 @@ fn clearing_a_corrupt_usage_file_deletes_it_at_once() {
 
 #[test]
 fn a_failed_undo_keeps_the_counts_for_a_retry() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, config, _codex_home) = start_with_manual_clock();
-    let store = config.path().join("data").join("usage.json");
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, true);
+    let store = fixture.config().join("data").join("usage.json");
     let day = mt_core::usage::day_bucket(std::time::SystemTime::now());
     std::fs::create_dir_all(store.parent().expect("the data directory"))
         .expect("the data directory");
@@ -725,7 +686,7 @@ fn a_failed_undo_keeps_the_counts_for_a_retry() {
     )
     .expect("a seeded store");
 
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.scroll("id:settings-scroll", Points(10_000.0))
         .expect("scroll to the usage counters");
     app.settle();
@@ -773,9 +734,9 @@ fn a_failed_undo_keeps_the_counts_for_a_retry() {
 
 #[test]
 fn a_language_switch_clears_the_english_settings_notice() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
-    open_settings(&mut app);
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
+    support::open_settings(&mut app);
     app.press("id:usage-on").expect("enable the usage counters");
     app.wait_for("text:Usage-counter preference saved.")
         .expect("the English notice");
@@ -791,11 +752,11 @@ fn a_language_switch_clears_the_english_settings_notice() {
 
 #[test]
 fn a_language_switch_renames_a_live_undo() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
     app.set_viewport(Size::new(Points(1400.0), Points(900.0)))
         .expect("the walk's viewport");
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.scroll("id:settings-scroll", Points(10_000.0))
         .expect("scroll to the usage counters");
     app.settle();
@@ -836,11 +797,11 @@ fn a_language_switch_renames_a_live_undo() {
 
 #[test]
 fn a_theme_switch_during_a_live_undo_shows_the_saves_own_text() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start_with_manual_clock();
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, true);
     app.set_viewport(Size::new(Points(1400.0), Points(900.0)))
         .expect("the walk's viewport");
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.scroll("id:settings-scroll", Points(10_000.0))
         .expect("scroll to the usage counters");
     app.settle();
@@ -875,13 +836,13 @@ fn a_theme_switch_during_a_live_undo_shows_the_saves_own_text() {
 
 #[test]
 fn a_slow_folder_shows_beside_the_named_undo() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, config, _codex_home) = start_with_manual_clock();
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, true);
     let slow = tempfile::tempdir().expect("slow workspace");
-    let release = config.path().join("release-slow-scan");
+    let release = fixture.config().join("release-slow-scan");
     std::fs::write(slow.path().join("slow.md"), "# Slow\n").expect("slow file");
     let day = mt_core::usage::day_bucket(std::time::SystemTime::now());
-    let store = config.path().join("data").join("usage.json");
+    let store = fixture.config().join("data").join("usage.json");
     std::fs::create_dir_all(store.parent().expect("the data directory"))
         .expect("the data directory");
     std::fs::write(
@@ -894,7 +855,7 @@ fn a_slow_folder_shows_beside_the_named_undo() {
 
     app.set_viewport(Size::new(Points(1400.0), Points(900.0)))
         .expect("the walk's viewport");
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.scroll("id:settings-scroll", Points(10_000.0))
         .expect("scroll to the usage counters");
     app.settle();
@@ -976,11 +937,11 @@ fn y_of(app: &Headless, id: &str) -> f32 {
 
 #[test]
 fn a_language_switch_keeps_the_settings_scroll_offset() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
     app.set_viewport(Size::new(Points(1400.0), Points(900.0)))
         .expect("the walk's viewport");
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.settle();
     let before = y_of(&app, "usage-counters");
     app.scroll("id:settings-scroll", Points(200.0))
@@ -1005,11 +966,11 @@ fn a_language_switch_keeps_the_settings_scroll_offset() {
 
 #[test]
 fn the_settings_status_line_clears_the_usage_actions() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start();
+    let fixture = support::AppFixture::new();
+    let mut app = start(&fixture, false);
     app.set_viewport(Size::new(Points(1400.0), Points(900.0)))
         .expect("the walk's viewport");
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.scroll("id:settings-scroll", Points(10_000.0))
         .expect("scroll the usage actions into view");
     app.settle();
@@ -1074,17 +1035,16 @@ fn the_settings_status_line_clears_the_usage_actions() {
 
 #[test]
 fn a_wrapped_settings_notice_grows_the_notice_line_and_keeps_the_undo_pressable() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let config = tempfile::tempdir().expect("config dir");
-    std::fs::create_dir(config.path().join("settings.toml"))
+    let fixture = support::AppFixture::new();
+    std::fs::create_dir(fixture.config().join("settings.toml"))
         .expect("a settings path that refuses the write");
-    let (mut app, _config, _codex_home) = start_with_config(config, None);
+    let mut app = start(&fixture, false);
     app.set_viewport(Size::new(
         Points(mt_app::ui::tokens::WINDOW_MIN_W),
         Points(mt_app::ui::tokens::WINDOW_MIN_H),
     ))
     .expect("the minimum viewport");
-    open_settings(&mut app);
+    support::open_settings(&mut app);
     app.scroll("id:settings-scroll", Points(10_000.0))
         .expect("scroll to the usage counters");
     app.settle();

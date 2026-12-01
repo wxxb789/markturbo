@@ -357,6 +357,86 @@ pub(crate) fn note_superseded_reload(path: &Path) {
         .push(path.to_path_buf());
 }
 
+static MANUAL_RELOAD_GATES: LazyLock<Mutex<Vec<PathGate>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Hold the next manual Reload's blocking read until `release` exists: the
+/// gate belongs to the confirmed Reload, never to an automatic read of the
+/// path.
+pub fn gate_manual_reload(path: impl Into<PathBuf>, release: impl Into<PathBuf>) {
+    gate_manual_reloads(path, [release])
+}
+
+/// [`gate_manual_reload`] with one release per manual Reload of `path`.
+pub fn gate_manual_reloads(
+    path: impl Into<PathBuf>,
+    releases: impl IntoIterator<Item = impl Into<PathBuf>>,
+) {
+    MANUAL_RELOAD_GATES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(PathGate {
+            path: path.into(),
+            releases: releases.into_iter().map(Into::into).collect(),
+            next: 0,
+        });
+}
+
+/// How many manual Reloads of `path` have reached their gate.
+pub fn manual_reload_gate_started(path: &Path) -> usize {
+    MANUAL_RELOAD_GATES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .find(|gate| same_path(&gate.path, path))
+        .map_or(0, |gate| gate.next)
+}
+
+/// Wait on this path's manual-reload gate, if a test set one. Runs inside the
+/// blocking read's thread, so the UI thread never waits.
+pub(crate) fn wait_for_manual_reload(path: &Path) {
+    let release = {
+        let mut gates = MANUAL_RELOAD_GATES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(gate) = gates.iter_mut().find(|gate| same_path(&gate.path, path)) else {
+            return;
+        };
+        let release = gate
+            .releases
+            .get(gate.next)
+            .or_else(|| gate.releases.last())
+            .cloned();
+        gate.next += 1;
+        release
+    };
+    if let Some(release) = release {
+        while !release.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+static MANUAL_RELOADS_ANSWERED: LazyLock<Mutex<Vec<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Whether a manual Reload of `path` has decided its read: applied it,
+/// refused it or failed it. A test waits on this instead of on the transport.
+pub fn manual_reload_answered(path: &Path) -> bool {
+    MANUAL_RELOADS_ANSWERED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .any(|seen| same_path(seen, path))
+}
+
+pub(crate) fn note_manual_reload_answered(path: &Path) {
+    MANUAL_RELOADS_ANSWERED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(path.to_path_buf());
+}
+
 /// Wait on this path's gate, if a test set one. Runs inside the blocking
 /// read's thread, so the UI thread never waits.
 pub(crate) fn wait_for_read(path: &Path) {

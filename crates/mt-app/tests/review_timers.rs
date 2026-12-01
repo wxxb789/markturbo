@@ -5,11 +5,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
-
-use nsh_core::time::Clock;
-use nsh_engine::{EngineConfig, Root};
-use nsh_testing::Headless;
+use std::time::Duration;
 
 mod support;
 
@@ -54,7 +50,7 @@ fn the_hint_timer_advances_while_the_glow_clock_is_stopped_and_steps_after_the_r
     });
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     std::fs::write(&document, "# Plan\nA document under review.\n").expect("write fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
@@ -64,37 +60,23 @@ fn the_hint_timer_advances_while_the_glow_clock_is_stopped_and_steps_after_the_r
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\n"
         ),
     )
     .expect("write settings");
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
-
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    engine.clock = Clock::manual(SystemTime::now());
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
     // A platform that delivers raw key events to the focused card, as the
     // Windows host does: the headless backend does so on `Os::Linux`.
-    engine.environment.os = nsh_core::element::Os::Linux;
-    engine.environment.idiom = nsh_core::element::Idiom::Desktop;
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1280.0),
-        nsh_engine::Points(800.0),
-    ))
-    .expect("wide viewport");
+    let mut app = fixture.start_with(
+        support::Start::new()
+            .os(nsh_core::element::Os::Linux)
+            .idiom(nsh_core::element::Idiom::Desktop)
+            .manual_clock()
+            .open(&document),
+    );
     app.wait_for("label:Markdown source")
         .expect("source editor");
 

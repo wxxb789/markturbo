@@ -5,8 +5,10 @@
 
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
+use nsh_engine::Points;
 use nsh_testing::Headless;
+
+mod support;
 
 /// Whether any text on screen holds `needle` (the panel draws one span per
 /// word, so a phrase is not one text).
@@ -20,26 +22,11 @@ fn shows_anywhere(app: &Headless, needle: &str) -> bool {
 #[test]
 fn a_second_conflict_reads_the_disk_again() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let path = dir.path().join("notes.md");
     std::fs::write(&path, "# Original\n").expect("write fixture");
 
-    // SAFETY: this binary has one test, so no other test reads the
-    // environment concurrently.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &path);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().open(&path));
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -177,27 +164,12 @@ fn a_second_conflict_reads_the_disk_again() {
 #[test]
 fn a_narrow_conflict_banner_keeps_its_label_and_actions_whole() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let path = dir.path().join("notes.md");
     std::fs::write(&path, "# Original\n").expect("write fixture");
     std::fs::write(dir.path().join("AGENTS.md"), "# Rules\n").expect("write a context source");
 
-    // SAFETY: nextest runs each test in its own process, and the
-    // environment names this test's own directories.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &path);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1400.0), Points(900.0)))
-        .expect("the walk's viewport");
+    let mut app = fixture.start_with(support::Start::new().viewport(1400.0, 900.0).open(&path));
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -236,6 +208,14 @@ fn a_narrow_conflict_banner_keeps_its_label_and_actions_whole() {
             "at {width} the label crushed to {} wide",
             label.size.width.0
         );
+        let column = bounds(&app, "column");
+        let source = bounds(&app, "stage-source");
+        let visible_left = column.origin.x.0.max(source.origin.x.0);
+        let visible_top = column.origin.y.0.max(source.origin.y.0);
+        let visible_right =
+            (column.origin.x.0 + column.size.width.0).min(source.origin.x.0 + source.size.width.0);
+        let visible_bottom = (column.origin.y.0 + column.size.height.0)
+            .min(source.origin.y.0 + source.size.height.0);
         for (name, selector) in [
             ("conflict-compare", "label:Hide comparison"),
             ("conflict-keep-mine", "label:Keep mine"),
@@ -251,6 +231,15 @@ fn a_narrow_conflict_banner_keeps_its_label_and_actions_whole() {
                 target,
                 Some(named),
                 "{name} is not reachable under the label at {width}"
+            );
+            let action = bounds(&app, name);
+            assert!(
+                action.origin.x.0 >= visible_left - 0.5
+                    && action.origin.x.0 + action.size.width.0 <= visible_right + 0.5
+                    && action.origin.y.0 >= visible_top - 0.5
+                    && action.origin.y.0 + action.size.height.0 <= visible_bottom + 0.5,
+                "{name} lies outside the visible editor column at {width}: \
+                 action={action:?}, column={column:?}, source={source:?}"
             );
         }
     }

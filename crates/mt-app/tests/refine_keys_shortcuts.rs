@@ -7,11 +7,8 @@
 //!   whether its menu is open, the menu names its shortcuts, and the view
 //!   button names its current and next views.
 
-mod support;
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Mutex;
 use std::time::Duration;
 
 use nsh_core::{
@@ -19,10 +16,9 @@ use nsh_core::{
     element::{Idiom, Os, SharedString},
     keymap::Modifiers,
 };
-use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::Headless;
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
+mod support;
 
 const SOURCE: &str = "Original\n";
 const EDITOR: &str = "label:Markdown source";
@@ -31,9 +27,8 @@ const EDITOR: &str = "label:Markdown source";
 /// at a loopback provider that answers with no findings, and the app runs on
 /// a manual clock under reduced motion, so the hold's charge runs only as far
 /// as the test moves it. The directories live as long as the returned guards.
-fn start(provider: bool, os: Os) -> (Headless, tempfile::TempDir, tempfile::TempDir) {
+fn start(fixture: &support::AppFixture, provider: bool, os: Os) -> (Headless, tempfile::TempDir) {
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let document = directory.path().join("plan.md");
     std::fs::write(&document, SOURCE).expect("write document");
     if provider {
@@ -45,39 +40,26 @@ fn start(provider: bool, os: Os) -> (Headless, tempfile::TempDir, tempfile::Temp
         .expect("endpoint");
         let identity = endpoint.credential_target();
         std::fs::write(
-            config.path().join("settings.toml"),
+            fixture.config().join("settings.toml"),
             format!(
                 "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\n"
             ),
         )
         .expect("write settings");
     }
-    // SAFETY: the tests in this binary serialize app lifetimes and
-    // environment changes behind `TEST_LOCK`.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("CODEX_HOME", config.path().join("codex"));
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    engine.environment.os = os;
-    engine.environment.idiom = Idiom::Desktop;
+    fixture.set_var("CODEX_HOME", fixture.config().join("codex"));
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
+    let mut start = support::Start::new()
+        .os(os)
+        .idiom(Idiom::Desktop)
+        .viewport(1440.0, 900.0);
     if provider {
-        engine.clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
-        engine.environment.reduce_motion = true;
+        start = start.manual_clock().reduce_motion();
     }
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
-        .expect("viewport");
+    let mut app = fixture.start_with(start.open(&document));
     app.wait_for(EDITOR).expect("the source editor");
     app.settle();
-    (app, directory, config)
+    (app, directory)
 }
 
 fn sent(app: &Headless) -> bool {
@@ -123,18 +105,21 @@ fn ctrl_enter() -> Modifiers {
 }
 
 /// The app with the consent card opened by `Ctrl+Enter` from the editor.
-fn open_card_with_ctrl_enter(os: Os) -> (Headless, tempfile::TempDir, tempfile::TempDir) {
-    let (mut app, directory, config) = start(true, os);
+fn open_card_with_ctrl_enter(
+    fixture: &support::AppFixture,
+    os: Os,
+) -> (Headless, tempfile::TempDir) {
+    let (mut app, directory) = start(fixture, true, os);
     app.type_text(EDITOR, "").expect("focus the editor");
     app.press_key("ctrl+enter").expect("ctrl+enter");
     app.wait_for("id:consent-card").expect("the card opened");
-    (app, directory, config)
+    (app, directory)
 }
 
 #[test]
 fn the_ctrl_enter_that_opens_the_card_never_sends_it() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, _directory, _config) = open_card_with_ctrl_enter(Os::Linux);
+    let fixture = support::AppFixture::new();
+    let (mut app, _directory) = open_card_with_ctrl_enter(&fixture, Os::Linux);
 
     // The same key stays down for well past the charge a send needs. The
     // opening press reached the focus before the card existed; its
@@ -163,8 +148,8 @@ fn the_ctrl_enter_that_opens_the_card_never_sends_it() {
 
 #[test]
 fn a_fresh_hold_soon_after_the_opening_tap_sends() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, _directory, _config) = open_card_with_ctrl_enter(Os::Linux);
+    let fixture = support::AppFixture::new();
+    let (mut app, _directory) = open_card_with_ctrl_enter(&fixture, Os::Linux);
 
     // The opening press was a tap; a deliberate hold follows well inside the
     // platform's slowest repeat delay, and needs no pause before it.
@@ -182,8 +167,8 @@ fn a_fresh_hold_soon_after_the_opening_tap_sends() {
 
 #[test]
 fn the_consent_card_reads_question_destination_boundary_and_key() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, _directory, _config) = start(true, Os::Windows);
+    let fixture = support::AppFixture::new();
+    let (mut app, _directory) = start(&fixture, true, Os::Windows);
     app.press("id:title-review").expect("Review");
     app.wait_for("id:consent-card").expect("the card opened");
 
@@ -247,8 +232,8 @@ fn the_consent_card_reads_question_destination_boundary_and_key() {
 // charge itself is one unbroken press.
 #[test]
 fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, _directory, _config) = open_card_with_ctrl_enter(Os::Linux);
+    let fixture = support::AppFixture::new();
+    let (mut app, _directory) = open_card_with_ctrl_enter(&fixture, Os::Linux);
 
     // `Ctrl+,` is inert too: Settings never opens under the card.
     app.press_key("ctrl+,").expect("the settings shortcut");
@@ -297,8 +282,8 @@ fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
 
 #[test]
 fn ctrl_s_saves_from_the_focused_editor() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, directory, _config) = start(false, Os::Windows);
+    let fixture = support::AppFixture::new();
+    let (mut app, directory) = start(&fixture, false, Os::Windows);
     let path = directory.path().join("plan.md");
     app.type_text(EDITOR, "Saved by key.")
         .expect("type into the editor");
@@ -323,8 +308,8 @@ fn ctrl_s_saves_from_the_focused_editor() {
 
 #[test]
 fn the_title_row_reads_review_settings_and_a_menu_of_shortcuts() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut app, _directory, _config) = start(false, Os::Windows);
+    let fixture = support::AppFixture::new();
+    let (mut app, _directory) = start(&fixture, false, Os::Windows);
 
     // `Review` draws its own underline, in the medium face.
     let review = app

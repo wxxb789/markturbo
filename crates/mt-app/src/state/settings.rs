@@ -49,17 +49,17 @@ impl AppState {
             self.guard_cancel();
             return true;
         }
-        if self.review_consent.get().is_some() {
+        if self.pending_consent_kind() == Some(RequestKind::Review) {
             self.cancel_review();
             self.focus_editor();
             return true;
         }
-        if self.revision_consent.get().is_some() {
+        if self.pending_consent_kind() == Some(RequestKind::Revision) {
             crate::ui::review::cancel_revision(self);
             self.focus_editor();
             return true;
         }
-        if self.translation_consent.get().is_some() {
+        if self.pending_consent_kind() == Some(RequestKind::Translation) {
             self.cancel_translation();
             self.focus_editor();
             return true;
@@ -77,18 +77,18 @@ impl AppState {
             self.close_settings();
             return true;
         }
-        if self.review_busy.get() {
+        if self.review_busy() {
             crate::ui::review::mark_wait_cancelled();
             self.cancel_review_in_flight();
             self.focus_editor();
             return true;
         }
-        if self.revision_busy.get() {
+        if self.revision_busy() {
             crate::ui::review::cancel_active_revision(self);
             self.focus_editor();
             return true;
         }
-        if self.translation_busy.get() {
+        if self.translation_busy() {
             self.cancel_translation_in_flight();
             return true;
         }

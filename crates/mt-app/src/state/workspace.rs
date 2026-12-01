@@ -19,21 +19,20 @@ impl AppState {
     /// generation lets a cancelled open clear that line only while it is
     /// still the one this request wrote.
     pub(super) fn begin_folder_open(&self) -> FolderOpenRequest {
-        let token = self.folder_request.get().wrapping_add(1);
-        self.folder_request.set(token);
+        let ticket = self.folder_request.begin();
         self.notify_held(SharedString::from(copy::opening_folder(
             self.settings.get().language,
         )));
         FolderOpenRequest {
-            token,
-            status_generation: self.status_generation.get_untracked(),
+            ticket,
+            status: self.status_generation.latest(),
         }
     }
 
     /// Clear the "Opening folder…" line when it is still the line this
     /// request wrote; a newer notice stays.
     fn clear_folder_open_notice(&self, request: FolderOpenRequest) {
-        if self.status_generation.get_untracked() == request.status_generation {
+        if self.status_generation.accepts(request.status) {
             self.clear_status();
         }
     }
@@ -60,7 +59,7 @@ impl AppState {
             move || scan_workspace_entries(&path)
         })
         .await;
-        if state.folder_request.get() != request.token {
+        if !state.folder_request.accepts(request.ticket) {
             // A superseded open writes nothing; the test harness learns
             // the stale scan returned this way.
             #[cfg(any(test, feature = "test-vault"))]
@@ -110,9 +109,8 @@ impl AppState {
         else {
             return;
         };
-        let workspace_request = self.folder_request.get();
-        let refresh = self.tree_refresh.get().wrapping_add(1);
-        self.tree_refresh.set(refresh);
+        let workspace_request = self.folder_request.latest();
+        let refresh = self.tree_refresh.begin();
         let state = self.clone();
         self.spawn_task(async move {
             let scanned = blocking({
@@ -122,8 +120,8 @@ impl AppState {
             .await;
             // A newer scan wins, but a refresh never supersedes a folder
             // open (including one already in flight when Save As finished).
-            if state.folder_request.get() == workspace_request
-                && state.tree_refresh.get() == refresh
+            if state.folder_request.accepts(workspace_request)
+                && state.tree_refresh.accepts(refresh)
                 && state
                     .root
                     .with_untracked(|current| current.as_ref() == Some(&root))
@@ -299,6 +297,8 @@ impl AppState {
         let recovery_key = RecoveryKey::new_memory();
         let text = signal(SharedString::from(text));
         let watch = WatchIdentity::of(&path, None);
+        let (tickets_owner, (reload, disk_generation)) =
+            create_root(|| (TicketSlot::new(), TicketSlot::new()));
         self.tabs.update(|tabs| {
             tabs.push(Tab {
                 id,
@@ -315,8 +315,9 @@ impl AppState {
                 recovery_key,
                 loaded: Rc::new(RefCell::new(loaded)),
                 watch: Rc::new(RefCell::new(watch)),
-                reload: Rc::new(Cell::new(0)),
-                disk_generation: Rc::new(Cell::new(0)),
+                reload,
+                disk_generation,
+                tickets_owner: Rc::new(tickets_owner),
                 detected_target: Rc::new(RefCell::new(None)),
             });
         });
@@ -362,6 +363,8 @@ impl AppState {
         if dirty {
             self.note_edit(id);
         }
+        let (tickets_owner, (reload, disk_generation)) =
+            create_root(|| (TicketSlot::new(), TicketSlot::new()));
         self.tabs.update(|tabs| {
             tabs.push(Tab {
                 id,
@@ -378,8 +381,9 @@ impl AppState {
                 recovery_key,
                 loaded: Rc::new(RefCell::new(loaded)),
                 watch: Rc::new(RefCell::new(watch)),
-                reload: Rc::new(Cell::new(0)),
-                disk_generation: Rc::new(Cell::new(0)),
+                reload,
+                disk_generation,
+                tickets_owner: Rc::new(tickets_owner),
                 detected_target: Rc::new(RefCell::new(None)),
             });
         });
@@ -433,10 +437,10 @@ impl AppState {
     /// reads on a blocking thread; the result is content, never a file write.
     pub fn run_search(&self, text: &str) {
         let query = Query::new(text.to_owned());
-        let request = self.search_request.get().wrapping_add(1);
-        self.search_request.set(request);
+        let ticket = self.search_request.begin((), None);
         let Some(root) = self.root.get() else {
             // Nothing ran: the palette must not read as an empty result set.
+            self.search_request.finish(ticket);
             self.notify_held(SharedString::from(copy::search_needs_folder(
                 self.settings.get().language,
             )));
@@ -446,10 +450,9 @@ impl AppState {
         self.search_results.set(Vec::new());
         self.search_truncated.set(false);
         if !query.is_runnable() {
-            self.search_busy.set(false);
+            self.search_request.finish(ticket);
             return;
         }
-        self.search_busy.set(true);
         let state = self.clone();
         self.spawn_task(async move {
             let result = blocking(move || {
@@ -461,12 +464,12 @@ impl AppState {
                 results
             })
             .await;
-            if state.search_request.get() != request {
+            if !state.search_request.owns(ticket) {
                 #[cfg(any(test, feature = "test-vault"))]
                 note_superseded_search();
                 return;
             }
-            state.search_busy.set(false);
+            state.search_request.finish(ticket);
             match result {
                 Ok(results) => {
                     let hits = results
@@ -492,12 +495,14 @@ impl AppState {
     }
 
     pub fn clear_search(&self) {
-        self.search_request
-            .set(self.search_request.get().wrapping_add(1));
-        self.search_busy.set(false);
+        self.search_request.cancel();
         self.search_query.set(String::new());
         self.search_results.set(Vec::new());
         self.search_ran.set(false);
         self.search_truncated.set(false);
     }
+}
+
+fn untitled_number(title: &str) -> Option<u64> {
+    title.rsplit(' ').next()?.parse().ok()
 }

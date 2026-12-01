@@ -2,28 +2,13 @@
 
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
+mod support;
 
 #[test]
 fn welcome_has_one_next_action_and_no_document_toolbar() {
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start();
 
     // The state's one next action, and the quiet choices under it.
     app.wait_for("id:welcome-open-folder")

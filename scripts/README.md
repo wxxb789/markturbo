@@ -363,8 +363,10 @@ The native command exit status is part of that contract: `0` is `PASS`, `1` is
 `FAIL`, and `2` is `BLOCKED`. Any unexpected child-process exit is reported as
 `FAIL` by the CLI.
 
-`native/runtime.py` owns hash-bound case execution, shared UIA/process
-primitives and bounded privacy byte search. `native/evidence.py` owns the one
+`native/runtime.py` owns the shared evidence, hashing, metric and file
+primitives; `native/win32.py` owns the Windows process/clipboard surface;
+`native/app.py` the UIA page object; `native/lifecycle.py` hash-bound case
+execution and bounded privacy byte search. `native/evidence.py` owns the one
 shared evidence schema, its validation and the case artifact scan; each goal
 module retains its own cases, allowed observations and passed-case checks; Goal 07's private
 `native/goal07_provider.py` owns its synthetic Responses loopback protocol.

@@ -1,29 +1,14 @@
 //! Two open files with the same name are told apart by their parent folders,
 //! in the quit guard and in the single-tab close guard.
 
-use std::{sync::Mutex, time::Duration};
+use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::Headless;
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
+mod support;
 
-fn open_workspace(workspace: &std::path::Path) -> (Headless, tempfile::TempDir) {
-    let config = tempfile::tempdir().expect("config dir");
-    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+fn open_workspace(fixture: &support::AppFixture, workspace: &std::path::Path) -> Headless {
+    let mut app = fixture.start();
     app.wait_for("id:welcome-open-folder")
         .expect("the welcome's next action");
     app.on_pick_paths(vec![workspace.to_path_buf()])
@@ -31,12 +16,12 @@ fn open_workspace(workspace: &std::path::Path) -> (Headless, tempfile::TempDir) 
     app.press("id:welcome-open-folder").expect("open a folder");
     app.wait_for("id:workspace-home")
         .expect("the workspace in the column");
-    (app, config)
+    app
 }
 
 #[test]
 fn shared_open_filenames_carry_their_parent_folders_in_the_guard() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let drafts = workspace.path().join("drafts");
     let archive = workspace.path().join("archive");
@@ -45,7 +30,7 @@ fn shared_open_filenames_carry_their_parent_folders_in_the_guard() {
     std::fs::write(drafts.join("plan.md"), "# Drafts plan\n").expect("write drafts");
     std::fs::write(archive.join("plan.md"), "# Archive plan\n").expect("write archive");
 
-    let (mut app, _config) = open_workspace(workspace.path());
+    let mut app = open_workspace(&fixture, workspace.path());
 
     // Open and dirty both same-named documents, one from each folder.
     for (needle, heading) in [("drafts", "# Drafts plan"), ("archive", "# Archive plan")] {
@@ -71,7 +56,7 @@ fn shared_open_filenames_carry_their_parent_folders_in_the_guard() {
 
 #[test]
 fn a_single_close_guard_names_a_shared_filename_with_its_folder() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let drafts = workspace.path().join("drafts");
     let archive = workspace.path().join("archive");
@@ -80,7 +65,7 @@ fn a_single_close_guard_names_a_shared_filename_with_its_folder() {
     std::fs::write(drafts.join("plan.md"), "# Drafts plan\n").expect("write drafts");
     std::fs::write(archive.join("plan.md"), "# Archive plan\n").expect("write archive");
 
-    let (mut app, _config) = open_workspace(workspace.path());
+    let mut app = open_workspace(&fixture, workspace.path());
 
     for (needle, heading) in [("drafts", "# Drafts plan"), ("archive", "# Archive plan")] {
         app.press_key("mod+p").expect("open the palette");

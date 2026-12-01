@@ -9,14 +9,16 @@
 use std::time::Duration;
 
 use nsh_core::platform::{Idiom, Os};
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
+use nsh_engine::Points;
+use nsh_testing::{Headless, LayoutNode};
+
+mod support;
 
 const EDITOR: &str = "label:Markdown source";
 const ORIGINAL: &str = "# Notes\n";
 
 /// The one view with test id `id`, as layout placed it.
-fn node(app: &Headless, id: &str) -> nsh_testing::LayoutNode {
+fn node(app: &Headless, id: &str) -> LayoutNode {
     let nodes = app.screen().layout_nodes();
     let mut matching = nodes
         .iter()
@@ -52,26 +54,16 @@ fn editor_shows_edit(app: &Headless) -> bool {
 #[test]
 fn a_dirty_tab_close_is_guarded_from_the_rail_and_from_ctrl_w() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let path = dir.path().join("notes.md");
     std::fs::write(&path, ORIGINAL).expect("write fixture");
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &path);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    engine.environment.os = Os::Windows;
-    engine.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(
+        support::Start::new()
+            .os(Os::Windows)
+            .idiom(Idiom::Desktop)
+            .open(&path),
+    );
     app.wait_for(EDITOR).expect("source editor");
     app.type_text(EDITOR, "Unsaved edit. ")
         .expect("edit the buffer");

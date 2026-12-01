@@ -16,8 +16,10 @@ use std::sync::{
 use std::time::{Duration, SystemTime};
 
 use nsh_core::{ApproxTextEngine, AttributedText, Size, TextEngine, TextLayout, font_family};
-use nsh_engine::{EngineConfig, Points, Root};
+use nsh_engine::Points;
 use nsh_testing::Headless;
+
+mod support;
 
 /// A face not registered by the app stands in for the companion.
 const FONT: &[u8] = include_bytes!("../../../fonts/katex/KaTeX_Main-Regular.ttf");
@@ -95,45 +97,27 @@ fn serve(
     (url, requests)
 }
 
-fn start() -> (Headless, Registrations) {
+fn start(fixture: &support::AppFixture) -> (Headless, Registrations) {
     let registrations = Arc::new(Mutex::new(Vec::new()));
     let probe = FontProbe(registrations.clone());
-    let mut app =
-        Headless::start_with_text_engine(EngineConfig::new(Root::of::<mt_app::App>()), move || {
-            probe
-        })
-        .expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with_text_engine(support::Start::new(), move || probe);
     app.wait_for("id:shell").expect("shell");
-    app.press("id:title-settings").expect("open the menu");
-    app.press("id:title-menu-settings").expect("open settings");
-    app.wait_for("id:settings-page").expect("settings page");
+    support::open_settings(&mut app);
     (app, registrations)
 }
 
 #[test]
 fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
-    let config = tempfile::tempdir().expect("config dir");
-    let installed = config
-        .path()
+    let fixture = support::AppFixture::new();
+    let installed = fixture
+        .config()
         .join("data/fonts")
         .join(mt_core::companion_font::FILE_NAME);
-    // SAFETY: this binary has one test; each app is stopped before the next.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
     let wait = Duration::from_secs(10);
     fs::create_dir_all(installed.parent().unwrap()).expect("fonts directory");
     fs::write(&installed, FONT).expect("existing font");
-    let (mut app, _) = start();
-    app.wait(Duration::from_millis(300))
+    let (mut app, _) = start(&fixture);
+    app.idle(Duration::from_millis(300))
         .expect("idle with no test source");
     assert_eq!(
         fs::read(&installed).expect("the default test source left the file alone"),
@@ -159,7 +143,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
         fs::remove_file(&installed).expect("clear the font path");
         fs::create_dir(&installed).expect("obstruct the font path");
     }
-    let (mut app, registrations) = start();
+    let (mut app, registrations) = start(&fixture);
     app.wait_for_within(
         "text:Removal failed: the font could not be deleted from MarkTurbo's data folder.",
         wait,
@@ -198,14 +182,14 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     // Keep restore pending while Settings opens: the stale-part sweep first
     // waits for the lifecycle lock held by another instance.
     fs::write(&installed, INVALID_FONT).expect("corrupt font");
-    let stale = config.path().join("data/.companion-font-crashed.part");
+    let stale = fixture.config().join("data/.companion-font-crashed.part");
     File::create(&stale)
         .and_then(|file| file.set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH)))
         .expect("stale partial download");
-    let lock =
-        File::create(config.path().join("data/.companion-font.lock")).expect("lifecycle lock file");
+    let lock = File::create(fixture.config().join("data/.companion-font.lock"))
+        .expect("lifecycle lock file");
     lock.lock().expect("hold the lifecycle lock");
-    let (mut app, registrations) = start();
+    let (mut app, registrations) = start(&fixture);
     app.wait_for("text:Applying…").expect("restore pending");
     assert!(
         !app.screen()
@@ -245,7 +229,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     }
     app.wait_for("id:settings-cjk-font-download")
         .expect("the download action");
-    app.wait(Duration::from_millis(300)).expect("idle");
+    app.idle(Duration::from_millis(300)).expect("idle");
     assert_eq!(
         requests.load(Ordering::SeqCst),
         0,
@@ -295,7 +279,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     drop(app);
 
     // A later launch applies it from disk, without a request.
-    let (mut app, registrations) = start();
+    let (mut app, registrations) = start(&fixture);
     app.wait_for_within(
         "text:Installed and applied: Chinese text is set in Source Han Sans CN.",
         wait,
@@ -362,7 +346,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     // Registration failures are reported after a verified file reaches nsh.
     let (invalid_url, invalid_requests) = serve(INVALID_FONT, false, None);
     mt_app::ui::fonts::serve_companion_from(&invalid_url, INVALID_FONT);
-    let (mut app, _) = start();
+    let (mut app, _) = start(&fixture);
     app.wait_for("id:settings-cjk-font-download")
         .expect("download offered once restore finds no valid copy");
     app.press("id:settings-cjk-font-download")
@@ -385,7 +369,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     drop(app);
 
     // Restore uses the same registration result and does not claim success.
-    let (mut app, _) = start();
+    let (mut app, _) = start(&fixture);
     app.wait_for_within(
         "text:The font could not be registered and was not applied.",
         wait,

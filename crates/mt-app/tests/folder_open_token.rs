@@ -7,18 +7,15 @@
 
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
-
 mod support;
 
 #[test]
 fn a_slow_first_open_never_commits_over_a_fast_second() {
     let slow = tempfile::tempdir().expect("slow workspace");
     let fast = tempfile::tempdir().expect("fast workspace");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let codex_home = tempfile::tempdir().expect("codex home");
-    let release = config.path().join("release-slow-scan");
+    let release = fixture.config().join("release-slow-scan");
     std::fs::write(slow.path().join("slow.md"), "# Slow\n").expect("slow file");
     std::fs::write(fast.path().join("fast.md"), "# Fast\n").expect("fast file");
     std::fs::write(fast.path().join("AGENTS.md"), "# Rules\n").expect("fast instructions");
@@ -31,23 +28,9 @@ fn a_slow_first_open_never_commits_over_a_fast_second() {
     };
     let slow_name = name(&slow);
     let fast_name = name(&fast);
+    fixture.set_var("CODEX_HOME", codex_home.path());
 
-    // SAFETY: nextest runs each test in its own process.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("CODEX_HOME", codex_home.path());
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start();
     app.wait_for("id:welcome-open-folder")
         .expect("the welcome's next action");
 
@@ -139,7 +122,8 @@ fn a_slow_first_open_never_commits_over_a_fast_second() {
         "the stale open wrote its failure over the fast one: {:?}",
         app.screen().texts()
     );
-    let settings = std::fs::read_to_string(config.path().join("settings.toml")).unwrap_or_default();
+    let settings =
+        std::fs::read_to_string(fixture.config().join("settings.toml")).unwrap_or_default();
     assert!(
         !settings.contains(&slow_name),
         "the stale open entered Recents: {settings}"
@@ -150,9 +134,9 @@ fn a_slow_first_open_never_commits_over_a_fast_second() {
 fn a_superseded_successful_open_commits_nothing() {
     let slow = tempfile::tempdir().expect("slow workspace");
     let fast = tempfile::tempdir().expect("fast workspace");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let codex_home = tempfile::tempdir().expect("codex home");
-    let release = config.path().join("release-slow-scan");
+    let release = fixture.config().join("release-slow-scan");
     std::fs::write(slow.path().join("slow.md"), "# Slow\n").expect("slow file");
     std::fs::write(fast.path().join("fast.md"), "# Fast\n").expect("fast file");
     std::fs::write(fast.path().join("AGENTS.md"), "# Rules\n").expect("fast instructions");
@@ -165,23 +149,9 @@ fn a_superseded_successful_open_commits_nothing() {
     };
     let slow_name = name(&slow);
     let fast_name = name(&fast);
+    fixture.set_var("CODEX_HOME", codex_home.path());
 
-    // SAFETY: nextest runs each test in its own process.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("CODEX_HOME", codex_home.path());
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start();
     app.wait_for("id:welcome-open-folder")
         .expect("the welcome's next action");
 
@@ -263,7 +233,8 @@ fn a_superseded_successful_open_commits_nothing() {
         "the stale open wrote no status: {:?}",
         app.screen().texts()
     );
-    let settings = std::fs::read_to_string(config.path().join("settings.toml")).unwrap_or_default();
+    let settings =
+        std::fs::read_to_string(fixture.config().join("settings.toml")).unwrap_or_default();
     assert!(
         !settings.contains(&slow_name),
         "the stale open entered Recents: {settings}"
