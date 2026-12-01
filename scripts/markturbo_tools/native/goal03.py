@@ -40,7 +40,7 @@ listed. A target that no longer exists stays listed, disabled, named
 replaces the welcome with the workspace home, whose file rows are Buttons
 sharing `workspace-home-file`. Save As runs from Ctrl+Shift+S through the
 native IFileSaveDialog, whose own overwrite confirmation is the only overwrite
-decision: Yes replaces the existing file. nsh 0.7.1 owns that dialog by the
+decision: Yes replaces the existing file. nsh 0.7.2 owns that dialog by the
 hidden window its surface draws into, so the harness finds it among the
 process's task dialogs, not by main-window ownership. The app writes the file
 before it swaps the tab, so the harness waits for the title row's file name
@@ -455,7 +455,7 @@ class Goal03Harness(BaseNativeHarness):
         """Wait for the Save As picker: the task dialog whose filename combo
         holds exactly one ready Edit.
 
-        nsh 0.7.1 owns the picker by the hidden window its surface draws
+        nsh 0.7.2 owns the picker by the hidden window its surface draws
         into, not the visible main window, so it is found among the
         process's own task dialogs; the picker's nested overwrite
         confirmation holds no `FileNameControlHost` and is skipped.

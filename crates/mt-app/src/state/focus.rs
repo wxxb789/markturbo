@@ -51,6 +51,21 @@ impl AppState {
         self.palette_view.set(Some(view));
     }
 
+    /// Awaits a platform picker's answer, then gives the keyboard back to the
+    /// app's own window: the picker is owned by the surface's hidden window,
+    /// which keeps the foreground after it closes, so the visible window has
+    /// to ask for it again or every key is lost.
+    pub(crate) async fn pick_with_focus<T>(&self, picked: impl Future<Output = T>) -> T {
+        let answer = picked.await;
+        if let Some(window) = self.main_window.borrow().clone() {
+            window.focus();
+        }
+        #[cfg(any(test, feature = "test-vault"))]
+        crate::test_vault::note_picker_focus_return();
+        self.focus_editor();
+        answer
+    }
+
     /// The topmost open layer, else the active pane's editor or document
     /// view; the pane never switches. The caret never moves.
     pub fn focus_editor(&self) {

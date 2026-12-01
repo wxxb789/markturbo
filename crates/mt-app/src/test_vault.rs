@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -233,6 +233,19 @@ pub(crate) fn wait_for_commit(path: &Path) {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+static PICKER_FOCUS_RETURNS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many platform pickers have returned the keyboard to the app's own
+/// window. The Win32 foreground cannot be seen headless, so this is how a
+/// test tells that a picker's answer ran the return path.
+pub fn picker_focus_returns() -> usize {
+    PICKER_FOCUS_RETURNS.load(Ordering::Acquire)
+}
+
+pub(crate) fn note_picker_focus_return() {
+    PICKER_FOCUS_RETURNS.fetch_add(1, Ordering::Release);
 }
 
 static SAVE_GATE_REACHED: AtomicBool = AtomicBool::new(false);

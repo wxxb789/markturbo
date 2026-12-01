@@ -352,19 +352,20 @@ impl AppState {
         let state = self.clone();
         let language = self.settings.get().language;
         self.spawn_task(async move {
-            let picked = pick_save_path(
-                SaveDialog::new()
-                    .title(crate::i18n::t(language, crate::i18n::Key::UsageExport))
-                    .file_name(crate::i18n::t(
-                        language,
-                        crate::i18n::Key::UsageExportFileName,
-                    ))
-                    .filter(nsh_core::file_dialog::FileFilter::new(
-                        crate::i18n::t(language, crate::i18n::Key::UsageExportFormat),
-                        ["json"],
-                    )),
-            )
-            .await;
+            let picked = state
+                .pick_with_focus(pick_save_path(
+                    SaveDialog::new()
+                        .title(crate::i18n::t(language, crate::i18n::Key::UsageExport))
+                        .file_name(crate::i18n::t(
+                            language,
+                            crate::i18n::Key::UsageExportFileName,
+                        ))
+                        .filter(nsh_core::file_dialog::FileFilter::new(
+                            crate::i18n::t(language, crate::i18n::Key::UsageExportFormat),
+                            ["json"],
+                        )),
+                ))
+                .await;
             match picked {
                 Ok(Some(path)) => {
                     let result = state.usage.borrow().export_to(&path, SystemTime::now());

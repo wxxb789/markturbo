@@ -107,7 +107,7 @@ enum KeyRole {
 /// The watched key of a raw event's logical key. Windows reports Space as
 /// `" "` and the modifier as `Control`; other backends spell
 /// `"Space"`/`"ControlLeft"`. macOS reports Command's press and its release
-/// as `Meta`/`MetaLeft`/`MetaRight` (nsh-platform-macos-0.7.1
+/// as `Meta`/`MetaLeft`/`MetaRight` (nsh-platform-macos-0.7.2
 /// `src/keyboard.rs`), so releasing Command ends the hold as releasing
 /// Control does.
 fn role_of(key: &str) -> KeyRole {
