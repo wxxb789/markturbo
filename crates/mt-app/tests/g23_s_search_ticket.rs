@@ -151,3 +151,54 @@ fn a_stale_search_never_refills_a_cleared_palette() {
         app.screen().texts()
     );
 }
+
+#[test]
+fn a_released_old_search_keeps_the_newer_search_busy() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let (workspace, config) = workspace_with_two_documents();
+    let mut app = start_app(workspace.path(), config.path());
+
+    let old_release = config.path().join("release-old-search");
+    let new_release = config.path().join("release-new-search");
+    mt_app::test_vault::gate_reads(workspace.path(), [old_release.clone(), new_release.clone()]);
+    let before = mt_app::state::search_superseded();
+
+    submit_search(&mut app, "alpha");
+    support::wait_for_marker(&mut app, "the old walk to reach its gate", TIMEOUT, |_| {
+        mt_app::test_vault::gate_reads_started(workspace.path()) == 1
+    });
+
+    app.clear("id:palette-input").expect("clear the old query");
+    app.type_text("id:palette-input", "beta")
+        .expect("type the newer query");
+    app.submit("id:palette-input")
+        .expect("run the newer search");
+    support::wait_for_marker(
+        &mut app,
+        "the newer walk to reach its gate",
+        TIMEOUT,
+        |_| mt_app::test_vault::gate_reads_started(workspace.path()) == 2,
+    );
+
+    std::fs::write(&old_release, "go").expect("release the old search");
+    support::wait_for_marker(&mut app, "the stale walk to be dropped", TIMEOUT, |_| {
+        mt_app::state::search_superseded() > before
+    });
+
+    assert!(
+        app.screen().matches("text:/Searching/").expect("selector"),
+        "the palette stopped reading as busy while the newer search was blocked: {:?}",
+        app.screen().texts()
+    );
+    assert!(
+        !app.screen()
+            .matches("id:palette-rows >> text:/alpha/")
+            .expect("selector"),
+        "the released old search filled the palette: {:?}",
+        app.screen().texts()
+    );
+
+    std::fs::write(&new_release, "go").expect("release the newer search");
+    app.wait_for("id:palette-rows >> text:/beta/")
+        .expect("the newer query's result");
+}

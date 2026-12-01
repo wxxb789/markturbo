@@ -160,7 +160,7 @@ pub fn title_row(state: AppState, language: Language) -> impl IntoElement {
     // menu is the topmost layer: while it is open, Escape closes it alone.
     let translation_state = state.clone();
     effect(move || {
-        if !translation_state.translation_busy.get() || consent::is_open(&translation_state) {
+        if !translation_state.translation_busy() || consent::is_open(&translation_state) {
             return;
         }
         let keys_state = translation_state.clone();
@@ -326,7 +326,7 @@ fn mod_enter(state: &AppState) {
     if state.active.get().is_some()
         && state.revision_hunks.get().is_empty()
         && !notices::guard_is_open(state)
-        && !state.review_busy.get()
+        && !state.review_busy()
         && !state.reopen_review()
     {
         state.start_review();
@@ -758,14 +758,14 @@ fn menu_panel(state: AppState, language: Language, menu: MenuMotion) -> impl Int
                             "title-menu-review-selection",
                             s(S::ReviewSelection, language),
                             None,
-                            move || !enabled_state.review_busy_elsewhere.get(),
+                            move || !enabled_state.review_busy_elsewhere(),
                             move || {
                                 menu.close();
                                 review_state.start_review_selection();
                             },
                         )
                         .optional_accessibility_description(move || {
-                            waiting_state.review_busy_elsewhere.get().then(|| {
+                            waiting_state.review_busy_elsewhere().then(|| {
                                 SharedString::from(
                                     flow_copy::S::ReviewWaitingElsewhere.text(language),
                                 )
@@ -776,7 +776,7 @@ fn menu_panel(state: AppState, language: Language, menu: MenuMotion) -> impl Int
                     .child({
                         let hint_state = state.clone();
                         when(
-                            move || hint_state.review_busy_elsewhere.get(),
+                            move || hint_state.review_busy_elsewhere(),
                             move || {
                                 view()
                                     .test_id("title-menu-review-wait")
@@ -1711,7 +1711,7 @@ mod tests {
         let state = AppState::new();
         state.new_document();
         let first = state.active.get().expect("the first document");
-        state.arm_review_in_flight(first);
+        state.arm_request_for_test(crate::state::RequestKind::Review, first);
         state.new_document();
         title_row(state, Language::English)
     }

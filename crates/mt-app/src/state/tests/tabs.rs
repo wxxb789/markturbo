@@ -209,3 +209,40 @@ fn closing_the_last_tab_clears_the_shown_revision() {
     assert!(hunks_cleared, "the hunks stayed on screen");
     assert!(ledger_cleared, "the decision stack stayed in memory");
 }
+
+static CLOSED_TAB_TICKETS: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+#[component]
+fn ClosedTabTicketsProbe() -> impl IntoElement {
+    let state = AppState::new();
+    let mut disposed = true;
+    for _ in 0..4 {
+        state.new_document();
+        let tab = state.active_tab().expect("the opened tab");
+        let reload = tab.reload;
+        let disk_generation = tab.disk_generation;
+        state.close_tab_now(tab.id);
+        disposed &= !reload.is_live() && !disk_generation.is_live();
+    }
+    *CLOSED_TAB_TICKETS.lock().expect("the outcome") = Some(disposed);
+    view()
+}
+
+#[test]
+fn closing_a_tab_disposes_its_ticket_signals() {
+    let mut app =
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ClosedTabTicketsProbe,
+        >()))
+        .expect("start the probe");
+    app.first_render().expect("render the probe");
+    let disposed = CLOSED_TAB_TICKETS
+        .lock()
+        .expect("the outcome")
+        .take()
+        .expect("the probe ran");
+    assert!(
+        disposed,
+        "a closed tab's ticket signals stayed in the reactive graph"
+    );
+}

@@ -46,8 +46,7 @@ fn RevisionCancelKeepsUndoProbe() -> impl IntoElement {
             commit: Rc::new(|| {}),
         },
     );
-    *state.revision_cancellation.borrow_mut() = Some((tab, Arc::new(AtomicBool::new(false))));
-    state.refresh_revision_busy();
+    state.arm_request_for_test(RequestKind::Revision, tab);
     state.cancel_revision_owned_by(tab);
     let offered = state.status.get_untracked().action.is_some();
     state.undo_last();
@@ -84,7 +83,7 @@ fn waiting_with_a_live_undo() -> AppState {
     let state = AppState::new();
     state.new_document();
     let reviewing = state.active.get().expect("the reviewing tab");
-    state.arm_review_in_flight(reviewing);
+    state.arm_request_for_test(RequestKind::Review, reviewing);
     state.new_document();
     state.notify_undo(
         StatusSurface::Editor,
@@ -100,8 +99,10 @@ fn waiting_with_a_live_undo() -> AppState {
 }
 
 fn release_the_review_slot(state: &AppState) {
-    *state.review_in_flight.borrow_mut() = None;
-    state.refresh_review_busy();
+    let owner = state.review_request.owner().map(|origin| origin.tab_id);
+    if let Some(tab) = owner {
+        state.finish_request_for_test(RequestKind::Review, tab);
+    }
 }
 
 type WaitClearOutcome = (bool, bool, String, bool, bool);

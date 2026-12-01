@@ -151,22 +151,6 @@ impl AppState {
         }
     }
 
-    pub(super) fn refresh_review_busy(&self) {
-        let owner = self
-            .review_in_flight
-            .borrow()
-            .as_ref()
-            .map(|origin| origin.tab_id);
-        let active = self.active.get();
-        self.review_busy
-            .set(owner.is_some_and(|owner| active == Some(owner)));
-        self.review_busy_elsewhere
-            .set(owner.is_some_and(|owner| active != Some(owner)));
-        if owner.is_none() {
-            self.clear_review_wait_notice();
-        }
-    }
-
     pub(super) fn clear_review_wait_notice(&self) {
         if !self.review_wait_notice.replace(false) {
             return;
@@ -174,24 +158,10 @@ impl AppState {
         if self.pending_undo.borrow().is_some() {
             self.status
                 .update(|message| message.text = SharedString::default());
-            self.status_generation
-                .set(self.status_generation.get_untracked().wrapping_add(1));
+            self.status_generation.begin();
         } else {
             self.clear_status();
         }
-    }
-
-    pub(super) fn refresh_revision_busy(&self) {
-        let owner = self
-            .revision_cancellation
-            .borrow()
-            .as_ref()
-            .map(|(tab_id, _)| *tab_id);
-        let active = self.active.get();
-        self.revision_busy
-            .set(owner.is_some_and(|owner| active == Some(owner)));
-        self.revision_busy_elsewhere
-            .set(owner.is_some_and(|owner| active != Some(owner)));
     }
 
     fn review_result(&self, id: u64) -> Option<ReviewView> {

@@ -178,7 +178,7 @@ fn escape_closes_context_from_the_editor_and_from_the_field() {
 #[test]
 fn escape_cancels_a_translation_in_flight_before_closing_context() {
     let fixture = support::AppFixture::new();
-    let (mut app, _work, release_response, answer_read) = start_waiting_translation(&fixture);
+    let (mut app, _work, release_response, _answer_read) = start_waiting_translation(&fixture);
 
     open_context(&mut app);
     app.press_key("escape").expect("Escape");
@@ -190,12 +190,14 @@ fn escape_cancels_a_translation_in_flight_before_closing_context() {
         app.screen().texts()
     );
 
+    let superseded = mt_app::state::translation_superseded();
     release_response.send(()).expect("release the late answer");
-    answer_read
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the late answer was read");
-    app.settle();
-    app.idle(Duration::from_millis(500)).expect("quiesce");
+    support::wait_for_marker(
+        &mut app,
+        "the late translation to be dropped",
+        Duration::from_secs(10),
+        |_| mt_app::state::translation_superseded() > superseded,
+    );
     assert!(
         !app.shows("你好"),
         "the late translation was applied: {:?}",
@@ -211,7 +213,7 @@ fn escape_cancels_a_translation_in_flight_before_closing_context() {
 #[test]
 fn an_editor_selection_collapses_before_escape_cancels_a_translation() {
     let fixture = support::AppFixture::new();
-    let (mut app, _work, release_response, answer_read) = start_waiting_translation(&fixture);
+    let (mut app, _work, release_response, _answer_read) = start_waiting_translation(&fixture);
 
     app.type_text(EDITOR, "").expect("focus the editor");
     app.press_key("mod+a").expect("select all");
@@ -226,12 +228,14 @@ fn an_editor_selection_collapses_before_escape_cancels_a_translation() {
     app.wait_for("text:Cancelled — nothing will be applied.")
         .expect("the translation is cancelled");
 
+    let superseded = mt_app::state::translation_superseded();
     release_response.send(()).expect("release the late answer");
-    answer_read
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the late answer was read");
-    app.settle();
-    app.idle(Duration::from_millis(500)).expect("quiesce");
+    support::wait_for_marker(
+        &mut app,
+        "the late translation to be dropped",
+        Duration::from_secs(10),
+        |_| mt_app::state::translation_superseded() > superseded,
+    );
     assert!(
         !app.shows("你好"),
         "the late translation was applied: {:?}",
