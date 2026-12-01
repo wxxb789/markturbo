@@ -235,6 +235,15 @@
   the alias's spelling too. The mismatched event never marks the tab missing, and a symlink tab's `canonicalize`d
   target under the real path reloads no clean tab and raises no conflict on a dirty one. Fix by identifying a file by
   its file ID (volume serial number plus file index) at event and open matching instead of its path spelling.
+- [ ] **Windows verbatim and long-path spellings still have edge cases** (owner-accepted class, Goal 23 wave 2) — a
+  verbatim prefix is stripped only when the plain spelling round-trips. Two cases remain open:
+  - The `long_path` parent-rebuild fallback drops a trailing separator. A file path that Win32 rejects with
+    `ERROR_DIRECTORY` (`…\win.ini\`) therefore loads the file.
+  - A tab opened through a verbatim path over `MAX_PATH` keeps the prefix. Events from a short workspace root arrive
+    without the prefix, so they miss that tab.
+  - A path with an unpaired UTF-16 surrogate keeps the prefix on one side of the coverage check.
+
+  Fix with the same file-ID identity as the entry above.
 - [ ] **A directory alias shares an inotify descriptor with the real path** — on Linux, a tab opened through `alias/plan.md`
   where `alias` (outside the workspace) points at `A/notes`, then `A` opened as the workspace: both registrations share one
   inotify descriptor, and closing the last `alias` tab unwatches it, so `A/notes` loses live updates. Fix by keying watch
