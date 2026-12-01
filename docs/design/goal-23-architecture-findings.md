@@ -351,39 +351,22 @@ Size:
 - **Fix:** record per-surface catalogs as the pattern, fold `mod s` into `flow_copy`, and localize the hardcoded
   English at `state.rs` 2599, 3802, 3810 and `web.rs` 99-104.
 
-## A26. Replace web.rs's hand-written HTML tokenizer (Speculative)
+## A26. Replace web.rs's hand-written HTML tokenizer
 
 - **Category:** 4, 1. **Harm:** Medium. **Size:** L. **Order:** after A27.
 - **Why:** #53, #57, #58 and #63 fixed scope bugs in the tokenizer.
-- **Fix:** evaluate html5ever's tokenizer.
+- **Fix:** rewrite the preview's document rewriter on lol_html's byte-preserving handlers.
 - **Invariant risk:** High. The CSP, the sandbox and Web Preview Isolation must not weaken.
-- **Outcome (2026-12-01, wave 3 lane U):** the candidate leaves scope, recorded here with its evidence: the replacement
-  cannot keep the goal's "behaviour unchanged".
-  - Positions: html5ever 0.27.0 (the version this workspace pins) exposes tokens to a sink only as
-    `TokenSink::process_token(&mut self, token: Token, line_number: u64)` — a line number, never a byte offset — and
-    `markup5ever_rcdom` 0.3 stores no source location. The renderer's edits are source-preserving:
-    `neutralize_document_links` rewrites the `<link ...>` run in place, `build_html_raw` splices the policy meta at a
-    byte offset in the authored head, and the markdown/MDX path protects the authored range of each script (a multiline
-    script is projected out of its Markdown container before protection, and the rendered placeholder is restored with
-    that source text), so positions are its interface.
-  - Bytes: the tokens are lossy. In the probe, the authored `HREF="a&amp;b"` arrives as `local: 'href'`,
-    `value: "a&b"` — lowercased and entity-decoded — the script body arrives as several `CharacterTokens`, and
-    `</script>` and `</script >` both arrive as one `EndTag`, while the app's `script_close_ends_block` keeps them
-    distinct. The sink must also ask for raw text itself (`TokenSinkResult::RawData(ScriptData)`, as the tree builder
-    does); one that returns `Continue` gets the body tokenized as data. Nothing in the token stream carries the
-    authored spelling or an offset back.
-  - The tree-builder path rewrites the document: in the probe's round trip the doctype loses `PUBLIC "x" "y"`,
-    `<link rel=stylesheet HREF="a&amp;b">` becomes `<link rel="stylesheet" href="a&amp;b">`,
-    `<SCRIPT>…</scriPt >` becomes `<script>…</script>`, `<link\u{e9}>` gains an end tag, and `html`/`body` are implied
-    around the authored `<head>`. The authored bytes those rewrites lose are the ones
-    `makes_document_links_inert_without_editing_other_markup` and
-    `html_preserves_doctype_variants_and_inserts_csp_into_attributed_heads` pin. This does not by itself refute that an
-    adapted tree-based implementation could reproduce the CSP/prelude order
-    `installs_the_frame_prelude_after_csp_and_before_authored_scripts` checks over already-canonical bytes; the
-    evaluation's conclusion is the narrower one the probe and the registry API establish: the stock tokens carry no
-    source spans and the stock parse/serialize loses authored bytes a direct replacement would have to reproduce.
-  - Probe run: `cargo test --locked --profile ci -p mt-app --lib -- --nocapture a26_evaluation_probe` (2026-12-01; the
-    probe was removed after the run):
+- **Outcome (2026-12-01, wave 3 lane U):** Held, owner 2026-12-01: implemented on lol_html 3.0.3 (branch
+  `hold/a26-lol-html`, 0 mismatches over 282 pages), not shipped because GHSA-4mwc-7445-8xvx and
+  GHSA-6hc8-66v8-xhf6 are fixed only in unreleased 3.0.4. Re-land on lol_html ≥ 3.0.4 with the PR #107
+  review input `<svg/><script>const tag = /<link>/;</script>` as a byte-equality test.
+  - Candidate html5ever 0.27 was rejected before lol_html was chosen: the pinned version exposes tokens
+    to a sink only as `TokenSink::process_token(&mut self, token: Token, line_number: u64)` — a line
+    number, never a byte offset — `markup5ever_rcdom` 0.3 stores no source location, the tokens are lossy
+    (`HREF="a&amp;b"` arrives lowercased and entity-decoded, `</script>` and `</script >` collapse into
+    one `EndTag`), and the tree-builder round trip rewrites authored bytes. Probe run
+    (2026-12-01; the probe was removed after the run):
     ```
     the pinned bytes: "<!DOCTYPE html PUBLIC \"x\" \"y\"><head><link rel=stylesheet HREF=\"a&amp;b\"><SCRIPT>if (a < b) x</scriPt ><linké>"
     tokens (line, payload):
@@ -401,6 +384,7 @@ Size:
     round trip: "<!DOCTYPE html><html><head><link rel=\"stylesheet\" href=\"a&amp;b\"><script>if (a < b) x</script></head><body><linké></linké></body></html>"
     test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out
     ```
+
 
 ## A27. Parse preview HTML and SVG in tests
 
@@ -572,12 +556,15 @@ Size:
 - Splitting the recovery store, retirement and transaction code: it would expose the lock order.
 - One epoch type for recovery's internal counters.
 - Splitting mt-core `review.rs`.
-- Replacing `web.rs`'s hand-written HTML tokenizer with html5ever (A26): the pinned tokenizer reports no source
-  positions and its tokens are lossy, and the tree-builder round trip rewrites authored bytes; see A26's outcome.
+- Replacing `web.rs`'s hand-written HTML tokenizer with html5ever (A26): the pinned tokenizer reports no
+  source positions and its tokens are lossy, and the tree-builder round trip rewrites authored bytes;
+  lol_html 3's byte-preserving element spans are the chosen replacement instead, held for lol_html ≥ 3.0.4,
+  see A26's outcome.
 - A core consent state machine: `ConsentState` already is one.
 - Building production JSON from strings: none found.
 - Duplicated CSP: none found.
-- Splitting `ui/review.rs` or `consent.rs` by size alone.
+- Splitting `ui/review.rs` or `consent.rs` by size alone: both were split along their slices for the
+  1500-production-line limit instead (done-when 3).
 - Python Cargo.lock regex parsing: it already uses `tomllib`.
 - Splitting the cold Python tools.
 - `app.rs`, `revision_ledger.rs`, `review/revision.rs`, the credentials vault transaction and `DestructiveRequest` are

@@ -21,8 +21,9 @@ use crate::model::Provider;
 #[cfg(feature = "model-transport")]
 use crate::model::transport::{ExchangeError, PreparedModel};
 use crate::model::{
-    ConsentCapability, ConsentError, EndpointIdentity, EndpointIdentityError, ModelConfig,
-    ModelOperation, ModelRequestDisclosure, OutboundScope, RequestAuthorization,
+    ConsentCapability, ConsentError, EndpointIdentity, EndpointIdentityError, ModelCallError,
+    ModelCallFailure, ModelConfig, ModelFailureKind, ModelOperation, ModelRequestDisclosure,
+    OutboundScope, RequestAuthorization,
 };
 use crate::settings::SettingsData;
 
@@ -205,9 +206,10 @@ impl PreparedTranslation {
 
         #[cfg(not(feature = "model-transport"))]
         {
-            return Err(TranslationError::TransportUnavailable {
+            return Err(TranslationError::Call {
                 provider: self.config.provider(),
                 endpoint: self.config.endpoint().clone(),
+                error: ModelCallError::TransportUnavailable,
             });
         }
 
@@ -224,9 +226,10 @@ impl PreparedTranslation {
     pub fn test_connection(self) -> Result<(), TranslationError> {
         #[cfg(not(feature = "model-transport"))]
         {
-            return Err(TranslationError::TransportUnavailable {
+            return Err(TranslationError::Call {
                 provider: self.config.provider(),
                 endpoint: self.config.endpoint().clone(),
+                error: ModelCallError::TransportUnavailable,
             });
         }
 
@@ -239,9 +242,10 @@ impl PreparedTranslation {
     #[cfg(feature = "model-transport")]
     fn into_translator(self) -> Result<GenAiTranslator, TranslationError> {
         let model = PreparedModel::new(&self.config, self.credential.secret()).map_err(|_| {
-            TranslationError::TransportUnavailable {
+            TranslationError::Call {
                 provider: self.config.provider(),
                 endpoint: self.config.endpoint().clone(),
+                error: ModelCallError::TransportUnavailable,
             }
         })?;
         Ok(GenAiTranslator { model })
@@ -345,32 +349,10 @@ pub enum TranslationError {
         provider: Provider,
         endpoint: EndpointIdentity,
     },
-    Cancelled {
+    Call {
         provider: Provider,
         endpoint: EndpointIdentity,
-    },
-    Timeout {
-        provider: Provider,
-        endpoint: EndpointIdentity,
-    },
-    ResponseTooLarge {
-        provider: Provider,
-        endpoint: EndpointIdentity,
-        byte_size: usize,
-        limit: usize,
-    },
-    TransportUnavailable {
-        provider: Provider,
-        endpoint: EndpointIdentity,
-    },
-    RequestFailed {
-        provider: Provider,
-        endpoint: EndpointIdentity,
-        hint: &'static str,
-    },
-    MissingResponseText {
-        provider: Provider,
-        endpoint: EndpointIdentity,
+        error: ModelCallError,
     },
     InvalidTranslationResponse {
         provider: Provider,
@@ -437,50 +419,59 @@ impl fmt::Display for TranslationError {
                 "{provider} request authorization does not match Translation at {}; review and approve the current disclosure.",
                 endpoint.normalized_identity()
             ),
-            Self::Cancelled { provider, endpoint } => write!(
-                formatter,
-                "{provider} translation request to {} was cancelled.",
-                endpoint.normalized_identity()
-            ),
-            Self::Timeout { provider, endpoint } => write!(
-                formatter,
-                "{provider} translation request to {} timed out.",
-                endpoint.normalized_identity()
-            ),
-            Self::ResponseTooLarge {
+            Self::Call {
                 provider,
                 endpoint,
-                byte_size,
-                limit,
-            } => write!(
-                formatter,
-                "{provider} at {} returned {byte_size} decoded translation bytes, over the {limit}-byte response limit.",
-                endpoint.normalized_identity()
-            ),
-            Self::TransportUnavailable { provider, endpoint } => write!(
-                formatter,
-                "{provider} transport for {} could not start; verify the local TLS and network configuration.",
-                endpoint.normalized_identity()
-            ),
-            Self::RequestFailed {
-                provider,
-                endpoint,
-                hint,
-            } => write!(
-                formatter,
-                "{provider} request to {} failed: {hint}",
-                endpoint.normalized_identity()
-            ),
-            Self::MissingResponseText { provider, endpoint } => write!(
-                formatter,
-                "{provider} at {} returned no translation text; verify the model and wire format.",
-                endpoint.normalized_identity()
-            ),
+                error,
+            } => {
+                let endpoint = endpoint.normalized_identity();
+                match error {
+                    ModelCallError::Cancelled => write!(
+                        formatter,
+                        "{provider} translation request to {endpoint} was cancelled."
+                    ),
+                    ModelCallError::Timeout => write!(
+                        formatter,
+                        "{provider} translation request to {endpoint} timed out."
+                    ),
+                    ModelCallError::TransportUnavailable => write!(
+                        formatter,
+                        "{provider} transport for {endpoint} could not start; verify the local TLS and network configuration."
+                    ),
+                    ModelCallError::RequestFailed { hint } => write!(
+                        formatter,
+                        "{provider} request to {endpoint} failed: {hint}"
+                    ),
+                    ModelCallError::MissingResponseText => write!(
+                        formatter,
+                        "{provider} at {endpoint} returned no translation text; verify the model and wire format."
+                    ),
+                    ModelCallError::ResponseTooLarge { byte_size, limit } => write!(
+                        formatter,
+                        "{provider} at {endpoint} returned {byte_size} decoded translation bytes, over the {limit}-byte response limit."
+                    ),
+                }
+            }
             Self::InvalidTranslationResponse { provider, endpoint } => write!(
                 formatter,
                 "{provider} at {} returned an invalid translation response; verify the model and wire format.",
                 endpoint.normalized_identity()
             ),
+        }
+    }
+}
+
+impl ModelCallFailure for TranslationError {
+    fn failure_kind(&self) -> Option<ModelFailureKind> {
+        match self {
+            Self::CredentialAccess { .. }
+            | Self::MissingCredential { .. }
+            | Self::NoAvailableCredential => Some(ModelFailureKind::Credential),
+            Self::UnsupportedConfiguredProvider
+            | Self::InvalidEndpoint { .. }
+            | Self::InvalidTranslationResponse { .. } => Some(ModelFailureKind::Provider),
+            Self::Call { error, .. } => error.failure_kind(),
+            _ => None,
         }
     }
 }
@@ -500,27 +491,19 @@ fn translation_exchange_error(
     provider: Provider,
     endpoint: EndpointIdentity,
 ) -> TranslationError {
+    let call = |error| TranslationError::Call {
+        provider,
+        endpoint: endpoint.clone(),
+        error,
+    };
     match error {
-        ExchangeError::Cancelled => TranslationError::Cancelled { provider, endpoint },
-        ExchangeError::Timeout => TranslationError::Timeout { provider, endpoint },
-        ExchangeError::TransportUnavailable => {
-            TranslationError::TransportUnavailable { provider, endpoint }
-        }
-        ExchangeError::RequestFailed { hint } => TranslationError::RequestFailed {
-            provider,
-            endpoint,
-            hint,
-        },
-        ExchangeError::MissingResponseText => {
-            TranslationError::MissingResponseText { provider, endpoint }
-        }
+        ExchangeError::Cancelled => call(ModelCallError::Cancelled),
+        ExchangeError::Timeout => call(ModelCallError::Timeout),
+        ExchangeError::TransportUnavailable => call(ModelCallError::TransportUnavailable),
+        ExchangeError::RequestFailed { hint } => call(ModelCallError::RequestFailed { hint }),
+        ExchangeError::MissingResponseText => call(ModelCallError::MissingResponseText),
         ExchangeError::ResponseTooLarge { byte_size, limit } => {
-            TranslationError::ResponseTooLarge {
-                provider,
-                endpoint,
-                byte_size,
-                limit,
-            }
+            call(ModelCallError::ResponseTooLarge { byte_size, limit })
         }
         ExchangeError::MalformedResponse => {
             TranslationError::InvalidTranslationResponse { provider, endpoint }
@@ -1277,7 +1260,10 @@ mod tests {
         trigger.join().unwrap();
         assert!(matches!(
             error.downcast_ref::<TranslationError>(),
-            Some(TranslationError::Cancelled { .. })
+            Some(TranslationError::Call {
+                error: ModelCallError::Cancelled,
+                ..
+            })
         ));
     }
 
@@ -1300,7 +1286,10 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             error.downcast_ref::<TranslationError>(),
-            Some(TranslationError::Timeout { .. })
+            Some(TranslationError::Call {
+                error: ModelCallError::Timeout,
+                ..
+            })
         ));
     }
 
@@ -1332,8 +1321,64 @@ mod tests {
         assert!(requests.recv_timeout(Duration::from_secs(5)).is_ok());
         assert!(matches!(
             error.downcast_ref::<TranslationError>(),
-            Some(TranslationError::ResponseTooLarge { .. })
+            Some(TranslationError::Call {
+                error: ModelCallError::ResponseTooLarge { .. },
+                ..
+            })
         ));
+    }
+
+    #[test]
+    fn every_shared_delivery_kind_keeps_its_translation_copy() {
+        let provider = Provider::OpenAiChat;
+        let endpoint = EndpointIdentity::parse(provider, Some("http://127.0.0.1:1/v1/")).unwrap();
+        let identity = endpoint.normalized_identity();
+        let call = |error| TranslationError::Call {
+            provider,
+            endpoint: endpoint.clone(),
+            error,
+        };
+        for (error, expected) in [
+            (
+                ModelCallError::Cancelled,
+                format!("{provider} translation request to {identity} was cancelled."),
+            ),
+            (
+                ModelCallError::Timeout,
+                format!("{provider} translation request to {identity} timed out."),
+            ),
+            (
+                ModelCallError::TransportUnavailable,
+                format!(
+                    "{provider} transport for {identity} could not start; verify the local TLS and network configuration."
+                ),
+            ),
+            (
+                ModelCallError::RequestFailed {
+                    hint: "the endpoint rejected the request",
+                },
+                format!(
+                    "{provider} request to {identity} failed: the endpoint rejected the request"
+                ),
+            ),
+            (
+                ModelCallError::MissingResponseText,
+                format!(
+                    "{provider} at {identity} returned no translation text; verify the model and wire format."
+                ),
+            ),
+            (
+                ModelCallError::ResponseTooLarge {
+                    byte_size: 10,
+                    limit: 4,
+                },
+                format!(
+                    "{provider} at {identity} returned 10 decoded translation bytes, over the 4-byte response limit."
+                ),
+            ),
+        ] {
+            assert_eq!(call(error).to_string(), expected);
+        }
     }
 }
 
@@ -1366,7 +1411,10 @@ mod ablation_tests {
         };
         assert!(matches!(
             error,
-            TranslationError::TransportUnavailable { .. }
+            TranslationError::Call {
+                error: ModelCallError::TransportUnavailable,
+                ..
+            }
         ));
     }
 }

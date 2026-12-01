@@ -6,6 +6,70 @@
 
 use super::*;
 
+/// Where one outbound item came from, for the consent card to name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutboundOrigin {
+    /// The reviewed document itself.
+    Document,
+    /// The selected part of the reviewed document, alone.
+    Selection,
+    /// One named Effective Agent Context source.
+    NamedSource,
+    /// One Agent Skill package file, whose own reason travels with it.
+    PackageFile,
+    /// A file the package would normally include but does not send.
+    Omission,
+    /// A resolved Effective Agent Context source that is not in the scope.
+    ExcludedSource,
+    /// The Review a Revision request carries as context.
+    ReviewContext,
+    /// The clarification answers a Revision request carries.
+    Answers,
+}
+
+/// One item of a consent's outbound manifest: what leaves the device, why, and
+/// its own bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutboundItem {
+    pub origin: OutboundOrigin,
+    /// The item's path, relative to the workspace root when it is inside it.
+    /// `None` for an item that is not a file (a request's framing).
+    pub path: Option<String>,
+    /// The package's own inclusion reason, when the item has one.
+    pub reason: Option<String>,
+    /// The item's own byte size.
+    pub bytes: u64,
+    /// Whether the raw content crosses the boundary. False for a package entry
+    /// that leaves as path, size and hash only.
+    pub content_leaves: bool,
+}
+
+/// What one waiting consent discloses: the structured disclosure the send will
+/// be bound to, plus the manifest the card's rows are built from.
+///
+/// Built where the request is bound and from the same objects that will
+/// authorize the send, so no number on the card is summarized or estimated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutboundConsent {
+    pub disclosure: ModelRequestDisclosure,
+    /// What leaves and why, in display order.
+    pub items: Vec<OutboundItem>,
+    /// Normally in-scope items that do not leave, in display order.
+    pub stays: Vec<OutboundItem>,
+}
+
+/// The outbound scope a waiting Review consent can be rebound to: the spec's
+/// `Selection · Document · Document + context`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewScopeChoice {
+    /// Only the source selection captured when the Review was prepared.
+    Selection,
+    /// The whole document (or Agent Skill package).
+    Document,
+    /// The whole document with its selected Effective Agent Context sources.
+    DocumentWithContext,
+}
+
 /// The values a manifest projection reads from application state: where a
 /// path is displayed from, and which Effective Agent Context is resolved and
 /// selected. Borrowed, so a projection clones nothing it does not emit.

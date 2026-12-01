@@ -414,9 +414,19 @@ mod tests {
                 request_animation_frame(|_| {}).await;
             }
         });
+        let again_state = state.clone();
         view()
             .test_id("watcher-issue")
             .child(text(move || shown.get()))
+            .child(
+                view()
+                    .test_id("watcher-issue-drain")
+                    .on_press(move |_: &PressEvent| {
+                        again_state.disk_tick();
+                        shown.set(SharedString::from("drained again"));
+                    })
+                    .child(text(|| "Drain again")),
+            )
     }
 
     #[test]
@@ -426,8 +436,10 @@ mod tests {
         app.wait_for("text:/File watcher could not/")
             .expect("a failed root watch is recorded as a diagnostic");
         // The app stays usable: a drain with no watch is a no-op.
-        app.wait(std::time::Duration::from_millis(600))
-            .expect("the app keeps running");
+        app.press("id:watcher-issue-drain")
+            .expect("drain again with no watch");
+        app.wait_for("text:drained again")
+            .expect("the next drain ran to completion");
     }
 
     /// A probe that opens one document outside any workspace, renders how many
@@ -750,7 +762,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "the viewport keeps its place instead of revealing the caret: {shown:?}"
             );
-            app.wait(std::time::Duration::from_millis(25))
+            app.next_frame(std::time::Duration::from_millis(25))
                 .expect("the probe keeps running");
         }
     }
@@ -875,7 +887,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "the wrapped viewport keeps its place instead of revealing the caret: {shown:?}"
             );
-            app.wait(std::time::Duration::from_millis(25))
+            app.next_frame(std::time::Duration::from_millis(25))
                 .expect("the probe keeps running");
         }
     }

@@ -34,8 +34,8 @@ use mt_core::{
         self, FileStamp, LoadedFile, Newline, SaveAuthorization, SaveError, SourceIdentity,
     },
     model::{
-        ConsentCapability, ConsentDecision, ModelRequestDisclosure, OutboundScope,
-        OutboundScopeKind,
+        ConsentCapability, ConsentDecision, ModelCallError, ModelCallFailure, ModelFailureKind,
+        ModelRequestDisclosure, OutboundScope, OutboundScopeKind,
     },
     recovery::{
         CheckpointSchedule, RecoveredRecord, RecoveryCheckpoint, RecoveryKey, RecoveryMetadata,
@@ -48,7 +48,7 @@ use mt_core::{
         provider::{
             PreparedDocumentReviewRequest, PreparedReview, PreparedRevisionRequest,
             REVISION_REQUEST_TIMEOUT, ReviewError, ReviewLanguage, RevisionAnswer, RevisionAnswers,
-            RevisionError, RevisionExecutionError,
+            RevisionExecutionError,
         },
         revision::{ChangeId, RevisionProposal},
     },
@@ -80,6 +80,7 @@ pub(crate) mod drop;
 pub(crate) mod flow_copy;
 mod focus;
 mod guard;
+mod guard_types;
 mod layer;
 mod manifest;
 mod notices;
@@ -94,13 +95,28 @@ mod translation;
 mod view;
 mod workspace;
 
+pub(crate) use guard_types::SaveAsOutcome;
+pub use guard_types::{GuardChoice, GuardKind, GuardRequest};
 pub(crate) use layer::ClosedLayer;
+pub use manifest::{OutboundConsent, OutboundItem, OutboundOrigin, ReviewScopeChoice};
 #[cfg(test)]
 pub(crate) use request::RequestPhase;
 pub(crate) use request::{PendingConsent, RequestKind, RequestSlot, Ticket, TicketSlot};
-pub(crate) use revision::RevisionDecisions;
+pub(crate) use review::ReviewSessionSnapshot;
+pub use review::{
+    ReviewFailure, ReviewFindingView, ReviewQuestionView, ReviewSection, ReviewUnavailable,
+    ReviewView,
+};
+pub(crate) use revision::{RevisionContext, RevisionDecisions, RevisionSession};
+pub use revision::{RevisionHunkView, RevisionQuestionView};
 use revision_ledger::{LedgerRefusal, RevisionLedger};
-pub(crate) use view::FieldSurface;
+pub(crate) use translation::PendingTranslation;
+#[cfg(any(test, feature = "test-vault"))]
+pub use translation::translation_superseded;
+pub(crate) use view::{FieldSurface, TrackCurve, TrackTween};
+#[cfg(any(test, feature = "test-vault"))]
+pub use workspace::search_superseded;
+pub use workspace::{SearchHit, language_for_path};
 
 static FIRST_LAUNCH_CHECKED: AtomicBool = AtomicBool::new(false);
 
@@ -110,41 +126,6 @@ static FIRST_LAUNCH_CHECKED: AtomicBool = AtomicBool::new(false);
 #[cfg(any(test, feature = "test-vault"))]
 pub(crate) fn reset_first_launch_check() {
     FIRST_LAUNCH_CHECKED.store(false, std::sync::atomic::Ordering::Relaxed);
-}
-
-#[cfg(any(test, feature = "test-vault"))]
-static SUPERSEDED_SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// How many search answers were dropped because a newer request took the
-/// slot. A superseded answer writes nothing, so only this tells a test that
-/// the stale walk actually came back.
-#[cfg(any(test, feature = "test-vault"))]
-pub fn search_superseded() -> usize {
-    SUPERSEDED_SEARCHES.load(Ordering::Acquire)
-}
-
-#[cfg(any(test, feature = "test-vault"))]
-pub(crate) fn note_superseded_search() {
-    SUPERSEDED_SEARCHES.fetch_add(1, Ordering::Release);
-}
-
-#[cfg(any(test, feature = "test-vault"))]
-static SUPERSEDED_TRANSLATIONS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-/// How many successful translation answers were dropped because their
-/// request was withdrawn while the model worked. A superseded answer writes
-/// nothing, so only this tells a test that the late answer actually came
-/// back; a failed one writes nothing whether or not the request was
-/// withdrawn and is not counted.
-#[cfg(any(test, feature = "test-vault"))]
-pub fn translation_superseded() -> usize {
-    SUPERSEDED_TRANSLATIONS.load(Ordering::Acquire)
-}
-
-#[cfg(any(test, feature = "test-vault"))]
-pub(crate) fn note_superseded_translation() {
-    SUPERSEDED_TRANSLATIONS.fetch_add(1, Ordering::Release);
 }
 
 /// The three stops on the document's view track.
@@ -593,262 +574,6 @@ pub struct AppState {
     next_id: Rc<Cell<u64>>,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum TrackCurve {
-    Camera,
-    Rail,
-    Fade,
-}
-
-impl TrackCurve {
-    fn duration(self) -> f32 {
-        match self {
-            Self::Camera => motion::CAMERA_MS,
-            Self::Rail => motion::RAIL_WIDEN_MS,
-            Self::Fade => motion::REDUCED_CROSSFADE_MS,
-        }
-    }
-
-    fn progress(self, elapsed_ms: f32) -> f32 {
-        match self {
-            Self::Camera => motion::camera_progress(elapsed_ms),
-            Self::Rail => {
-                static CURVE: LazyLock<Vec<f32>> = LazyLock::new(|| {
-                    sample_easing(motion::EASE_OUT, motion::RAIL_WIDEN_MS as usize + 1)
-                });
-                let index = elapsed_ms.floor() as usize;
-                let fraction = elapsed_ms - index as f32;
-                CURVE[index] + (CURVE[index + 1] - CURVE[index]) * fraction
-            }
-            Self::Fade => elapsed_ms / self.duration(),
-        }
-    }
-}
-
-/// A track's ticket is owned by its surface; a retarget reads the last
-/// published ratio, and a pending frame from the old target cannot write it.
-#[derive(Clone)]
-pub(crate) struct TrackTween(TicketSlot);
-
-impl Default for TrackTween {
-    fn default() -> Self {
-        Self(TicketSlot::new())
-    }
-}
-
-impl TrackTween {
-    fn cancel(&self) -> Ticket {
-        self.0.supersede()
-    }
-
-    pub(crate) fn set_now(&self, value: Signal<f32>, target: f32) {
-        self.cancel();
-        value.set(target.clamp(0.0, 1.0));
-    }
-
-    pub(crate) fn to(&self, owner: Owner, value: Signal<f32>, target: f32, curve: TrackCurve) {
-        let generation = self.cancel();
-        let from = value.get_untracked();
-        if (!matches!(curve, TrackCurve::Fade) && motion::reduced_motion()) || from == target {
-            value.set(target);
-            return;
-        }
-        TrackFrames {
-            owner,
-            tween: self.clone(),
-            generation,
-            value,
-            from,
-            target,
-            curve,
-            start: nsh_core::time::now(),
-        }
-        .next();
-    }
-}
-
-struct TrackFrames {
-    owner: Owner,
-    tween: TrackTween,
-    generation: Ticket,
-    value: Signal<f32>,
-    from: f32,
-    target: f32,
-    curve: TrackCurve,
-    start: nsh_core::time::Instant,
-}
-
-impl TrackFrames {
-    fn next(self) {
-        let owner = self.owner;
-        owner.run(|| {
-            request_animation_frame(move |at| {
-                if !self.tween.0.accepts(self.generation) {
-                    return;
-                }
-                let elapsed = at.saturating_duration_since(self.start).as_secs_f32() * 1000.0;
-                if elapsed >= self.curve.duration() {
-                    self.value.set(self.target);
-                } else {
-                    let progress = self.curve.progress(elapsed).clamp(0.0, 1.0);
-                    self.value
-                        .set(self.from + (self.target - self.from) * progress);
-                    self.next();
-                }
-            });
-        });
-    }
-}
-
-/// One clarification answer bound to a signal the panel edits.
-#[derive(Clone, PartialEq)]
-pub struct RevisionQuestionView {
-    pub ordinal: usize,
-    pub question: String,
-    pub priority: String,
-    pub answer: Signal<String>,
-}
-
-/// One proposed edit (or group of edits sharing a change id) for diff review.
-#[derive(Clone, PartialEq)]
-pub struct RevisionHunkView {
-    pub ordinal: usize,
-    pub change_id: u32,
-    pub rationale: String,
-    pub before: String,
-    pub after: String,
-    pub accepted: Signal<bool>,
-}
-
-/// One destructive decision the guard is asking about (`ui::notices`).
-#[derive(Clone, PartialEq)]
-pub struct GuardRequest {
-    pub kind: GuardKind,
-    pub choice: Signal<GuardChoice>,
-    /// A save is going on: the guard's controls wait for it.
-    pub busy: Signal<bool>,
-    /// Why the guard is still up (a save that could not finish).
-    pub notice: Signal<Option<SharedString>>,
-    /// The disk version an Overwrite confirmation is bound to, captured when
-    /// the card opened; the commit refuses if the disk no longer matches it.
-    pub overwrite: Option<SaveAuthorization>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum GuardKind {
-    CloseTab(u64),
-    QuitApp,
-    ReloadFromDisk(u64),
-    OverwriteDisk(u64),
-}
-
-impl GuardKind {
-    /// The card's controls, in the order it draws them (`ui::notices`).
-    pub fn choices(self) -> &'static [GuardChoice] {
-        match self {
-            GuardKind::CloseTab(_) | GuardKind::QuitApp => {
-                &[GuardChoice::Save, GuardChoice::Discard, GuardChoice::Cancel]
-            }
-            GuardKind::ReloadFromDisk(_) | GuardKind::OverwriteDisk(_) => {
-                &[GuardChoice::Confirm, GuardChoice::Cancel]
-            }
-        }
-    }
-
-    /// The control the keyboard starts on: Cancelling is the default, so the
-    /// destructive choice is never one Enter away from the open.
-    fn default_choice(self) -> GuardChoice {
-        self.choices()
-            .last()
-            .copied()
-            .unwrap_or(GuardChoice::Cancel)
-    }
-}
-
-/// One control of the guard's card: the decision its press takes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum GuardChoice {
-    /// Save, then close (the close and quit guards offer it).
-    Save,
-    /// Close without saving.
-    Discard,
-    /// Take the guard back; nothing changes.
-    Cancel,
-    /// The card's own action: reload from disk, or overwrite it.
-    Confirm,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-enum SaveAsOutcome {
-    Saved(u64),
-    Cancelled,
-    Failed(SharedString),
-}
-
-/// Where one outbound item came from, for the consent card to name it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OutboundOrigin {
-    /// The reviewed document itself.
-    Document,
-    /// The selected part of the reviewed document, alone.
-    Selection,
-    /// One named Effective Agent Context source.
-    NamedSource,
-    /// One Agent Skill package file, whose own reason travels with it.
-    PackageFile,
-    /// A file the package would normally include but does not send.
-    Omission,
-    /// A resolved Effective Agent Context source that is not in the scope.
-    ExcludedSource,
-    /// The Review a Revision request carries as context.
-    ReviewContext,
-    /// The clarification answers a Revision request carries.
-    Answers,
-}
-
-/// One item of a consent's outbound manifest: what leaves the device, why, and
-/// its own bytes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OutboundItem {
-    pub origin: OutboundOrigin,
-    /// The item's path, relative to the workspace root when it is inside it.
-    /// `None` for an item that is not a file (a request's framing).
-    pub path: Option<String>,
-    /// The package's own inclusion reason, when the item has one.
-    pub reason: Option<String>,
-    /// The item's own byte size.
-    pub bytes: u64,
-    /// Whether the raw content crosses the boundary. False for a package entry
-    /// that leaves as path, size and hash only.
-    pub content_leaves: bool,
-}
-
-/// What one waiting consent discloses: the structured disclosure the send will
-/// be bound to, plus the manifest the card's rows are built from.
-///
-/// Built where the request is bound and from the same objects that will
-/// authorize the send, so no number on the card is summarized or estimated.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OutboundConsent {
-    pub disclosure: ModelRequestDisclosure,
-    /// What leaves and why, in display order.
-    pub items: Vec<OutboundItem>,
-    /// Normally in-scope items that do not leave, in display order.
-    pub stays: Vec<OutboundItem>,
-}
-
-/// The outbound scope a waiting Review consent can be rebound to: the spec's
-/// `Selection · Document · Document + context`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReviewScopeChoice {
-    /// Only the source selection captured when the Review was prepared.
-    Selection,
-    /// The whole document (or Agent Skill package).
-    Document,
-    /// The whole document with its selected Effective Agent Context sources.
-    DocumentWithContext,
-}
-
 /// The source editor's primary selection in the editor's own coordinates:
 /// a line from 0 and a column in UTF-16 code units, from where it started
 /// (`anchor`) to where the caret is (`head`).
@@ -909,84 +634,11 @@ fn line_bounds(text: &str, start: usize) -> (usize, Option<usize>) {
     }
 }
 
-/// Immutable inputs retained after a successful Review for a later Revision.
-#[derive(Clone)]
-struct RevisionContext {
-    tab_id: u64,
-    /// The tab's source revision the Review read: once the text moves on,
-    /// the Review no longer describes it and no Revision is prepared from it.
-    revision: u64,
-    request: ReviewRequest,
-    output: ReviewModelOutput,
-    language: ReviewLanguage,
-}
-
 /// The tab and source state a prepared Review belongs to.
 #[derive(Clone, Copy)]
 pub(crate) struct ReviewOrigin {
     tab_id: u64,
     snapshot: SourceSnapshot,
-}
-
-/// A Translation prepared and disclosed, waiting for its hold-to-send.
-struct PendingTranslation {
-    prepared: PreparedTranslationRequest,
-    origin: ReviewOrigin,
-    target: String,
-}
-
-/// Everything a preparing Review parks: the result on screen, the binding it
-/// was answered under, the selection scope it was prepared with, and the
-/// Revision built from it. [`AppState::cancel_review`] puts it all back.
-struct ReviewSessionSnapshot {
-    view: Option<ReviewView>,
-    binding: Option<ReviewOrigin>,
-    selection: Option<(usize, usize)>,
-}
-
-/// One tab's Revision session: what its Review produced and everything that
-/// followed — the frozen output, the answers, the live proposal and its
-/// status, and the decision stack with the reading position. The shown
-/// signals are the active tab's copy; a tab switch swaps it, and a background
-/// tab's answer writes the store without touching what is on screen.
-#[derive(Clone, Default)]
-struct RevisionSession {
-    context: Option<RevisionContext>,
-    ledger: Option<RevisionLedger>,
-    decisions: RevisionDecisions,
-    not_applied: usize,
-    questions: Vec<RevisionQuestionView>,
-    hunks: Vec<RevisionHunkView>,
-    status: Option<SharedString>,
-    status_error: bool,
-}
-
-/// A Review result reduced to the strings the panel shows.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ReviewView {
-    pub status: String,
-    pub diagnostic: Option<String>,
-    pub sections: Vec<ReviewSection>,
-    pub findings: Vec<String>,
-    pub questions: Vec<String>,
-    /// Whether the source moved on after this result: the field says so, and
-    /// the column keeps only the afterimage.
-    pub stale: bool,
-    /// The findings with their anchors intact: the field writes their line
-    /// ranges and the column lights the anchored words.
-    pub findings_anchored: Vec<ReviewFindingView>,
-    /// The questions with priority and impact kept apart: the field orders
-    /// them and shows one at a time.
-    pub questions_detail: Vec<ReviewQuestionView>,
-    /// The tab this result belongs to; the column lights findings only in
-    /// that tab's text.
-    pub tab_id: Option<u64>,
-    /// Why the review failed, when it did: the field writes the plain
-    /// diagnostic line the spec asks for.
-    pub failure: Option<ReviewFailure>,
-    /// Whether the reviewed Agent Skill package omitted a normally in-scope
-    /// supporting file: the result is labelled partial, never complete.
-    pub partial: bool,
 }
 
 /// A request to align one source line with the column's reading position.
@@ -1002,62 +654,6 @@ pub struct DocumentFocus {
     /// Bumped by every request, so asking again for the same line levels it
     /// again.
     pub request: u64,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReviewSection {
-    pub title: String,
-    pub items: Vec<String>,
-}
-
-/// One grounded finding as the review field and the document's light need it.
-///
-/// `stated` decides where the light is: a stated finding makes the anchored
-/// glyphs themselves emit, an inferred one makes the air beside them. The
-/// location is the model's anchor as the core resolved it, so neither surface
-/// can invent a source position.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReviewFindingView {
-    pub stated: bool,
-    pub text: String,
-    pub location: Option<SourceLocation>,
-}
-
-/// One clarification question with its priority and impact kept apart.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReviewQuestionView {
-    pub priority: ClarificationPriority,
-    pub question: String,
-    pub impact: Option<String>,
-}
-
-/// Why Review could not be prepared, so nothing left the device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewUnavailable {
-    /// No model provider or credential is configured.
-    NotSetUp,
-    /// The document or its context cannot form a review request.
-    Unpreparable,
-}
-
-/// Why a sent Review produced no result, as the field's copy names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewFailure {
-    /// The provider did not answer in time.
-    Timeout,
-    /// The answer could not be read as a review.
-    Malformed,
-    /// The wait was cancelled; nothing changed.
-    Cancelled,
-    /// Anything else, shown with the localized status and the detail.
-    Other,
-}
-
-/// One content-search row.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SearchHit {
-    pub path: PathBuf,
-    pub label: String,
 }
 
 impl AppState {
@@ -1418,38 +1014,6 @@ fn restore_editor_anchor(
 /// current directory, as `MARKTURBO_OPEN=notes` names one.
 fn absolute_path(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
-}
-
-/// The editor language for a path, by extension.
-pub fn language_for_path(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "md" | "markdown" => "markdown",
-        "mdx" => "markdown",
-        "rs" => "rust",
-        "toml" => "toml",
-        "json" => "json",
-        "yaml" | "yml" => "yaml",
-        "ts" => "typescript",
-        "tsx" => "tsx",
-        "js" | "jsx" => "javascript",
-        "py" => "python",
-        "sh" | "bash" => "shell",
-        "html" => "html",
-        "css" => "css",
-        "go" => "go",
-        "c" => "c",
-        "cpp" | "cc" | "hpp" => "cpp",
-        "java" => "java",
-        "sql" => "sql",
-        "diff" | "patch" => "diff",
-        _ => "plain",
-    }
 }
 
 /// What the last local focus move handed the keyboard to, for the lib tests:

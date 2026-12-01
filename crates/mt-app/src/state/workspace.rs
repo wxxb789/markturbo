@@ -3,6 +3,60 @@
 
 use super::*;
 
+#[cfg(any(test, feature = "test-vault"))]
+static SUPERSEDED_SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many search answers were dropped because a newer request took the
+/// slot. A superseded answer writes nothing, so only this tells a test that
+/// the stale walk actually came back.
+#[cfg(any(test, feature = "test-vault"))]
+pub fn search_superseded() -> usize {
+    SUPERSEDED_SEARCHES.load(Ordering::Acquire)
+}
+
+#[cfg(any(test, feature = "test-vault"))]
+pub(crate) fn note_superseded_search() {
+    SUPERSEDED_SEARCHES.fetch_add(1, Ordering::Release);
+}
+
+/// One content-search row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchHit {
+    pub path: PathBuf,
+    pub label: String,
+}
+
+pub fn language_for_path(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "md" | "markdown" => "markdown",
+        "mdx" => "markdown",
+        "rs" => "rust",
+        "toml" => "toml",
+        "json" => "json",
+        "yaml" | "yml" => "yaml",
+        "ts" => "typescript",
+        "tsx" => "tsx",
+        "js" | "jsx" => "javascript",
+        "py" => "python",
+        "sh" | "bash" => "shell",
+        "html" => "html",
+        "css" => "css",
+        "go" => "go",
+        "c" => "c",
+        "cpp" | "cc" | "hpp" => "cpp",
+        "java" => "java",
+        "sql" => "sql",
+        "diff" | "patch" => "diff",
+        _ => "plain",
+    }
+}
+
 impl AppState {
     /// The walk runs off the UI thread; each open carries a request token,
     /// and only the latest may commit.

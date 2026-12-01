@@ -31,8 +31,9 @@ use crate::model::AgentSkillSendError;
 use crate::model::Provider;
 use crate::model::{
     AgentSkillOmission, AgentSkillRequest, AgentSkillRequestEntry, ConsentCapability, ConsentError,
-    EndpointIdentity, EndpointIdentityError, ModelConfig, ModelOperation, ModelRequestDisclosure,
-    OutboundScope, RequestAuthorization, RevisionRequestBinding,
+    EndpointIdentity, EndpointIdentityError, ModelCallError, ModelCallFailure, ModelConfig,
+    ModelFailureKind, ModelOperation, ModelRequestDisclosure, OutboundScope, RequestAuthorization,
+    RevisionRequestBinding,
 };
 use crate::settings::SettingsData;
 
@@ -250,13 +251,8 @@ pub enum RevisionError {
     ConsentRejected,
     ConsentConsumed,
     ConsentMismatch,
-    Cancelled,
-    Timeout,
-    TransportUnavailable,
-    RequestFailed { hint: &'static str },
-    MissingResponseText,
+    Call(ModelCallError),
     RequestTooLarge,
-    ResponseTooLarge,
     MalformedResponse,
     ProposalRejected,
 }
@@ -608,11 +604,10 @@ impl PreparedReview {
 
     #[cfg(feature = "model-transport")]
     fn into_model(self) -> Result<PreparedModel, ReviewError> {
-        PreparedModel::new(&self.config, self.credential.secret()).map_err(|_| {
-            ReviewError::TransportUnavailable {
-                provider: self.provider(),
-                endpoint: self.endpoint().clone(),
-            }
+        PreparedModel::new(&self.config, self.credential.secret()).map_err(|_| ReviewError::Call {
+            provider: self.provider(),
+            endpoint: self.endpoint().clone(),
+            error: ModelCallError::TransportUnavailable,
         })
     }
 }
@@ -844,21 +839,21 @@ impl PreparedDocumentReviewRequest {
             ));
         }
         if cancelled.load(Ordering::Acquire) {
-            return Err(ReviewExecutionError::new(ReviewError::Cancelled {
+            return Err(ReviewExecutionError::new(ReviewError::Call {
                 provider: prepared.provider(),
                 endpoint: prepared.endpoint().clone(),
+                error: ModelCallError::Cancelled,
             }));
         }
         if let Some(agent_skill_request) = agent_skill_request {
             #[cfg(not(feature = "model-transport"))]
             {
                 let _ = (agent_skill_request, authorization, cancelled, timeout);
-                return Err(ReviewExecutionError::new(
-                    ReviewError::TransportUnavailable {
-                        provider: prepared.provider(),
-                        endpoint: prepared.endpoint().clone(),
-                    },
-                ));
+                return Err(ReviewExecutionError::new(ReviewError::Call {
+                    provider: prepared.provider(),
+                    endpoint: prepared.endpoint().clone(),
+                    error: ModelCallError::TransportUnavailable,
+                }));
             }
             #[cfg(feature = "model-transport")]
             {
@@ -884,12 +879,11 @@ impl PreparedDocumentReviewRequest {
         #[cfg(not(feature = "model-transport"))]
         {
             let _ = (payload, cancelled, timeout);
-            return Err(ReviewExecutionError::new(
-                ReviewError::TransportUnavailable {
-                    provider: prepared.provider(),
-                    endpoint: prepared.endpoint().clone(),
-                },
-            ));
+            return Err(ReviewExecutionError::new(ReviewError::Call {
+                provider: prepared.provider(),
+                endpoint: prepared.endpoint().clone(),
+                error: ModelCallError::TransportUnavailable,
+            }));
         }
         #[cfg(feature = "model-transport")]
         {
@@ -968,32 +962,10 @@ pub enum ReviewError {
         byte_size: usize,
         limit: usize,
     },
-    ResponseTooLarge {
-        byte_size: usize,
-        limit: usize,
+    Call {
         provider: Provider,
         endpoint: EndpointIdentity,
-    },
-    Cancelled {
-        provider: Provider,
-        endpoint: EndpointIdentity,
-    },
-    Timeout {
-        provider: Provider,
-        endpoint: EndpointIdentity,
-    },
-    TransportUnavailable {
-        provider: Provider,
-        endpoint: EndpointIdentity,
-    },
-    RequestFailed {
-        provider: Provider,
-        endpoint: EndpointIdentity,
-        hint: &'static str,
-    },
-    MissingResponseText {
-        provider: Provider,
-        endpoint: EndpointIdentity,
+        error: ModelCallError,
     },
     MalformedResponse {
         provider: Provider,
@@ -1018,13 +990,23 @@ impl ReviewError {
             Self::AuthorizationMismatch { .. } => "authorization_mismatch",
             Self::InvalidRequest { .. } => "invalid_request",
             Self::RequestTooLarge { .. } => "request_too_large",
-            Self::ResponseTooLarge { .. } => "response_too_large",
-            Self::Cancelled { .. } => "cancelled",
-            Self::Timeout { .. } => "timeout",
-            Self::TransportUnavailable { .. } => "transport_unavailable",
-            Self::RequestFailed { .. } => "request_failed",
-            Self::MissingResponseText { .. } => "missing_response_text",
+            Self::Call { error, .. } => error.code(),
             Self::MalformedResponse { .. } => "malformed_response",
+        }
+    }
+}
+
+impl ModelCallFailure for ReviewError {
+    fn failure_kind(&self) -> Option<ModelFailureKind> {
+        match self {
+            Self::CredentialAccess { .. }
+            | Self::MissingCredential { .. }
+            | Self::NoAvailableCredential => Some(ModelFailureKind::Credential),
+            Self::UnsupportedConfiguredProvider
+            | Self::InvalidEndpoint { .. }
+            | Self::MalformedResponse { .. } => Some(ModelFailureKind::Provider),
+            Self::Call { error, .. } => error.failure_kind(),
+            _ => None,
         }
     }
 }
@@ -1098,45 +1080,39 @@ impl fmt::Display for ReviewError {
                 formatter,
                 "Review request is {byte_size} bytes, over the {limit}-byte request limit; narrow the source scope.",
             ),
-            Self::ResponseTooLarge {
-                byte_size,
-                limit,
+            Self::Call {
                 provider,
                 endpoint,
-            } => write!(
-                formatter,
-                "{provider} at {} returned {byte_size} decoded Review bytes, over the {limit}-byte response limit.",
-                endpoint.normalized_identity()
-            ),
-            Self::Cancelled { provider, endpoint } => write!(
-                formatter,
-                "{provider} Review request to {} was cancelled.",
-                endpoint.normalized_identity()
-            ),
-            Self::Timeout { provider, endpoint } => write!(
-                formatter,
-                "{provider} Review request to {} timed out.",
-                endpoint.normalized_identity()
-            ),
-            Self::TransportUnavailable { provider, endpoint } => write!(
-                formatter,
-                "{provider} Review transport for {} could not start; verify the local TLS and network configuration.",
-                endpoint.normalized_identity()
-            ),
-            Self::RequestFailed {
-                provider,
-                endpoint,
-                hint,
-            } => write!(
-                formatter,
-                "{provider} Review request to {} failed: {hint}",
-                endpoint.normalized_identity()
-            ),
-            Self::MissingResponseText { provider, endpoint } => write!(
-                formatter,
-                "{provider} at {} returned no Review text; verify the model and wire format.",
-                endpoint.normalized_identity()
-            ),
+                error,
+            } => {
+                let endpoint = endpoint.normalized_identity();
+                match error {
+                    ModelCallError::Cancelled => write!(
+                        formatter,
+                        "{provider} Review request to {endpoint} was cancelled."
+                    ),
+                    ModelCallError::Timeout => write!(
+                        formatter,
+                        "{provider} Review request to {endpoint} timed out."
+                    ),
+                    ModelCallError::TransportUnavailable => write!(
+                        formatter,
+                        "{provider} Review transport for {endpoint} could not start; verify the local TLS and network configuration."
+                    ),
+                    ModelCallError::RequestFailed { hint } => write!(
+                        formatter,
+                        "{provider} Review request to {endpoint} failed: {hint}"
+                    ),
+                    ModelCallError::MissingResponseText => write!(
+                        formatter,
+                        "{provider} at {endpoint} returned no Review text; verify the model and wire format."
+                    ),
+                    ModelCallError::ResponseTooLarge { byte_size, limit } => write!(
+                        formatter,
+                        "{provider} at {endpoint} returned {byte_size} decoded Review bytes, over the {limit}-byte response limit."
+                    ),
+                }
+            }
             Self::MalformedResponse {
                 provider,
                 endpoint,
@@ -2253,41 +2229,31 @@ fn review_exchange_error(
     cancelled: &AtomicBool,
     error: ExchangeError,
 ) -> ReviewError {
+    let call = |error| ReviewError::Call {
+        provider,
+        endpoint: endpoint.clone(),
+        error,
+    };
     if cancelled.load(Ordering::Acquire)
         && matches!(
             error,
             ExchangeError::MissingResponseText | ExchangeError::ResponseTooLarge { .. }
         )
     {
-        return ReviewError::Cancelled {
-            provider,
-            endpoint: endpoint.clone(),
-        };
+        return call(ModelCallError::Cancelled);
     }
-    let endpoint = endpoint.clone();
     match error {
-        ExchangeError::Cancelled => ReviewError::Cancelled { provider, endpoint },
-        ExchangeError::Timeout => ReviewError::Timeout { provider, endpoint },
-        ExchangeError::TransportUnavailable => {
-            ReviewError::TransportUnavailable { provider, endpoint }
+        ExchangeError::Cancelled => call(ModelCallError::Cancelled),
+        ExchangeError::Timeout => call(ModelCallError::Timeout),
+        ExchangeError::TransportUnavailable => call(ModelCallError::TransportUnavailable),
+        ExchangeError::RequestFailed { hint } => call(ModelCallError::RequestFailed { hint }),
+        ExchangeError::MissingResponseText => call(ModelCallError::MissingResponseText),
+        ExchangeError::ResponseTooLarge { byte_size, limit } => {
+            call(ModelCallError::ResponseTooLarge { byte_size, limit })
         }
-        ExchangeError::RequestFailed { hint } => ReviewError::RequestFailed {
-            provider,
-            endpoint,
-            hint,
-        },
-        ExchangeError::MissingResponseText => {
-            ReviewError::MissingResponseText { provider, endpoint }
-        }
-        ExchangeError::ResponseTooLarge { byte_size, limit } => ReviewError::ResponseTooLarge {
-            provider,
-            endpoint,
-            byte_size,
-            limit,
-        },
         ExchangeError::MalformedResponse => ReviewError::MalformedResponse {
             provider,
-            endpoint,
+            endpoint: endpoint.clone(),
             reason: ReviewDecodeError::InvalidShape,
         },
     }
@@ -2305,9 +2271,10 @@ fn execute_document(
     let provider = model.provider();
     if cancelled.load(Ordering::Acquire) {
         return Err(ReviewExecutionError::with_payload(
-            ReviewError::Cancelled {
+            ReviewError::Call {
                 provider,
                 endpoint: model.endpoint().clone(),
+                error: ModelCallError::Cancelled,
             },
             user_payload.to_owned(),
         ));
@@ -2332,7 +2299,13 @@ fn execute_document(
         )
         .map_err(|error| {
             let error = review_exchange_error(provider, model.endpoint(), cancelled, error);
-            if matches!(error, ReviewError::ResponseTooLarge { .. }) {
+            if matches!(
+                error,
+                ReviewError::Call {
+                    error: ModelCallError::ResponseTooLarge { .. },
+                    ..
+                }
+            ) {
                 ReviewExecutionError::new(error)
             } else {
                 ReviewExecutionError::with_payload(error, user_payload.to_owned())
@@ -2340,9 +2313,10 @@ fn execute_document(
         })?;
     if cancelled.load(Ordering::Acquire) {
         return Err(ReviewExecutionError::with_payload(
-            ReviewError::Cancelled {
+            ReviewError::Call {
                 provider,
                 endpoint: model.endpoint().clone(),
+                error: ModelCallError::Cancelled,
             },
             user_payload.to_owned(),
         ));
@@ -3492,11 +3466,13 @@ mod tests {
         .expect_err("no provider credential");
         assert!(matches!(error, ReviewError::NoAvailableCredential));
 
-        let error = ReviewError::RequestFailed {
+        let error = ReviewError::Call {
             provider: Provider::OpenAiChat,
             endpoint: EndpointIdentity::parse(Provider::OpenAiChat, Some("http://127.0.0.1:1/v1/"))
                 .unwrap(),
-            hint: "the endpoint rejected the request",
+            error: ModelCallError::RequestFailed {
+                hint: "the endpoint rejected the request",
+            },
         };
         assert!(!format!("{error:?}").contains("request body"));
     }
@@ -3533,7 +3509,13 @@ mod tests {
         let error = prepared
             .execute_with(authorization, &cancelled, Duration::from_secs(1))
             .unwrap_err();
-        assert!(matches!(error, ReviewError::Cancelled { .. }));
+        assert!(matches!(
+            error,
+            ReviewError::Call {
+                error: ModelCallError::Cancelled,
+                ..
+            }
+        ));
     }
 
     #[cfg(feature = "model-transport")]
@@ -3578,7 +3560,13 @@ mod tests {
             .execute_with(authorization, &cancelled, Duration::from_secs(30))
             .unwrap_err();
         trigger.join().unwrap();
-        assert!(matches!(error, ReviewError::Cancelled { .. }));
+        assert!(matches!(
+            error,
+            ReviewError::Call {
+                error: ModelCallError::Cancelled,
+                ..
+            }
+        ));
     }
 
     #[cfg(feature = "model-transport")]
@@ -3596,7 +3584,10 @@ mod tests {
         ] {
             assert!(matches!(
                 review_exchange_error(Provider::OpenAiChat, &endpoint, &cancelled, error),
-                ReviewError::Cancelled { .. }
+                ReviewError::Call {
+                    error: ModelCallError::Cancelled,
+                    ..
+                }
             ));
         }
         let active = AtomicBool::new(false);
@@ -3607,7 +3598,10 @@ mod tests {
                 &active,
                 ExchangeError::MissingResponseText
             ),
-            ReviewError::MissingResponseText { .. }
+            ReviewError::Call {
+                error: ModelCallError::MissingResponseText,
+                ..
+            }
         ));
         assert!(matches!(
             review_exchange_error(
@@ -3619,7 +3613,10 @@ mod tests {
                     limit: 4,
                 }
             ),
-            ReviewError::ResponseTooLarge { .. }
+            ReviewError::Call {
+                error: ModelCallError::ResponseTooLarge { .. },
+                ..
+            }
         ));
     }
 
@@ -3660,7 +3657,13 @@ mod tests {
                 Duration::from_millis(100),
             )
             .unwrap_err();
-        assert!(matches!(error, ReviewError::Timeout { .. }));
+        assert!(matches!(
+            error,
+            ReviewError::Call {
+                error: ModelCallError::Timeout,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -3943,9 +3946,11 @@ mod tests {
         assert_eq!(error.error().code(), "response_too_large");
         assert!(matches!(
             error.error(),
-            ReviewError::ResponseTooLarge {
-                byte_size,
-                limit,
+            ReviewError::Call {
+                error: ModelCallError::ResponseTooLarge {
+                    byte_size,
+                    limit,
+                },
                 ..
             } if *byte_size > *limit && *limit == REVIEW_MAX_DECODED_RESPONSE_BYTES
         ));
@@ -4465,6 +4470,66 @@ mod tests {
                 record.transport_result().proposal().accept_all(),
                 "entrypoint new"
             );
+        }
+    }
+
+    #[test]
+    fn every_shared_delivery_kind_keeps_its_review_copy_and_code() {
+        let provider = Provider::OpenAiChat;
+        let endpoint = EndpointIdentity::parse(provider, Some("http://127.0.0.1:1/v1/")).unwrap();
+        let identity = endpoint.normalized_identity();
+        let call = |error| ReviewError::Call {
+            provider,
+            endpoint: endpoint.clone(),
+            error,
+        };
+        for (error, code, expected) in [
+            (
+                ModelCallError::Cancelled,
+                "cancelled",
+                format!("{provider} Review request to {identity} was cancelled."),
+            ),
+            (
+                ModelCallError::Timeout,
+                "timeout",
+                format!("{provider} Review request to {identity} timed out."),
+            ),
+            (
+                ModelCallError::TransportUnavailable,
+                "transport_unavailable",
+                format!(
+                    "{provider} Review transport for {identity} could not start; verify the local TLS and network configuration."
+                ),
+            ),
+            (
+                ModelCallError::RequestFailed {
+                    hint: "the endpoint rejected the request",
+                },
+                "request_failed",
+                format!(
+                    "{provider} Review request to {identity} failed: the endpoint rejected the request"
+                ),
+            ),
+            (
+                ModelCallError::MissingResponseText,
+                "missing_response_text",
+                format!(
+                    "{provider} at {identity} returned no Review text; verify the model and wire format."
+                ),
+            ),
+            (
+                ModelCallError::ResponseTooLarge {
+                    byte_size: 10,
+                    limit: 4,
+                },
+                "response_too_large",
+                format!(
+                    "{provider} at {identity} returned 10 decoded Review bytes, over the 4-byte response limit."
+                ),
+            ),
+        ] {
+            assert_eq!(call(error).to_string(), expected);
+            assert_eq!(call(error).code(), code);
         }
     }
 }

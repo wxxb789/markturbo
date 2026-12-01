@@ -2,6 +2,113 @@
 
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(crate) enum TrackCurve {
+    Camera,
+    Rail,
+    Fade,
+}
+
+impl TrackCurve {
+    fn duration(self) -> f32 {
+        match self {
+            Self::Camera => motion::CAMERA_MS,
+            Self::Rail => motion::RAIL_WIDEN_MS,
+            Self::Fade => motion::REDUCED_CROSSFADE_MS,
+        }
+    }
+
+    fn progress(self, elapsed_ms: f32) -> f32 {
+        match self {
+            Self::Camera => motion::camera_progress(elapsed_ms),
+            Self::Rail => {
+                static CURVE: LazyLock<Vec<f32>> = LazyLock::new(|| {
+                    sample_easing(motion::EASE_OUT, motion::RAIL_WIDEN_MS as usize + 1)
+                });
+                let index = elapsed_ms.floor() as usize;
+                let fraction = elapsed_ms - index as f32;
+                CURVE[index] + (CURVE[index + 1] - CURVE[index]) * fraction
+            }
+            Self::Fade => elapsed_ms / self.duration(),
+        }
+    }
+}
+
+/// A track's ticket is owned by its surface; a retarget reads the last
+/// published ratio, and a pending frame from the old target cannot write it.
+#[derive(Clone)]
+pub(crate) struct TrackTween(TicketSlot);
+
+impl Default for TrackTween {
+    fn default() -> Self {
+        Self(TicketSlot::new())
+    }
+}
+
+impl TrackTween {
+    fn cancel(&self) -> Ticket {
+        self.0.supersede()
+    }
+
+    pub(crate) fn set_now(&self, value: Signal<f32>, target: f32) {
+        self.cancel();
+        value.set(target.clamp(0.0, 1.0));
+    }
+
+    pub(crate) fn to(&self, owner: Owner, value: Signal<f32>, target: f32, curve: TrackCurve) {
+        let generation = self.cancel();
+        let from = value.get_untracked();
+        if (!matches!(curve, TrackCurve::Fade) && motion::reduced_motion()) || from == target {
+            value.set(target);
+            return;
+        }
+        TrackFrames {
+            owner,
+            tween: self.clone(),
+            generation,
+            value,
+            from,
+            target,
+            curve,
+            start: nsh_core::time::now(),
+        }
+        .next();
+    }
+}
+
+struct TrackFrames {
+    owner: Owner,
+    tween: TrackTween,
+    generation: Ticket,
+    value: Signal<f32>,
+    from: f32,
+    target: f32,
+    curve: TrackCurve,
+    start: nsh_core::time::Instant,
+}
+
+impl TrackFrames {
+    fn next(self) {
+        let owner = self.owner;
+        owner.run(|| {
+            request_animation_frame(move |at| {
+                if !self.tween.0.accepts(self.generation) {
+                    return;
+                }
+                let elapsed = at.saturating_duration_since(self.start).as_secs_f32() * 1000.0;
+                if elapsed >= self.curve.duration() {
+                    self.value.set(self.target);
+                } else {
+                    let progress = self.curve.progress(elapsed).clamp(0.0, 1.0);
+                    self.value
+                        .set(self.from + (self.target - self.from) * progress);
+                    self.next();
+                }
+            });
+        });
+    }
+}
+
 /// Which surface the field is showing. Exactly one at a time; the order below
 /// is the order of precedence, and a revision outranks the review that
 /// produced it.

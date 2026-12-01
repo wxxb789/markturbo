@@ -79,4 +79,7 @@ roxmltree = "0.20"
 # The motion guard parses the UI's Rust instead of scanning its text, so
 # comments, formatting and string literals cannot decide its result. Owner
 # decision 4 of Goal 23 allows it; the lock already carries syn 3.
-syn = { version = "3", default-features = false, features = ["parsing", "full", "visit"] }
+syn = { version = "3", default-features = false, features = ["parsing", "printing", "full", "visit"] }
+# The production-line guard subtracts each inline test item by the parser's
+# span, so the fallback lexer keeps line locations for it.
+proc-macro2 = { version = "1", features = ["span-locations"] }

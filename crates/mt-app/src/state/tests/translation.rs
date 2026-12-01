@@ -11,7 +11,7 @@ fn ReplaceProbe() -> impl IntoElement {
 ",
     )
     .expect("the file on disk");
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     state.new_document();
     let tab = state.active_tab().expect("the new document");
     tab.text.set(SharedString::from(SOURCE));

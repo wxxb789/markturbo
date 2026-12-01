@@ -4,7 +4,7 @@ use super::*;
 fn an_error_routes_to_the_settings_status_while_it_is_open() {
     #[component]
     fn ErrorRoutingProbe() -> impl IntoElement {
-        let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+        let state = state_with_test_vault();
         state.notify_error("checkpoint failed");
         let editor = state.status_surface.get();
         state.settings_open.set(true);
@@ -261,4 +261,258 @@ fn a_live_undo_follows_the_visible_surface() {
     );
     assert!(reversed, "the carried Undo no longer reversed its work");
     assert!(spent, "the spent Undo kept its action on the line");
+}
+
+#[test]
+fn one_classifier_maps_every_model_call_failure_to_its_usage_event() {
+    use crate::state::notices::model_failure_event;
+    use mt_core::{
+        credentials::Secret,
+        model::{ConsentError, EndpointIdentity, ModelCallError, ModelCallFailure, Provider},
+        review::provider::{ReviewDecodeError, ReviewError, ReviewRequestError, RevisionError},
+        translate::provider::TranslationError,
+    };
+
+    let provider = Provider::OpenAiChat;
+    let endpoint = EndpointIdentity::parse(provider, Some("http://127.0.0.1:1/v1/")).unwrap();
+    let credential = Secret::new("").expect_err("an empty secret is refused");
+    let bad_endpoint =
+        EndpointIdentity::parse(provider, Some("not a url")).expect_err("an invalid endpoint");
+    let review_call = |error| ReviewError::Call {
+        provider,
+        endpoint: endpoint.clone(),
+        error,
+    };
+    let translation_call = |error| TranslationError::Call {
+        provider,
+        endpoint: endpoint.clone(),
+        error,
+    };
+    let shared = [
+        ModelCallError::Timeout,
+        ModelCallError::TransportUnavailable,
+        ModelCallError::RequestFailed {
+            hint: "the endpoint failed",
+        },
+        ModelCallError::MissingResponseText,
+        ModelCallError::ResponseTooLarge {
+            byte_size: 10,
+            limit: 4,
+        },
+    ];
+
+    let mut cases: Vec<(&str, Box<dyn ModelCallFailure>, Option<UsageEvent>)> = vec![
+        (
+            "review credential access",
+            Box::new(ReviewError::CredentialAccess {
+                provider,
+                endpoint: endpoint.clone(),
+                reason: credential.clone(),
+            }),
+            Some(UsageEvent::CredentialFailure),
+        ),
+        (
+            "review missing credential",
+            Box::new(ReviewError::MissingCredential {
+                provider,
+                endpoint: endpoint.clone(),
+                environment_allowed: true,
+            }),
+            Some(UsageEvent::CredentialFailure),
+        ),
+        (
+            "review no credential",
+            Box::new(ReviewError::NoAvailableCredential),
+            Some(UsageEvent::CredentialFailure),
+        ),
+        (
+            "review unsupported provider",
+            Box::new(ReviewError::UnsupportedConfiguredProvider),
+            Some(UsageEvent::ProviderFailure),
+        ),
+        (
+            "review invalid endpoint",
+            Box::new(ReviewError::InvalidEndpoint {
+                provider,
+                reason: bad_endpoint.clone(),
+            }),
+            Some(UsageEvent::ProviderFailure),
+        ),
+        (
+            "review malformed response",
+            Box::new(ReviewError::MalformedResponse {
+                provider,
+                endpoint: endpoint.clone(),
+                reason: ReviewDecodeError::InvalidShape,
+            }),
+            Some(UsageEvent::ProviderFailure),
+        ),
+        (
+            "review consent rejected",
+            Box::new(ReviewError::ConsentRejected {
+                provider,
+                endpoint: endpoint.clone(),
+                reason: ConsentError::Cancelled,
+            }),
+            None,
+        ),
+        (
+            "review authorization mismatch",
+            Box::new(ReviewError::AuthorizationMismatch {
+                provider,
+                endpoint: endpoint.clone(),
+            }),
+            None,
+        ),
+        (
+            "review invalid request",
+            Box::new(ReviewError::InvalidRequest {
+                reason: ReviewRequestError::EmptySource,
+            }),
+            None,
+        ),
+        (
+            "review request too large",
+            Box::new(ReviewError::RequestTooLarge {
+                byte_size: 10,
+                limit: 4,
+            }),
+            None,
+        ),
+        (
+            "review agent context",
+            Box::new(ReviewError::EffectiveAgentContextNotSupported {
+                provider,
+                endpoint: endpoint.clone(),
+            }),
+            None,
+        ),
+        (
+            "review withdrawn call",
+            Box::new(review_call(ModelCallError::Cancelled)),
+            None,
+        ),
+        (
+            "translation credential access",
+            Box::new(TranslationError::CredentialAccess {
+                provider,
+                endpoint: endpoint.clone(),
+                reason: credential,
+            }),
+            Some(UsageEvent::CredentialFailure),
+        ),
+        (
+            "translation missing credential",
+            Box::new(TranslationError::MissingCredential {
+                provider,
+                endpoint: endpoint.clone(),
+                environment_allowed: false,
+            }),
+            Some(UsageEvent::CredentialFailure),
+        ),
+        (
+            "translation no credential",
+            Box::new(TranslationError::NoAvailableCredential),
+            Some(UsageEvent::CredentialFailure),
+        ),
+        (
+            "translation unsupported provider",
+            Box::new(TranslationError::UnsupportedConfiguredProvider),
+            Some(UsageEvent::ProviderFailure),
+        ),
+        (
+            "translation invalid endpoint",
+            Box::new(TranslationError::InvalidEndpoint {
+                provider,
+                reason: bad_endpoint,
+            }),
+            Some(UsageEvent::ProviderFailure),
+        ),
+        (
+            "translation invalid response",
+            Box::new(TranslationError::InvalidTranslationResponse {
+                provider,
+                endpoint: endpoint.clone(),
+            }),
+            Some(UsageEvent::ProviderFailure),
+        ),
+        (
+            "translation consent rejected",
+            Box::new(TranslationError::ConsentRejected {
+                provider,
+                endpoint: endpoint.clone(),
+                reason: ConsentError::Cancelled,
+            }),
+            None,
+        ),
+        (
+            "translation authorization mismatch",
+            Box::new(TranslationError::AuthorizationMismatch {
+                provider,
+                endpoint: endpoint.clone(),
+            }),
+            None,
+        ),
+        (
+            "translation withdrawn call",
+            Box::new(translation_call(ModelCallError::Cancelled)),
+            None,
+        ),
+        (
+            "revision withdrawn call",
+            Box::new(RevisionError::Call(ModelCallError::Cancelled)),
+            None,
+        ),
+        (
+            "revision malformed response",
+            Box::new(RevisionError::MalformedResponse),
+            Some(UsageEvent::ProviderFailure),
+        ),
+        (
+            "revision authorization mismatch",
+            Box::new(RevisionError::AuthorizationMismatch),
+            None,
+        ),
+        (
+            "revision consent cancelled",
+            Box::new(RevisionError::ConsentCancelled),
+            None,
+        ),
+        (
+            "revision invalid request",
+            Box::new(RevisionError::InvalidRequest),
+            None,
+        ),
+        (
+            "revision request too large",
+            Box::new(RevisionError::RequestTooLarge),
+            None,
+        ),
+        (
+            "revision proposal rejected",
+            Box::new(RevisionError::ProposalRejected),
+            None,
+        ),
+    ];
+    for error in shared {
+        cases.push((
+            "review shared call",
+            Box::new(review_call(error)),
+            Some(UsageEvent::ProviderFailure),
+        ));
+        cases.push((
+            "translation shared call",
+            Box::new(translation_call(error)),
+            Some(UsageEvent::ProviderFailure),
+        ));
+        cases.push((
+            "revision shared call",
+            Box::new(RevisionError::Call(error)),
+            Some(UsageEvent::ProviderFailure),
+        ));
+    }
+
+    for (name, error, expected) in cases {
+        assert_eq!(model_failure_event(error.as_ref()), expected, "{name}");
+    }
 }
