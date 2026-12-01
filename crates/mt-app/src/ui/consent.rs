@@ -1882,6 +1882,7 @@ impl S {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::test_support::press_without_settling;
     use mt_core::model::{ModelOperation, ModelRequestDisclosure, OutboundScope, Provider};
     use nsh_core::keymap::Modifiers;
     use nsh_engine::EngineConfig;
@@ -2284,25 +2285,6 @@ mod tests {
         let mut app = Headless::start(config).expect("start the harness");
         app.wait_for("id:consent-card").expect("the card");
         app
-    }
-
-    fn press_without_settling(app: &Headless, selector: &str) {
-        use std::sync::mpsc;
-
-        let id = app.screen().id(selector).expect("the control");
-        let engine = app.engine().control();
-        engine.dispatch_event(
-            id,
-            nsh_core::EventKind::Press,
-            nsh_core::EventPayload::Press(Default::default()),
-        );
-        let (sent, received) = mpsc::channel();
-        engine.flush(move |_| {
-            let _ = sent.send(());
-        });
-        received
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the press flushed");
     }
 
     /// One `PressDown` on `selector`, flushed but not settled: the hold
