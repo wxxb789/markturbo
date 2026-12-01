@@ -94,13 +94,27 @@ def fixture_script(source: str) -> str:
     return parser.scripts[0]
 
 
+_PROBE_ELEMENT_ATTRIBUTES = {
+    "goal07-user-link": ("class", "target"),
+    "goal07-user-form": ("class", "method", "target"),
+}
+
+
 def fixture_elements(source: str) -> dict[str, dict[str, str | None]]:
-    """The fixture's elements that carry an id, with their parsed attributes."""
+    """The fixture's elements that carry an id, reduced to the tag, id and the
+    attributes the probe depends on."""
 
     parser = _FixtureDocument()
     parser.feed(source)
     parser.close()
-    return parser.elements
+    return {
+        name: {
+            key: value
+            for key, value in attributes.items()
+            if key in ("tag", "id", *_PROBE_ELEMENT_ATTRIBUTES.get(name, ()))
+        }
+        for name, attributes in parser.elements.items()
+    }
 
 
 _URL_CANDIDATES = (
@@ -116,6 +130,8 @@ _CONCATENATION = re.compile(
 )
 _TEMPLATE_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)\}")
 _NETWORK_SCHEME = re.compile(r"^(?:https?|wss?|stun|turn):")
+_METHOD_ASSIGNMENT = re.compile(r'\.method\s*=\s*"([^"]*)"')
+_LINK_PROBE_REL = re.compile(r'linkProbe\(\s*"([^"]*)"')
 
 
 # The test's own Node harness text never ships inside the HTML fixture.
@@ -163,10 +179,10 @@ def observed_fixture_urls(source: str, variables: dict[str, str]) -> list[str]:
     URL it is, not as the spelling of a substring check.
     """
 
-    script = fixture_script(source)
-    for name in variables:
-        assert re.search(rf"(?:const|let|var)\s+{re.escape(name)}\s*=", script), name
-    env = {**fixture_declarations(source), **variables}
+    declarations = fixture_declarations(source)
+    for name, value in variables.items():
+        assert declarations.get(name) == value, (name, declarations.get(name), value)
+    env = {**variables, **declarations}
     for _ in range(len(env) + 2):
         expanded = {name: _substitute(value, env) for name, value in env.items()}
         if expanded == env:
@@ -1585,6 +1601,9 @@ class PhaseTests(unittest.TestCase):
         observed = set(observed_fixture_urls(source, probe_variables(tcp_port, udp_port)))
         expected = probe_urls(tcp_port, udp_port) | {f"https://{PROBE_HOST}:{tcp_port}/top"}
         self.assertEqual(observed, expected)
+        script = fixture_script(source)
+        self.assertEqual(_METHOD_ASSIGNMENT.findall(script), ["post"])
+        self.assertEqual(_LINK_PROBE_REL.findall(script), ["dns-prefetch", "preconnect", "preconnect"])
         self.assertEqual(
             fixture_elements(source),
             {
