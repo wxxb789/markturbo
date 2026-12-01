@@ -24,6 +24,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from enum import IntEnum
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +106,22 @@ class HarnessFailure(RuntimeError):
         # Content-free facts for the failed case's evidence; the goal's own
         # contract validates their shape like any other observation.
         self.observations = observations or {}
+
+
+class RunOutcome(IntEnum):
+    """What a goal run reached; the value is the documented exit status.
+
+    FAIL is a behavioural verdict, BLOCKED only says the environment kept a
+    run from reaching one, so `worst` ranks FAIL over BLOCKED over PASS.
+    """
+
+    PASS = 0
+    FAIL = 1
+    BLOCKED = 2
+
+    @classmethod
+    def worst(cls, *outcomes: "RunOutcome") -> "RunOutcome":
+        return max(outcomes, key=lambda outcome: {cls.PASS: 0, cls.BLOCKED: 1, cls.FAIL: 2}[outcome])
 
 
 @dataclass(frozen=True)
@@ -546,6 +563,7 @@ __all__ = [
     "HarnessBlocked",
     "HarnessFailure",
     "METRIC_COUNTERS",
+    "RunOutcome",
     "RunMetrics",
     "SecurityContext",
     "artifact_contains",

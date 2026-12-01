@@ -495,6 +495,14 @@ Size:
 ## A46. Shared helpers between the evaluation tools (Speculative)
 
 - **Category:** 4. **Harm:** Low. **Size:** S.
+- **Skipped (wave 3, lane P):** measured before editing, the overlap deletes no code. `evaluation.py` and
+  `revision_evaluation.py` share exactly two identical helpers (`_is_within` 6 lines, `_created_at` 4
+  lines) and one set of constants (`REPO`, `SHA256_PATTERN`, `TIMESTAMP_PATTERN`,
+  `EXPECTED_ARTIFACT_COUNT`). `_print_json` differs (`ensure_ascii=True` in the revision tool). Every
+  other same-named helper (`_safe_timestamp`, `validate_evidence`, `write_evidence`, `parser`, `main`,
+  `scaffold_evidence`, `load_owner_inputs`, `evidence_from_owner_inputs`) has a different body and
+  signature per module, so a shared owner would add parameters and a new module instead of deleting
+  code. The two schemas and their validators stay per module by design.
 
 ## A47. Guard choices as an enum
 

@@ -239,7 +239,8 @@ useful only when removing it would spread a real rule back across its callers.
 dispatches canonical subcommands; `checks.py` owns the explicit portable test
 list and validation tiers. Native acceptance is never found by test discovery:
 `native/runtime.py` owns the shared primitives (errors, evidence writing and
-validation, metrics, hashing and file helpers), `native/win32.py` the Windows
+validation, metrics, hashing and file helpers, and the `RunOutcome` value a
+goal run or suite reduces its result to), `native/win32.py` the Windows
 preflight, process control and clipboard, `native/app.py` the UIA page object
 and `native/lifecycle.py` the hash-bound case lifecycle and strict process
 close. Goal 02/03/06/07 modules
