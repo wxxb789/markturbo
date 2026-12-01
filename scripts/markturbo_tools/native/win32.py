@@ -1287,12 +1287,14 @@ def read_clipboard_text_settled(
     show an empty clipboard, so an empty read is retried the same way, and a
     clipboard that truly holds no text is not an error. An unsettled change
     count is a failed attempt that reads nothing, so the snapshot never keeps
-    the relay's intermediate text; a budget with no settled read at all is
+    the relay's intermediate text; None answers only when the final attempt
+    settled and read no text, and any other end of the loop is
     `CLIPBOARD_SNAPSHOT_UNKNOWN`, never an empty clipboard.
     """
     deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
-    read_once = False
+    snapshot: str | None | ClipboardSnapshotUnknown = CLIPBOARD_SNAPSHOT_UNKNOWN
     for _ in range(CLIPBOARD_VERIFY_ATTEMPTS):
+        snapshot = CLIPBOARD_SNAPSHOT_UNKNOWN
         if not _wait_clipboard_settled(
             sequence, clock, sleep, min(deadline, clock() + CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
         ):
@@ -1300,13 +1302,12 @@ def read_clipboard_text_settled(
         remaining = deadline - clock()
         if remaining <= 0.0:
             break
-        value = read(remaining)
-        read_once = True
-        if value is not None:
-            return value
+        snapshot = read(remaining)
+        if snapshot is not None:
+            return snapshot
         if clock() >= deadline:
             break
-    return None if read_once else CLIPBOARD_SNAPSHOT_UNKNOWN
+    return snapshot
 
 
 _CLIPBOARD_SENTINEL_COUNTER = itertools.count(1)

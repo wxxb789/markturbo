@@ -138,7 +138,10 @@
   trusts any non-sentinel clipboard text. A Remote Desktop clipboard relay
   that replays an earlier value after the sentinel can pass the exact-bytes
   check when the Ctrl+C did not land. Fix direction: read the editor text
-  through an app-side, content-free test hook instead of the clipboard.
+  through an app-side, content-free test hook instead of the clipboard. The
+  editor read-back can also send its Ctrl+C after the outer deadline, or
+  report a match after it, because the sentinel write and the final read do
+  not take the remaining budget.
 
 - [ ] **nextest gate follow-ups (PR #75 review, P3)**:
   - `.config/nextest.toml` is not in the PR workflow's `rust` path filter, so a PR that changes only the nextest
