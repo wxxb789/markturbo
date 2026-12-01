@@ -25,7 +25,7 @@ guard's Save all writes the exact bytes, retires the recovery record and exits
 0.
 
 The unsaved mark (`title-dirty`) is a Text inside the `title-file` Button,
-which nsh 0.7.1's Windows UIA folds away, so the guard's Cancel keeping the
+which nsh 0.7.2's Windows UIA folds away, so the guard's Cancel keeping the
 mark is proven headless (`tests/tab_close_guard.rs`).
 
 Every phase has its own observation-key prefix and failure-code prefix

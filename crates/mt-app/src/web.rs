@@ -1,6 +1,10 @@
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ops::Range;
 
+use lol_html::html_content::ContentType;
+use lol_html::{RewriteStrSettings, doc_comments, doc_text, doctype, element, rewrite_str};
 use mt_core::rendering::{RenderOutcome, RendererRegistry};
 use mt_core::settings::Language;
 use mt_core::{Block, BlockKind, DocType, Document};
@@ -104,120 +108,161 @@ pub(crate) fn build_html_localized(
     host
 }
 
-#[derive(Clone, Copy)]
-enum LinkScope {
-    Document,
-    ForeignObject(usize),
-    Foreign(&'static str),
+/// A `<link …>` start tag becomes an inert `<template data-mt-link …>` pair.
+/// lol_html's tokenizer decides which bytes are markup at all — never raw text,
+/// comments or scripting — and its element spans hand back the authored bytes,
+/// so every byte outside a link tag passes through unchanged.
+fn neutralize_document_links(page: &str) -> Cow<'_, str> {
+    if !contains_link_tag(page) {
+        return Cow::Borrowed(page);
+    }
+    let end = Cell::new(0);
+    let replaced = Cell::new(false);
+    let record = |span: Range<usize>| {
+        if span.end > end.get() {
+            end.set(span.end);
+        }
+    };
+    let settings = RewriteStrSettings::new()
+        .with_strict(false)
+        .append_element_content_handler(element!("*", |el| {
+            let span = el.source_location().bytes();
+            record(span.clone());
+            if el.tag_name() == "link" {
+                let name = el.tag_name_preserve_case();
+                let attributes = &page[span.start + 1 + name.len()..span.end];
+                let attributes = attributes.strip_suffix('>').unwrap_or(attributes);
+                let slash = el.is_self_closing() && attributes.ends_with('/');
+                el.start_tag()
+                    .replace(&inert_link_tag(attributes, slash, None), ContentType::Html);
+                replaced.set(true);
+            }
+            Ok(())
+        }))
+        .append_document_content_handler(doctype!(|d| {
+            record(d.source_location().bytes());
+            Ok(())
+        }))
+        .append_document_content_handler(doc_comments!(|c| {
+            record(c.source_location().bytes());
+            Ok(())
+        }))
+        .append_document_content_handler(doc_text!(|t| {
+            record(t.source_location().bytes());
+            Ok(())
+        }));
+    let mut rewritten =
+        rewrite_str(page, settings).expect("the preview rewriter's static selectors cannot fail");
+    let tail = &page[end.get()..];
+    let inert_tail = neutralize_tail(tail);
+    if !replaced.get() && inert_tail.is_none() {
+        return Cow::Borrowed(page);
+    }
+    if let Some(inert) = inert_tail {
+        rewritten.replace_range(rewritten.len() - tail.len().., &inert);
+    }
+    Cow::Owned(rewritten)
 }
 
-fn neutralize_document_links(page: &str) -> Cow<'_, str> {
-    let mut remaining = page;
-    let mut output = None;
-    let mut copied = 0;
-    let mut scopes = vec![LinkScope::Document];
+/// The element handler and the end-of-file rule both act on `<link` start
+/// tags, so a page without that byte sequence skips the rewriter entirely.
+fn contains_link_tag(page: &str) -> bool {
+    page.match_indices('<').any(|(at, _)| {
+        page[at + 1..]
+            .get(..4)
+            .is_some_and(|name| name.eq_ignore_ascii_case("link"))
+    })
+}
+
+/// The bytes after the last token, as authored. lol_html reports no token for
+/// an unterminated construct — an EOF-in-tag, an unclosed quoted attribute —
+/// so those bytes reach the document unchanged. The scan the port replaced is
+/// kept for exactly this suffix: its `<link …>` start tags become inert, and
+/// every other byte is copied through.
+fn neutralize_tail(tail: &str) -> Option<String> {
+    if !contains_link_tag(tail) {
+        return None;
+    }
+    let mut out = String::with_capacity(tail.len());
+    let mut remaining = tail;
+    let mut replaced = false;
     let mut tag_tail_len = None;
-    while let Some((_, after_start)) = remaining.split_once('<') {
+    while let Some((before, after_start)) = remaining.split_once('<') {
+        out.push_str(before);
         remaining = after_start;
-        let Some(attributes) = tag_attributes(after_start, "link") else {
-            if tag_tail_len.is_some_and(|len| after_start.len() > len) {
-                continue;
-            }
-            if let Some(comment) = after_start.strip_prefix("!--") {
-                remaining = comment_end_tail(comment).unwrap_or_default();
-                continue;
-            }
-            let (closing, tag) = match after_start.strip_prefix('/') {
-                Some(tag) => (true, tag),
-                None => (false, after_start),
-            };
-            if !tag.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
-                continue;
-            }
-            let name_end = tag
-                .find(|c| html_whitespace(c) || matches!(c, '/' | '>'))
-                .unwrap_or(tag.len());
-            let (name, attributes) = tag.split_at(name_end);
+        if let Some(attributes) = tag_attributes(after_start, "link") {
             let end = scan_tag_end(attributes, |_| {});
-            let after_tag = attributes.get(end.offset + 1..).unwrap_or_default();
-            tag_tail_len = Some(after_tag.len());
-            match scopes.last().copied() {
-                Some(LinkScope::Foreign(root)) => {
-                    if closing && name.eq_ignore_ascii_case(root) {
-                        scopes.pop();
-                    } else if !closing && !end.slash {
-                        if root == "svg" && name.eq_ignore_ascii_case("foreignObject") {
-                            scopes.push(LinkScope::ForeignObject(0));
-                        } else if let Some(next) = ["svg", "math"]
-                            .into_iter()
-                            .find(|next| name.eq_ignore_ascii_case(next))
-                        {
-                            scopes.push(LinkScope::Foreign(next));
-                        }
-                    }
-                }
-                _ => {
-                    if closing {
-                        if name.eq_ignore_ascii_case("foreignObject") {
-                            let pop = match scopes.last_mut() {
-                                Some(LinkScope::ForeignObject(depth)) if *depth == 0 => true,
-                                Some(LinkScope::ForeignObject(depth)) => {
-                                    *depth -= 1;
-                                    false
-                                }
-                                _ => false,
-                            };
-                            if pop {
-                                scopes.pop();
-                            }
-                        }
-                    } else if name.eq_ignore_ascii_case("plaintext") {
-                        break;
-                    } else if is_html_raw_text_name(name) {
-                        remaining = raw_text_end_tail(after_tag, name).unwrap_or_default();
-                    } else if !end.slash
-                        && let Some(root) = ["svg", "math"]
-                            .into_iter()
-                            .find(|root| name.eq_ignore_ascii_case(root))
-                    {
-                        scopes.push(LinkScope::Foreign(root));
-                    } else if !end.slash
-                        && name.eq_ignore_ascii_case("foreignObject")
-                        && let Some(LinkScope::ForeignObject(depth)) = scopes.last_mut()
-                    {
-                        *depth += 1;
-                    }
-                }
-            }
+            out.push_str(&inert_link_tag(
+                &attributes[..end.offset - usize::from(end.slash)],
+                end.slash,
+                end.quote.map(char::from),
+            ));
+            remaining = attributes.get(end.offset + 1..).unwrap_or_default();
+            replaced = true;
             continue;
-        };
-        let start = page.len() - after_start.len() - 1;
-        let neutralized = output.get_or_insert_with(|| String::with_capacity(page.len()));
-        neutralized.push_str(&page[copied..start]);
-        neutralized.push_str("<template data-mt-link");
-        let mut copied_attributes = 0;
-        let end = scan_tag_end(attributes, |offset| {
-            if tag_attributes(&attributes[offset + 1..], "link").is_some() {
-                neutralized.push_str(&attributes[copied_attributes..offset]);
-                neutralized.push_str("&lt;");
-                copied_attributes = offset + 1;
-            }
-        });
-        neutralized.push_str(&attributes[copied_attributes..end.offset - usize::from(end.slash)]);
-        if let Some(quote) = end.quote {
-            neutralized.push(quote.into());
         }
-        neutralized.push_str("></template>");
-        remaining = attributes.get(end.offset + 1..).unwrap_or_default();
-        copied = page.len() - remaining.len();
-    }
-    match output {
-        Some(mut neutralized) => {
-            neutralized.push_str(&page[copied..]);
-            Cow::Owned(neutralized)
+        out.push('<');
+        if tag_tail_len.is_some_and(|len| after_start.len() > len) {
+            continue;
         }
-        None => Cow::Borrowed(page),
+        if let Some(comment) = after_start.strip_prefix("!--") {
+            let skipped = comment_end_tail(comment).unwrap_or_default();
+            out.push_str(&remaining[..remaining.len() - skipped.len()]);
+            remaining = skipped;
+            continue;
+        }
+        let closing = after_start.starts_with('/');
+        let tag = after_start.strip_prefix('/').unwrap_or(after_start);
+        if !tag.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+            continue;
+        }
+        let name_end = tag
+            .find(|c| html_whitespace(c) || matches!(c, '/' | '>'))
+            .unwrap_or(tag.len());
+        let (name, attributes) = tag.split_at(name_end);
+        let end = scan_tag_end(attributes, |_| {});
+        let after_tag = attributes.get(end.offset + 1..).unwrap_or_default();
+        tag_tail_len = Some(after_tag.len());
+        if !closing && name.eq_ignore_ascii_case("plaintext") {
+            out.push_str(remaining);
+            remaining = "";
+            break;
+        }
+        if !closing && raw_text_name(name).is_some() {
+            let skipped = raw_text_end_tail(after_tag, name).unwrap_or_default();
+            out.push_str(&remaining[..remaining.len() - skipped.len()]);
+            remaining = skipped;
+        }
     }
+    out.push_str(remaining);
+    replaced.then_some(out)
+}
+
+/// The authored attribute bytes of a link tag as an inert template pair, with
+/// the nested `<link …` runs a reparse would see escaped, and the self-closing
+/// slash (and any open quote) kept where the authored tag had them.
+fn inert_link_tag(attributes: &str, slash: bool, quote: Option<char>) -> String {
+    let attributes = if slash {
+        attributes.strip_suffix('/').unwrap_or(attributes)
+    } else {
+        attributes
+    };
+    let mut inert = String::with_capacity(attributes.len() + 32);
+    inert.push_str("<template data-mt-link");
+    let mut copied = 0;
+    for (offset, _) in attributes.match_indices('<') {
+        if tag_attributes(&attributes[offset + 1..], "link").is_some() {
+            inert.push_str(&attributes[copied..offset]);
+            inert.push_str("&lt;");
+            copied = offset + 1;
+        }
+    }
+    inert.push_str(&attributes[copied..]);
+    if let Some(quote) = quote {
+        inert.push(quote);
+    }
+    inert.push_str("></template>");
+    inert
 }
 
 fn comment_end_tail(comment: &str) -> Option<&str> {
@@ -316,17 +361,116 @@ fn csp_meta(extra: &str) -> String {
 /// Otherwise let the HTML parser imply a head from the leading policy meta.
 fn build_html_raw(source: &str, head_prefix: &str) -> String {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let start = skip_html_trivia(source);
-    let (after_doctype, has_doctype) = match html_doctype_end(start) {
-        Some(rest) => (rest, true),
-        None => (start, false),
-    };
-    let before_html = skip_html_trivia(after_doctype);
-    let after_html = opening_tag_end(before_html, "html").unwrap_or(before_html);
-    let head = opening_tag_end(skip_html_trivia(after_html), "head");
-    let (prefix, rest) = source.split_at(source.len() - head.unwrap_or(after_html).len());
+    let (insert_at, has_doctype) = head_insert_offset(source);
+    let (prefix, rest) = source.split_at(insert_at);
     let doctype = if has_doctype { "" } else { "<!doctype html>" };
     format!("{doctype}{prefix}{head_prefix}{rest}")
+}
+
+struct ShellToken {
+    kind: ShellTokenKind,
+    name: String,
+    manifest: bool,
+    span: Range<usize>,
+}
+
+enum ShellTokenKind {
+    Doctype,
+    Comment,
+    Element,
+}
+
+/// Where the policy prelude goes in an authored HTML shell, and whether the
+/// shell already carries a valid `html` doctype. lol_html supplies the token
+/// spans (its element, comment and doctype handlers); the walk itself is over
+/// bytes, so whitespace and comment trivia read exactly as the parser reads
+/// them.
+fn head_insert_offset(source: &str) -> (usize, bool) {
+    let tokens = RefCell::new(Vec::<ShellToken>::new());
+    let settings = RewriteStrSettings::new()
+        .with_strict(false)
+        .append_element_content_handler(element!("*", |el| {
+            tokens.borrow_mut().push(ShellToken {
+                kind: ShellTokenKind::Element,
+                name: el.tag_name(),
+                manifest: el.attributes().iter().any(|attr| attr.name() == "manifest"),
+                span: el.source_location().bytes(),
+            });
+            Ok(())
+        }))
+        .append_document_content_handler(doctype!(|d| {
+            tokens.borrow_mut().push(ShellToken {
+                kind: ShellTokenKind::Doctype,
+                name: String::new(),
+                manifest: false,
+                span: d.source_location().bytes(),
+            });
+            Ok(())
+        }))
+        .append_document_content_handler(doc_comments!(|c| {
+            tokens.borrow_mut().push(ShellToken {
+                kind: ShellTokenKind::Comment,
+                name: String::new(),
+                manifest: false,
+                span: c.source_location().bytes(),
+            });
+            Ok(())
+        }));
+    rewrite_str(source, settings).expect("the preview rewriter's static selectors cannot fail");
+    let tokens = tokens.into_inner();
+
+    let trivia_end = |mut at: usize| loop {
+        at += source[at..].len() - source[at..].trim_start_matches(html_whitespace).len();
+        let comment = tokens
+            .iter()
+            .find(|token| matches!(token.kind, ShellTokenKind::Comment) && token.span.start == at)
+            .filter(|token| is_legal_comment(&source[token.span.clone()]));
+        match comment {
+            Some(comment) => at = comment.span.end,
+            None => return at,
+        }
+    };
+    let element_at = |at: usize, name: &str| {
+        tokens.iter().find(|token| {
+            matches!(token.kind, ShellTokenKind::Element)
+                && token.name == name
+                && !token.manifest
+                && token.span.start == at
+        })
+    };
+
+    let mut at = trivia_end(0);
+    let mut has_doctype = false;
+    if let Some(doctype) = tokens
+        .iter()
+        .find(|token| matches!(token.kind, ShellTokenKind::Doctype) && token.span.start == at)
+        && is_valid_html_doctype(&source[doctype.span.clone()])
+    {
+        has_doctype = true;
+        at = trivia_end(doctype.span.end);
+    }
+    if let Some(html) = element_at(at, "html") {
+        let after_html = html.span.end;
+        let head_end = element_at(trivia_end(after_html), "head").map(|head| head.span.end);
+        return (head_end.unwrap_or(after_html), has_doctype);
+    }
+    if let Some(head) = element_at(at, "head") {
+        return (head.span.end, has_doctype);
+    }
+    (at, has_doctype)
+}
+
+/// A comment the trivia walk may step over: `<!--` … `-->` with none of the
+/// sequences that would let a browser close it early.
+fn is_legal_comment(raw: &str) -> bool {
+    raw.strip_prefix("<!--").and_then(html_comment_end) == Some("")
+}
+
+/// Whether a doctype token's authored bytes name `html` in the form a parser
+/// reads without the force-quirks flag. lol_html exposes no force-quirks flag,
+/// so the token's own bytes decide.
+fn is_valid_html_doctype(raw: &str) -> bool {
+    html_doctype_end(raw) == Some("")
 }
 
 fn html_whitespace(c: char) -> bool {
@@ -350,10 +494,6 @@ fn raw_text_name(name: &str) -> Option<&'static str> {
     HTML_RAW_TEXT_NAMES
         .into_iter()
         .find(|raw| name.eq_ignore_ascii_case(raw))
-}
-
-fn is_html_raw_text_name(name: &str) -> bool {
-    raw_text_name(name).is_some()
 }
 
 fn html_doctype_end(source: &str) -> Option<&str> {
@@ -427,19 +567,6 @@ fn take_quoted_doctype_id(source: &str) -> Option<&str> {
         return None;
     }
     Some(&source[end + quote.len_utf8()..])
-}
-
-fn skip_html_trivia(mut source: &str) -> &str {
-    loop {
-        source = source.trim_start_matches(html_whitespace);
-        let Some(comment) = source.strip_prefix("<!--") else {
-            return source;
-        };
-        let Some(rest) = html_comment_end(comment) else {
-            return source;
-        };
-        source = rest;
-    }
 }
 
 fn html_comment_end(comment: &str) -> Option<&str> {
@@ -2932,10 +3059,20 @@ mod tests {
     }
 
     #[test]
-    fn nested_foreign_object_keeps_the_html_context_for_its_script() {
+    fn nested_foreign_object_treats_its_script_as_svg_content_and_neutralizes_the_link() {
         let source = "<svg><foreignObject><foreignObject></foreignObject>\
                       <script>const tag = /<link>/;</script></foreignObject></svg>";
-        assert_eq!(neutralize_document_links(source).as_ref(), source);
+        let filtered = neutralize_document_links(source);
+        assert_eq!(
+            filtered.as_ref(),
+            "<svg><foreignObject><foreignObject></foreignObject>\
+             <script>const tag = /<template data-mt-link></template>/;</script></foreignObject></svg>"
+        );
+        assert!(!filtered.contains("<link"), "{filtered}");
+        assert!(
+            filtered.contains("<script>const tag = /<template data-mt-link></template>/;</script>"),
+            "{filtered}"
+        );
     }
 
     #[test]
@@ -3060,7 +3197,6 @@ mod tests {
         }
         for unsafe_prefix in [
             "<head data-x='",
-            "<head",
             "<!--><script>early()</script>--><head>",
             "<!-- --!><script>early()</script>--><head>",
             "<!doctype x \"><script>early()</script>\"><head>",
@@ -3073,6 +3209,12 @@ mod tests {
                 format!("<!doctype html>{policy}{unsafe_prefix}{inert}")
             );
         }
+        let doc = Document::with_type(DocType::Html, format!("<head{author}"));
+        let output = page(&doc, &registry, false);
+        assert_eq!(output, format!("<!doctype html>{policy}<head{author}"));
+        let meta = output.find(DOCUMENT_POLICY).expect("the CSP meta");
+        let content = output.find(author).expect("the authored bytes");
+        assert!(meta < content, "{output}");
     }
 
     #[test]

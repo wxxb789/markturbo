@@ -4,7 +4,7 @@
 
 - [ ] **Escape with an editor selection during an in-flight Translation collapses the selection first**; revisit if
   users expect one Escape to cancel.
-- [ ] **Keyboard press feedback on Win32**: nsh 0.7.1 dispatches only `Press`
+- [ ] **Keyboard press feedback on Win32**: nsh 0.7.2 dispatches only `Press`
   for keyboard activation, so pressables show no press-down visual for keyboard
   use. Revisit when nsh exposes keyboard press-down and release events.
 - [ ] **First-time-user and screen-reader evidence for the shipped UI** — Goal
@@ -106,7 +106,7 @@
   with the payload so the inventory covers every installed file, or document the
   exclusion in the release-notes template; decide before the next candidate.
 - [ ] **Re-run goal-07 for the WebView2 popup fix** — every nsh crate is now
-  0.7.1, the first release containing
+  0.7.2; 0.7.1 was the first release containing
   [longbridge/nsh#2423](https://github.com/longbridge/nsh/pull/2423) (issue
   [#2785](https://github.com/longbridge/nsh/issues/2785) closed 2026-11-23):
   a `window.open` no longer opens a WebView2 popup, so the goal-07
@@ -119,9 +119,9 @@
   `WEB_COMPATIBILITY_PREVIEW_WEB_VIEW_MISSING_UIA_CONTRACT_MISMATCH` because
   the harness looks for the WebView through UIA, and nsh 0.6.1 hosts WebView2
   in a composition controller with no automation provider. A source reading of
-  nsh 0.7.1 suggests the composition-controller hosting is unchanged, but
+  nsh 0.7.2 suggests the composition-controller hosting is unchanged, but
   that is unverified natively. Rebuild that proof on an observation channel
-  nsh 0.7.1 exposes (for example pixels from a window capture), and add
+  nsh 0.7.2 exposes (for example pixels from a window capture), and add
   consent-card and title-menu states if before/after captures of them are
   still wanted. See
   [goal-16-acceptance.md](goal-16-acceptance.md#desktop-acceptance-2026-11-24).
@@ -134,13 +134,22 @@
   app-side, content-free write-cause marker in test builds naming which action
   wrote the bytes.
 
+- [ ] **Native editor read-back residual (PR #101 review)** — Editor read-back
+  trusts any non-sentinel clipboard text. A Remote Desktop clipboard relay
+  that replays an earlier value after the sentinel can pass the exact-bytes
+  check when the Ctrl+C did not land. Fix direction: read the editor text
+  through an app-side, content-free test hook instead of the clipboard. The
+  editor read-back can also send its Ctrl+C after the outer deadline, or
+  report a match after it, because the sentinel write and the final read do
+  not take the remaining budget.
+
 - [ ] **nextest gate follow-ups (PR #75 review, P3)**:
   - `.config/nextest.toml` is not in the PR workflow's `rust` path filter, so a PR that changes only the nextest
     config skips the jobs that use it.
   - The `serial` test group keeps the mt-core timing tests off each other, but they can still run beside other test
     binaries. `crates/mt-core/tests/performance.rs` asserts wall-clock bounds, so give those tests the whole pool.
 - [ ] **Goal 20 lane 20-A test hardening (PR #71 review P3s)**:
-  - `nsh-testing` 0.7.1 `Headless::react()` answers a `SaveDialog` at once. The Quit test in `translation_flow.rs` can
+  - `nsh-testing` 0.7.2 `Headless::react()` answers a `SaveDialog` at once. The Quit test in `translation_flow.rs` can
     gate only the app's read of the answer, not the platform's reply, so it does not prove the translation lands while
     the picker is unanswered.
   - The Chinese Save As guard formats a raw OS error through `io::Error::Display`, which appends the English
@@ -258,6 +267,14 @@
 
 ## Goal 23 residuals (owner accepted 2026-11-29)
 
+- [ ] **A non-streaming provider body is capped only after genai parses it** — Review and Translation call
+  `PreparedModel::exchange_once`, whose `response_byte_limit` is checked after genai 0.6.5's
+  `WebResponse::from_reqwest_response` has buffered `res.text()` and parsed the whole JSON; only the Revision
+  streaming path rejects an over-cap chunk as it arrives. A compatible endpoint that answers one huge non-streaming
+  JSON can therefore consume memory up to the body size before `ResponseTooLarge`. genai 0.6.5 exposes no
+  bounded-read hook (`WebClient` is a concrete struct and `AdapterDispatcher` is `pub(crate)`), so the fix needs an
+  upstream option, a fork, or a project-owned non-streaming reader that enforces the cap on the raw body read
+  before parsing.
 - [ ] `settings.toml` is still written in place, so a crash mid-write can leave a torn file. An atomic replace lost the
   file's ACL, POSIX ACL, symlink and backup semantics, and its staged copy carried the legacy plaintext key. The fix
   path: first migrate the legacy plaintext key out of `settings.toml` and stop writing it, then replace atomically

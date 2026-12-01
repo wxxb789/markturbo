@@ -30,6 +30,11 @@ unicode-script = "0.5.9"
 unicode-segmentation = "1.13"
 d2-little = "0.7.1-1"
 markdown = "1.0"
+# The Web Preview rewrites authored HTML in place (link neutralization, the
+# policy prelude). lol_html streams the HTML tokenizer states — raw text,
+# comments, foreign content — and passes every byte it does not edit through
+# verbatim, which is the preview's contract.
+lol_html = "3"
 # LaTeX math. RaTeX minus its own SVG emitter: `ratex-svg` is the natural
 # dependency and is deliberately absent, because the only way to get `<path>`
 # rather than `<text>` out of it is its `standalone` feature — and `standalone`
@@ -135,7 +140,7 @@ debug = "limited"
 split-debuginfo = "unpacked"
 
 [patch.crates-io]
-# `ratex-parser` 0.1.15 (matching nsh-base 0.7.1) plus one 25-line clamp.
+# `ratex-parser` 0.1.15 (matching nsh-base 0.7.2) plus one 25-line clamp.
 # `\begin{alignat}{N}` allocates `N * 2` 64-byte `AlignSpec` values with no
 # bound, so a 45-byte document requests 68GB and dies with an allocation
 # abort — the one failure class `catch_unwind` below cannot contain.

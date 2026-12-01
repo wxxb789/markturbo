@@ -80,11 +80,7 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
             ..KeyOptions::default()
         },
         move |_| {
-            if escape_state.escape_top_layer() {
-                return;
-            }
-            escape_state.close_context();
-            escape_state.focus_editor();
+            escape_state.escape_top_layer();
         },
     );
     let rows_state = state.clone();

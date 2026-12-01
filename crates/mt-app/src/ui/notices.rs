@@ -54,15 +54,16 @@ use crate::{
         tokens::{self, HAIRLINE, SPACE_2, SPACE_3, SPACE_4, SPACE_5},
     },
 };
+#[path = "notices_status.rs"]
+mod notices_status;
+pub(crate) use notices_status::*;
+#[path = "notices_conflict.rs"]
+mod notices_conflict;
+pub(crate) use notices_conflict::*;
 
 /// The guard card's width: the consent card's widest, so its three controls
 /// ([`CONSENT_BUTTON_W`] × 3 and the gaps) sit on one row inside the padding.
 const GUARD_CARD_W: f32 = tokens::CONSENT_CARD_MAX_W;
-/// How many lines of a disk difference the comparison shows before it
-/// summarises the rest.
-const COMPARE_MAX_LINES: usize = 12;
-
-// ─── recovery ─────────────────────────────────────────────────────────────
 
 /// Whether a recovered checkpoint is waiting.
 pub fn has_recovery(state: &AppState) -> bool {
@@ -305,499 +306,11 @@ fn local_offset_seconds() -> i64 {
 
 // ─── conflict ─────────────────────────────────────────────────────────────
 
-/// Whether the active document differs from what is on disk.
-pub fn has_conflict(state: &AppState) -> bool {
-    state
-        .active_tab()
-        .is_some_and(|tab| tab.conflict.get() || tab.disk_missing.get())
+/// Whether the active tab's file is gone from disk: no disk version is left to
+/// compare with or take.
+fn disk_missing(state: &AppState) -> bool {
+    state.active_tab().is_some_and(|tab| tab.disk_missing.get())
 }
-
-/// The banner's leading line: a vanished file says so, and a file still there
-/// is simply a different version. Reactive, so it follows whichever state the
-/// active tab is in.
-fn line_for(state: &AppState, language: Language) -> impl Fn() -> SharedString + 'static {
-    let state = state.clone();
-    move || {
-        let missing = state.active_tab().is_some_and(|tab| tab.disk_missing.get());
-        SharedString::from(s(
-            if missing {
-                S::MovedOrDeleted
-            } else {
-                S::ChangedOnDisk
-            },
-            language,
-        ))
-    }
-}
-
-/// The external-change banner: your file is not what it was on disk. It offers
-/// the comparison and the three ways out: keep your text, take the disk's, or
-/// write your text to a new file (`save_as_active`, the way the status copy
-/// promises).
-pub fn conflict_banner(state: AppState, language: Language) -> impl IntoElement {
-    let keep_state = state.clone();
-    let disk_state = state.clone();
-    let save_as_state = state.clone();
-    let panel_state = state.clone();
-    let comparison = signal(None::<Rc<Comparison>>);
-    effect({
-        let state = state.clone();
-        let previous = Cell::new(None);
-        move || {
-            let active = state.active.get();
-            let changed_tab = previous.replace(active) != active;
-            if let Some(tab) = state
-                .active_tab()
-                .filter(|tab| tab.conflict.get() || tab.disk_missing.get())
-            {
-                let content = (state.conflict_compare.get() == Some(tab.id))
-                    .then(|| comparison_content(&state, &tab))
-                    .flatten();
-                comparison.set(content.map(Rc::new));
-            } else if changed_tab {
-                comparison.set(None);
-            }
-            // On resolution the document is already replaced. Leave the last
-            // comparison intact until its parent banner finishes fading.
-        }
-    });
-    let disabled_state = state.clone();
-    let disabled = move || !has_conflict(&disabled_state);
-    effect({
-        let keys_state = state.clone();
-        move || {
-            if compare_open(&keys_state).is_some() {
-                bind_compare_keys(&keys_state);
-            }
-        }
-    });
-    view()
-        .test_id("conflict-banner")
-        .w_full()
-        .flex_col()
-        .pt(px(SPACE_4))
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(SPACE_3))
-                .child(
-                    view()
-                        .test_id("conflict-label")
-                        .flex_1()
-                        .min_w(px(tokens::CONFLICT_LABEL_MIN_W))
-                        .child(prims::ink(line_for(&state, language))),
-                )
-                .child(compare_action(&state, language, disabled.clone()))
-                .child(
-                    prims::quiet_action(
-                        "conflict-keep-mine",
-                        s(S::KeepMine, language),
-                        move || keep_state.overwrite_active(),
-                    )
-                    .disabled(disabled.clone()),
-                )
-                .child(
-                    prims::quiet_action(
-                        "conflict-use-disk",
-                        s(S::UseDiskVersion, language),
-                        move || disk_state.reload_active(),
-                    )
-                    .disabled(disabled.clone()),
-                )
-                .child(
-                    prims::quiet_action(
-                        "conflict-save-as",
-                        i18n::t(language, Key::SaveAsPicker),
-                        move || save_as_state.save_as_active(),
-                    )
-                    .disabled(disabled),
-                ),
-        )
-        .child(when(
-            move || comparison.get().is_some(),
-            move || compare_panel(panel_state.clone(), comparison, language).into_element(),
-        ))
-        .child(banner_rule())
-}
-
-/// Whether `state`'s active tab has its comparison open: the comparison was
-/// asked for *and* its disk text is there to show. The text is read when the
-/// comparison opens and dropped when a new conflict is noticed, so an old
-/// read can never reopen, or be shown as, this conflict's disk version.
-fn compare_open(state: &AppState) -> Option<Tab> {
-    let tab = state.active_tab()?;
-    let asked = tab.conflict.get() && state.conflict_compare.get() == Some(tab.id);
-    (asked && disk_text(state, &tab).is_some()).then_some(tab)
-}
-
-/// Whether a conflict comparison is on screen — the column's lines are being
-/// levelled against the disk version, so `ui::document` treats it as a docked
-/// reading surface (its camera, its inset, its line numbers).
-pub fn compare_is_open(state: &AppState) -> bool {
-    compare_open(state).is_some()
-}
-
-fn compare_action(
-    state: &AppState,
-    language: Language,
-    disabled: impl Fn() -> bool + Clone + 'static,
-) -> impl IntoElement {
-    let label_state = state.clone();
-    let press_state = state.clone();
-    let bound_state = state.clone();
-    prims::press_feedback(view())
-        .test_id("conflict-compare")
-        .role(AccessibilityRole::Button)
-        .optional_label(move || Some(SharedString::from(compare_label(&label_state, language))))
-        .window_drag(false)
-        .disabled(disabled)
-        .px(px(tokens::SPACE_3))
-        .py(px(tokens::SPACE_2))
-        .border(px(HAIRLINE))
-        .border_color(move || tokens::palette().ink_caption)
-        .hover(|s| s.border_color(|| tokens::palette().ink))
-        .focus_visible(|s| s.border_color(|| tokens::palette().ink))
-        .cursor_pointer()
-        .on_press(move || toggle_compare(&press_state))
-        .child({
-            dynamic(move || {
-                let line = text(SharedString::from(compare_label(&bound_state, language)))
-                    .font_family(tokens::FONT_UI)
-                    .text_size(px(tokens::TYPE_UI))
-                    .line_height(px(tokens::TYPE_UI_LINE))
-                    .text_color(move || tokens::palette().ink);
-                if compare_open(&bound_state).is_some() {
-                    line.underline().into_element()
-                } else {
-                    line.into_element()
-                }
-            })
-        })
-}
-
-fn compare_label(state: &AppState, language: Language) -> String {
-    if compare_open(state).is_some() {
-        s(S::HideComparison, language).to_owned()
-    } else {
-        s(S::Compare, language).to_owned()
-    }
-}
-
-/// A disk read that fails reports why and leaves the panel closed: Compare
-/// is never a silent no-op (decision 10).
-fn toggle_compare(state: &AppState) {
-    let Some(tab) = state.active_tab() else {
-        return;
-    };
-    // What is *shown* decides, not the marker: after a conflict is noticed
-    // again the marker may still name this tab (from the conflict before), and
-    // pressing Compare must open the comparison, not close nothing.
-    if compare_open(state).is_some() {
-        close_compare(state);
-        return;
-    }
-    if let Err(error) = state.refresh_conflict_disk(&tab) {
-        state.notify_failure(crate::i18n::Key::ReloadFailed, &error);
-        return;
-    }
-    // The comparison is the surface now on top: the editor gives the
-    // keyboard up until it closes, so Escape reaches the comparison.
-    state.blur_source_editor();
-    state.conflict_difference.set(0);
-    state.conflict_compare.set(Some(tab.id));
-    focus_line(state, &tab);
-}
-
-/// Level the column on the comparison's current difference, the way a review
-/// racks a finding.
-fn focus_line(state: &AppState, tab: &Tab) {
-    if let Some(line) = conflict_focus_line(state, tab) {
-        state.focus_document_line_instant(tab.id, line);
-    }
-}
-
-/// `tab`'s file-on-disk text, as read for the comparison.
-fn disk_text(state: &AppState, tab: &Tab) -> Option<String> {
-    state
-        .conflict_disks
-        .get()
-        .into_iter()
-        .find(|(id, ..)| *id == tab.id)
-        .map(|(_, text, _)| text)
-}
-
-pub(crate) fn close_compare(state: &AppState) {
-    state.conflict_compare.set(None);
-    state.focus_editor();
-}
-
-/// Walk to the next (`delta` +1) or previous (−1) difference, wrapping.
-fn step_difference(state: &AppState, delta: isize) {
-    let Some(tab) = compare_open(state) else {
-        return;
-    };
-    let Some(disk) = disk_text(state, &tab) else {
-        return;
-    };
-    let total = differences(&tab.text.get(), &disk).len();
-    if total == 0 {
-        return;
-    }
-    let current = state.conflict_difference.get().min(total - 1) as isize;
-    let next = (current + delta).rem_euclid(total as isize) as usize;
-    state.conflict_difference.set(next);
-    focus_line(state, &tab);
-}
-
-// Keyboard bindings follow the logical comparison, not its fading view.
-fn compare_panel(
-    state: AppState,
-    comparison: Signal<Option<Rc<Comparison>>>,
-    language: Language,
-) -> impl IntoElement {
-    let back_state = state.clone();
-    let forward_state = state.clone();
-    // The panel is a layer: a close of one above hands the keyboard to it.
-    let reference = element_ref();
-    state.attach_compare_view(reference);
-    let hidden = move || comparison.get().map_or(0, |content| content.hidden);
-    view()
-        .test_id("conflict-compare")
-        .focusable(true)
-        .element_ref(&reference)
-        .w_full()
-        .flex_col()
-        .gap(px(SPACE_2))
-        .pt(px(SPACE_4))
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(SPACE_2))
-                .child(
-                    text(move || {
-                        comparison
-                            .get()
-                            .and_then(|content| content.current)
-                            .map_or_else(String::new, |(index, total)| {
-                                difference_text(index + 1, total, language)
-                            })
-                    })
-                    .font_family(tokens::FONT_SOURCE)
-                    .text_size(px(tokens::TYPE_UI))
-                    .line_height(px(tokens::TYPE_UI_LINE))
-                    .text_color(move || tokens::palette().ink_rest),
-                )
-                .child(view().flex_1())
-                .child(prims::kbd("J"))
-                .child(prims::kbd("K"))
-                .child(prims::quiet_action(
-                    "conflict-previous",
-                    s(S::Previous, language),
-                    move || step_difference(&back_state, -1),
-                ))
-                .child(prims::quiet_action(
-                    "conflict-next",
-                    s(S::Next, language),
-                    move || step_difference(&forward_state, 1),
-                )),
-        )
-        .child(
-            view()
-                .w_full()
-                .flex_col()
-                .pl(px(SPACE_3))
-                .border_l(px(HAIRLINE))
-                .border_l_color(move || tokens::palette().hairline)
-                .child(each(
-                    move || {
-                        comparison
-                            .get()
-                            .map_or_else(Vec::new, |content| content.lines.clone())
-                    },
-                    |line: &CompareLine| (line.difference, line.line),
-                    move |line: ReadSignal<CompareLine>, _| {
-                        compare_line(&line.get().spans).into_element()
-                    },
-                )),
-        )
-        .child(when(
-            move || hidden() > 0,
-            move || prims::faint(more_lines_text(hidden(), language)),
-        ))
-}
-
-/// One line of the disk region: source type, ink glyphs, and a dashed
-/// warm-grey underline under the words the buffer does not have.
-fn compare_line(spans: &[Marked]) -> impl IntoElement {
-    let content: SharedString = if spans.is_empty() {
-        // A blank source line keeps its row.
-        " ".into()
-    } else {
-        SharedString::default()
-    };
-    let mut line = text(content)
-        // The app's mono: a text view draws through the engine, which sees
-        // the registered faces under their legacy family names.
-        .font_family(tokens::FONT_SOURCE)
-        .text_size(px(tokens::TYPE_SOURCE))
-        .line_height(px(tokens::TYPE_SOURCE_LINE))
-        .text_color(move || tokens::palette().ink);
-    for (chunk, differs) in spans {
-        let span = text(chunk.clone());
-        line = line.child(if *differs {
-            span.underline()
-                .text_decoration_dashed()
-                .text_decoration_color(move || tokens::palette().conflict)
-                .into_element()
-        } else {
-            span.into_element()
-        });
-    }
-    line
-}
-
-/// One line of the disk region, with its words.
-#[derive(Clone, PartialEq)]
-struct CompareLine {
-    /// Which difference it belongs to (the panel's key).
-    difference: usize,
-    /// Its ordinal within that difference.
-    line: usize,
-    /// Its words.
-    spans: Vec<Marked>,
-}
-
-#[derive(Default, PartialEq)]
-struct Comparison {
-    current: Option<(usize, usize)>,
-    lines: Vec<CompareLine>,
-    hidden: usize,
-}
-
-/// Which difference of how many the comparison shows, clamped to what
-/// exists.
-fn compare_summary(state: &AppState) -> Option<(usize, usize)> {
-    let tab = compare_open(state)?;
-    let disk = disk_text(state, &tab)?;
-    let total = differences(&tab.text.get(), &disk).len();
-    if total == 0 {
-        return None;
-    }
-    Some((state.conflict_difference.get().min(total - 1), total))
-}
-
-fn comparison_content(state: &AppState, tab: &Tab) -> Option<Comparison> {
-    let disk = disk_text(state, tab)?;
-    let mine = tab.text.get().to_string();
-    let diffs = differences(&mine, &disk);
-    if diffs.is_empty() {
-        return Some(Comparison::default());
-    }
-    let index = state.conflict_difference.get().min(diffs.len() - 1);
-    let difference = &diffs[index];
-    let mine_lines = split_lines(&mine);
-    let disk_lines = split_lines(&disk);
-    let mine_region = mine_lines[difference.mine.clone()].join("\n");
-    let disk_region = disk_lines[difference.disk.clone()].join("\n");
-    let all = marked_lines(&word_marks(&mine_region, &disk_region));
-    let hidden = all.len().saturating_sub(COMPARE_MAX_LINES);
-    let lines = all
-        .into_iter()
-        .enumerate()
-        .take(COMPARE_MAX_LINES)
-        .map(|(line, spans)| CompareLine {
-            difference: index,
-            line,
-            spans,
-        })
-        .collect();
-    Some(Comparison {
-        current: Some((index, diffs.len())),
-        lines,
-        hidden,
-    })
-}
-
-/// The column's conflict marks: one dashed warm-grey underline per buffer line
-/// that differs from the file on disk.
-///
-/// `ui::document` (or `ui::glow`) must merge these with the review's
-/// decorations — this module does not own the editor — and it must not apply
-/// them to a document whose `conflict` is false. The compared file's text is
-/// read when the comparison opens ([`crate::state::AppState::refresh_conflict_disk`]);
-/// until then there is nothing to mark.
-pub fn conflict_decorations(state: &AppState, tab: &Tab) -> Vec<EditorDecoration> {
-    if !tab.conflict.get() {
-        return Vec::new();
-    }
-    let mine = tab.text.get().to_string();
-    let Some(disk) = disk_text(state, tab) else {
-        return Vec::new();
-    };
-    differing_lines(&mine, &disk)
-        .into_iter()
-        .map(|line| {
-            // `EditorDecoration` is `#[non_exhaustive]`, so it is a default and
-            // its fields, not a struct literal.
-            #[allow(
-                clippy::field_reassign_with_default,
-                reason = "nsh-base's EditorDecoration cannot be built from a literal"
-            )]
-            let mut decoration = EditorDecoration::default();
-            // An empty range covers its line's row, which is what the mark
-            // styles: the row's text is underlined, dashed, at 8% ink's
-            // neighbour (the conflict colour).
-            decoration.range =
-                EditorRange::new(EditorPosition::new(line, 0), EditorPosition::new(line, 0));
-            decoration.line_style = Some(conflict_line_style());
-            decoration
-        })
-        .collect()
-}
-
-/// The buffer line the comparison is on, for the document lane to bring into
-/// view (`reveal_position`, centred) while `tab`'s comparison is open. The
-/// first differing line of the current difference; `None` when the
-/// comparison is closed or nothing differs.
-pub fn conflict_focus_line(state: &AppState, tab: &Tab) -> Option<u32> {
-    if !tab.conflict.get() {
-        return None;
-    }
-    let (index, _) = compare_summary(state)?;
-    let disk = disk_text(state, tab)?;
-    let diffs = differences(&tab.text.get(), &disk);
-    let difference = diffs.get(index)?;
-    u32::try_from(difference.mine.start).ok()
-}
-
-/// The style of a conflict line's row: a 1px dashed warm-grey underline.
-fn conflict_line_style() -> Style {
-    let line = TextDecoration {
-        underline: true,
-        line_through: false,
-    };
-    Style::default()
-        .with(
-            StyleKey::TextDecorationLine,
-            PropertyValue::TextDecoration(Some(line)),
-        )
-        .with(
-            StyleKey::TextDecorationColor,
-            PropertyValue::Color(Some(tokens::palette().conflict)),
-        )
-        .with(
-            StyleKey::TextDecorationStyle,
-            PropertyValue::DecorationStyle(Some(DecorationStyle::Dashed)),
-        )
-}
-
-// ─── guard ────────────────────────────────────────────────────────────────
 
 /// Whether the destructive close or quit guard is on screen.
 pub fn guard_is_open(state: &AppState) -> bool {
@@ -1066,415 +579,12 @@ fn bind_guard_keys(state: &AppState) {
     }
 }
 
-/// A name two listed tabs share carries its parent folder (`drafts/plan.md`,
-/// `archive/plan.md`).
-fn documents_line(state: &AppState, tab: Option<u64>, language: Language) -> String {
-    let tabs = state.tabs.get();
-    let listed: Vec<&Tab> = match tab {
-        Some(id) => tabs.iter().filter(|tab| tab.id == id).collect(),
-        // Quitting covers whatever is dirty when the decision is made, so
-        // the card lists exactly that, as it changes.
-        None => tabs.iter().filter(|tab| tab.dirty.get()).collect(),
-    };
-    // A name is decorated against every open tab, not just the listed ones:
-    // the single-tab close guard must not show a bare `plan.md` while a
-    // second `plan.md` is open in another folder.
-    let names: Vec<String> = listed.iter().map(|tab| listed_name(tab, &tabs)).collect();
-    names_line(&names, language)
-}
-
-fn listed_name(tab: &Tab, open: &[Tab]) -> String {
-    let name = tab.title.to_string();
-    if tab.untitled {
-        return name;
-    }
-    let shared = open.iter().filter(|other| other.title == tab.title).count();
-    if shared > 1
-        && let Some(folder) = tab.path.parent().and_then(|parent| parent.file_name())
-    {
-        return format!("{}/{name}", folder.to_string_lossy());
-    }
-    name
-}
-
-/// How far the narrow field's overlay eats into the column's content: a
-/// banner inside the covered strip would sit under a preview and take no
-/// press. Zero while the field is in the row or absent.
-fn field_overlay_inset(state: &AppState) -> f32 {
-    let width = shell::client_width_now();
-    let layout = tokens::Layout::of(width);
-    if !layout.field_overlays() || !shell::field_overlays_source(state) {
-        return 0.0;
-    }
-    let sidebar = shell::sidebar_width_now();
-    let content_right = sidebar + tokens::COLUMN_GAP + layout.measure();
-    (content_right - layout.field_left_at(width, sidebar)).max(0.0)
-}
-
-/// [`documents_line`]'s shape for a list of names.
-fn names_line(names: &[String], language: Language) -> String {
-    match names.len() {
-        0 => String::new(),
-        1 => names[0].clone(),
-        2 => names.join(", "),
-        count => match language {
-            Language::English => format!("{}, {} and {} more", names[0], names[1], count - 2),
-            Language::Chinese => format!("{}、{} 等 {} 个文件", names[0], names[1], count),
-        },
-    }
-}
-
-/// One control of the guard card: 164×36, square and flat, never warm — a
-/// local action is lit by ambient light only. `danger` is the destructive
-/// control's ink, and `selected` draws the designed ring on the control the
-/// keyboard is on. The frame itself belongs to [`prims::action`].
-fn card_action(
-    test_id: &str,
-    label: &'static str,
-    danger: bool,
-    selected: impl IntoReactive<bool> + 'static,
-    disabled: impl IntoReactive<bool> + 'static,
-    reference: Option<&ElementRef>,
-    on_press: impl Fn() + 'static,
-) -> impl Interactive + ParentElement {
-    prims::action(
-        test_id,
-        SharedString::from(label),
-        if danger {
-            prims::ActionTone::Danger
-        } else {
-            prims::ActionTone::Full
-        },
-        prims::ActionOptions {
-            disabled: Some(disabled.into_reactive()),
-            reference: reference.cloned(),
-            framed: true,
-            ring: Some(selected.into_reactive()),
-            ..Default::default()
-        },
-        on_press,
-    )
-}
-
-// ─── status line ──────────────────────────────────────────────────────────
-
-fn clear_status_if_current(state: &AppState, generation: crate::state::Ticket) {
-    if state.status_generation.accepts(generation) {
-        state.clear_status();
-    }
-}
-
-/// Create under the app owner so its motion and timer survive workspace remounts.
-#[derive(Clone, Copy)]
-pub(crate) struct StatusPresence {
-    opacity: AnimatedValue,
-    rise: AnimatedValue,
-}
-
-impl StatusPresence {
-    pub(crate) fn new(state: AppState) -> Self {
-        let presence = Self {
-            opacity: animated_value(0.0),
-            rise: animated_value(motion::CARD_RISE_PX),
-        };
-        observe_status(state, presence);
-        presence
-    }
-}
-
-pub(crate) fn status_line(
-    state: AppState,
-    language: Language,
-    presence: StatusPresence,
-) -> impl IntoElement {
-    status_line_at(
-        state,
-        language,
-        presence,
-        crate::state::StatusSurface::Editor,
-    )
-}
-
-pub(crate) fn status_line_at(
-    state: AppState,
-    language: Language,
-    presence: StatusPresence,
-    surface: crate::state::StatusSurface,
-) -> impl IntoElement {
-    let error = state.status_error;
-    let message = state.status;
-    let owner = state.status_surface;
-    let undo_state = state;
-    let undo_message = message;
-    let line = view()
-        .w_full()
-        .h(px(tokens::TYPE_UI_LINE))
-        .bind_opacity(&presence.opacity);
-    let line = if reduced_motion() {
-        line
-    } else {
-        line.bind_translate_y(&presence.rise)
-    };
-    view().test_id("status").w_full().pt(px(SPACE_3)).child(
-        line.flex_row()
-            .justify_end()
-            .items_center()
-            .gap(px(SPACE_2))
-            .child(
-                text(move || {
-                    if owner.get() != surface {
-                        return SharedString::default();
-                    }
-                    message.get().text_in(language)
-                })
-                .font_family(tokens::FONT_UI)
-                .text_size(px(tokens::TYPE_UI))
-                .line_height(px(tokens::TYPE_UI_LINE))
-                .number_of_lines(1)
-                // A long notice ellipsizes instead of pushing its Undo off
-                // the line: the action must stay reachable.
-                .flex_1()
-                .min_w(px(0.0))
-                .text_overflow(EllipsizeMode::Tail)
-                .text_color(move || {
-                    if error.get() {
-                        tokens::palette().danger
-                    } else {
-                        tokens::palette().ink_rest
-                    }
-                })
-                .child(tokens::mono_count(text(move || {
-                    if owner.get() == surface {
-                        message.get().count.clone().unwrap_or_default()
-                    } else {
-                        SharedString::default()
-                    }
-                }))),
-            )
-            .child(when(
-                move || owner.get() == surface && undo_message.get().action.is_some(),
-                move || status_undo(undo_state.clone(), language, surface),
-            )),
-    )
-}
-
-fn status_undo(
-    state: AppState,
-    language: Language,
-    surface: crate::state::StatusSurface,
-) -> impl IntoElement {
-    let duration = prims::press_color_duration();
-    let label_state = state.clone();
-    let press_state = state;
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(SPACE_2))
-        .max_w(move || px(undo_max_width(surface)))
-        .child(prims::faint("\u{00b7}"))
-        .child(
-            prims::press_feedback(
-                view()
-                    .test_id("status-undo")
-                    .role(AccessibilityRole::Button)
-                    .optional_label({
-                        let label_state = label_state.clone();
-                        move || {
-                            label_state
-                                .status
-                                .get()
-                                .action
-                                .map(|action| SharedString::from((action.label)(language)))
-                        }
-                    })
-                    .window_drag(false)
-                    .cursor_pointer()
-                    .bg(Color::TRANSPARENT)
-                    .group()
-                    .flex_shrink(1.0)
-                    .on_press(move |_: &PressEvent| press_state.undo_last()),
-            )
-            .child(
-                text(move || {
-                    label_state
-                        .status
-                        .get()
-                        .action
-                        .map(|action| SharedString::from((action.label)(language)))
-                        .unwrap_or_default()
-                })
-                .test_id("status-action")
-                .font_family(tokens::FONT_UI)
-                .text_size(px(tokens::TYPE_UI))
-                .line_height(px(tokens::TYPE_UI_LINE))
-                .number_of_lines(1)
-                .text_overflow(EllipsizeMode::Tail)
-                .text_color(move || tokens::palette().ink_rest)
-                .transition_colors()
-                .duration(move || duration.get())
-                .group_hover(|s| s.text_color(|| tokens::palette().ink).underline())
-                .group_focus_visible(|s| s.text_color(|| tokens::palette().ink).underline()),
-            ),
-        )
-}
-
-fn undo_max_width(surface: crate::state::StatusSurface) -> f32 {
-    let width = shell::client_width_now();
-    if surface == crate::state::StatusSurface::Editor {
-        tokens::Layout::of(width)
-            .column_width(width)
-            .min(shell::stage_width())
-    } else {
-        width
-    }
-}
-
-fn observe_status(watched: AppState, presence: StatusPresence) {
-    // Effect reruns dispose their tasks; notice deadlines belong to the app owner.
-    let owner = Owner::current();
-    let active_fade = Cell::new(None::<Spawned<()>>);
-    let entry_deadline = Cell::new(None::<nsh_core::time::Instant>);
-    let exit_deadline = Rc::new(Cell::new(None::<nsh_core::time::Instant>));
-    let previous = Cell::new(None::<(crate::state::Ticket, bool, bool)>);
-    let opacity = presence.opacity;
-    let rise = presence.rise;
-    effect(move || {
-        let message = watched.status.get();
-        let generation = watched.status_generation.latest_tracked();
-        // A live Undo on the line holds it open too: its deadline is the
-        // hold's, not the message's fade.
-        let held = watched.status_held.get_untracked() || message.action.is_some();
-        let reduced = reduced_motion();
-        let before = previous.replace(Some((generation, message.is_empty(), reduced)));
-        let same_status = before.is_some_and(|(old_generation, was_empty, _)| {
-            old_generation == generation && was_empty == message.is_empty()
-        });
-        if same_status {
-            if before.is_some_and(|(_, _, was_reduced)| !was_reduced && reduced)
-                && !message.is_empty()
-            {
-                rise.set(0.0);
-                let now = nsh_core::time::now();
-                let duration = Duration::from_secs_f32(motion::REDUCED_CROSSFADE_MS / 1000.0);
-                let reduced_deadline = now + duration;
-                if let Some(deadline) = exit_deadline.get() {
-                    if deadline > reduced_deadline {
-                        exit_deadline.set(Some(reduced_deadline));
-                        if let Some(fade) = active_fade.take() {
-                            fade.cancel();
-                        }
-                        let clearing = watched.clone();
-                        let exit_deadline = Rc::clone(&exit_deadline);
-                        active_fade.set(Some(owner.run(|| {
-                            spawn(async move {
-                                if opacity
-                                    .timing(0.0, motion::REDUCED_CROSSFADE_MS, motion::EASE_OUT)
-                                    .await
-                                {
-                                    exit_deadline.set(None);
-                                    clear_status_if_current(&clearing, generation);
-                                }
-                            })
-                        })));
-                    }
-                } else if entry_deadline
-                    .get()
-                    .is_some_and(|deadline| deadline > reduced_deadline)
-                {
-                    entry_deadline.set(Some(reduced_deadline));
-                    opacity.timing(1.0, motion::REDUCED_CROSSFADE_MS, motion::EASE_OUT);
-                }
-            }
-            return;
-        }
-        if let Some(fade) = active_fade.take() {
-            fade.cancel();
-        }
-        entry_deadline.set(None);
-        exit_deadline.set(None);
-        opacity.stop();
-        rise.stop();
-        if message.is_empty() {
-            if message.action.is_none() {
-                opacity.set(0.0);
-                rise.set(motion::CARD_RISE_PX);
-            }
-            return;
-        }
-        let enter_ms = if reduced {
-            motion::REDUCED_CROSSFADE_MS
-        } else {
-            motion::ENTER_MS
-        };
-        let entry_end = nsh_core::time::now() + Duration::from_millis(enter_ms as u64);
-        entry_deadline.set(Some(entry_end));
-        if reduced {
-            rise.set(0.0);
-        } else {
-            rise.timing(0.0, motion::ENTER_MS, motion::EASE_OUT);
-        }
-        opacity.timing(1.0, enter_ms, motion::EASE_OUT);
-        if held {
-            return;
-        }
-        let clearing = watched.clone();
-        let exit_deadline = Rc::clone(&exit_deadline);
-        let hold_deadline = entry_end + Duration::from_millis(motion::STATUS_HOLD_MS);
-        active_fade.set(Some(owner.run(|| {
-            spawn(async move {
-                nsh_core::element::timer_until(hold_deadline).await;
-                let reduced = untracked(reduced_motion);
-                let exit_ms = if reduced {
-                    motion::REDUCED_CROSSFADE_MS
-                } else {
-                    motion::EXIT_MS
-                };
-                exit_deadline.set(Some(
-                    nsh_core::time::now() + Duration::from_secs_f32(exit_ms / 1000.0),
-                ));
-                if opacity.timing(0.0, exit_ms, motion::EASE_OUT).await {
-                    exit_deadline.set(None);
-                    clear_status_if_current(&clearing, generation);
-                }
-            })
-        })));
-    });
-}
-
 /// The hairline a banner uses to separate itself from the document.
 pub fn banner_rule() -> impl IntoElement {
     view().w_full().pt(px(SPACE_4)).child(prims::hairline())
 }
 
 // ─── the comparison's keys ────────────────────────────────────────────────
-
-fn bind_compare_keys(state: &AppState) {
-    for (key, delta) in [("j", 1isize), ("k", -1isize)] {
-        let state = state.clone();
-        on_key_with(
-            key,
-            KeyOptions {
-                when: When::NotEditing,
-                repeat: true,
-                ..KeyOptions::default()
-            },
-            move |_| step_difference(&state, delta),
-        );
-    }
-    let escape = state.clone();
-    on_key_with(
-        "escape",
-        KeyOptions {
-            when: When::Always,
-            ..KeyOptions::default()
-        },
-        move |_| {
-            escape.escape_top_layer();
-        },
-    );
-}
-
-// ─── copy ─────────────────────────────────────────────────────────────────
 
 /// The notices' copy. New strings live here rather than in `i18n.rs` (a merge
 /// hotspot): the match is exhaustive, so a missing translation is a compile
@@ -1590,7 +700,7 @@ fn more_lines_text(hidden: usize, language: Language) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::test_support::press_and_catch_up;
+    use crate::ui::test_support::{press_and_catch_up, probe_file};
     use std::{
         cell::Cell,
         sync::mpsc,
@@ -2124,6 +1234,109 @@ mod tests {
                 .matches("id:probe-review >> id:status-undo")
                 .expect("valid selector"),
             "the un-routed line carried the Undo"
+        );
+    }
+
+    #[component]
+    fn ConflictBannerProbe() -> impl IntoElement {
+        let state = AppState::new();
+        let open_state = state.clone();
+        let missing_state = state.clone();
+        let conflict_state = state.clone();
+        let banner_state = state.clone();
+        let tabs = state.tabs;
+        view()
+            .w(px(1_200.0))
+            .h(px(800.0))
+            .flex_col()
+            .child(prims::primary_action(
+                "probe-open-plan",
+                "Open",
+                move || {
+                    open_state.open_file(probe_file("conflict-banner", "plan.md", || {
+                        "# Plan\n".to_owned()
+                    }));
+                },
+            ))
+            .child(
+                view()
+                    .test_id("probe-mark-missing")
+                    .focusable(false)
+                    .on_press(move |_: &PressEvent| {
+                        if let Some(tab) = missing_state.active_tab() {
+                            tab.disk_missing.set(true);
+                        }
+                    })
+                    .child(prims::ink("Missing")),
+            )
+            .child(
+                view()
+                    .test_id("probe-mark-conflict")
+                    .focusable(false)
+                    .on_press(move |_: &PressEvent| {
+                        if let Some(tab) = conflict_state.active_tab() {
+                            tab.conflict.set(true);
+                        }
+                    })
+                    .child(prims::ink("Conflict")),
+            )
+            .child(text(move || format!("tabs:{}", tabs.get().len())))
+            .child(when(
+                move || has_conflict(&banner_state),
+                move || conflict_banner(state.clone(), Language::English),
+            ))
+    }
+
+    fn banner_actions(app: &Headless) -> Vec<&'static str> {
+        [
+            "conflict-compare",
+            "conflict-keep-mine",
+            "conflict-use-disk",
+            "conflict-save-as",
+            "conflict-close",
+        ]
+        .into_iter()
+        .filter(|id| {
+            app.screen()
+                .count(&format!("id:{id}"))
+                .expect("the action selector parses")
+                > 0
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_deleted_file_banner_offers_no_disk_version_actions() {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ConflictBannerProbe>());
+        config.viewport = nsh_core::Size::new(Points(1_200.0), Points(800.0));
+        let mut app = Headless::start(config).expect("start the conflict-banner probe");
+        app.wait_for("id:probe-open-plan").expect("the probe");
+        press_and_catch_up(&mut app, "id:probe-open-plan");
+        app.wait_for("text:tabs:1").expect("the opened tab");
+
+        // A file that is still there and differs: the full comparison set.
+        press_and_catch_up(&mut app, "id:probe-mark-conflict");
+        app.wait_for("id:conflict-banner")
+            .expect("the changed-on-disk banner");
+        assert_eq!(
+            banner_actions(&app),
+            [
+                "conflict-compare",
+                "conflict-keep-mine",
+                "conflict-use-disk",
+                "conflict-save-as"
+            ],
+            "a changed file keeps Compare and Use disk version"
+        );
+
+        // The file is gone: no disk version is left to compare with or take.
+        press_and_catch_up(&mut app, "id:probe-mark-missing");
+        app.wait_for("text:Moved or deleted on disk")
+            .expect("the deleted-file label");
+        assert_eq!(
+            banner_actions(&app),
+            ["conflict-keep-mine", "conflict-save-as", "conflict-close"],
+            "a deleted file offers Save As, Keep mine and Close only"
         );
     }
 }

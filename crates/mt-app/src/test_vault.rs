@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -119,6 +119,47 @@ pub(crate) fn review_generation_checked() {
     if let Some(hook) = hook.as_ref() {
         hook();
     }
+}
+
+static TRANSLATION_START_GATES: LazyLock<Mutex<Vec<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+static TRANSLATION_STARTS_REACHED: AtomicUsize = AtomicUsize::new(0);
+static TRANSLATION_TASKS_FINISHED: AtomicUsize = AtomicUsize::new(0);
+
+pub fn gate_translation_start(release: impl Into<PathBuf>) {
+    TRANSLATION_START_GATES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(release.into());
+}
+
+pub fn translation_starts_reached() -> usize {
+    TRANSLATION_STARTS_REACHED.load(Ordering::Acquire)
+}
+
+pub fn translation_tasks_finished() -> usize {
+    TRANSLATION_TASKS_FINISHED.load(Ordering::Acquire)
+}
+
+pub(crate) fn wait_for_translation_start() {
+    let release = {
+        let mut gates = TRANSLATION_START_GATES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if gates.is_empty() {
+            return;
+        }
+        let release = gates.remove(0);
+        TRANSLATION_STARTS_REACHED.fetch_add(1, Ordering::Release);
+        release
+    };
+    while !release.exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub(crate) fn note_translation_finished() {
+    TRANSLATION_TASKS_FINISHED.fetch_add(1, Ordering::Release);
 }
 
 /// How many stepped-clock repaints the glow clock has run, for a test that
@@ -235,6 +276,19 @@ pub(crate) fn wait_for_commit(path: &Path) {
     }
 }
 
+static PICKER_FOCUS_RETURNS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many platform pickers have returned the keyboard to the app's own
+/// window. The Win32 foreground cannot be seen headless, so this is how a
+/// test tells that a picker's answer ran the return path.
+pub fn picker_focus_returns() -> usize {
+    PICKER_FOCUS_RETURNS.load(Ordering::Acquire)
+}
+
+pub(crate) fn note_picker_focus_return() {
+    PICKER_FOCUS_RETURNS.fetch_add(1, Ordering::Release);
+}
+
 static SAVE_GATE_REACHED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the Save As test gate has been reached: the save is waiting for
@@ -251,6 +305,23 @@ pub(crate) fn wait_for_save_gate() {
         return;
     };
     SAVE_GATE_REACHED.store(true, Ordering::Release);
+    let release = PathBuf::from(release);
+    while !release.exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+static PICKER_GATE_REACHED: AtomicBool = AtomicBool::new(false);
+
+pub fn picker_gate_reached() -> bool {
+    PICKER_GATE_REACHED.load(Ordering::Acquire)
+}
+
+pub(crate) fn wait_for_picker_gate() {
+    let Some(release) = std::env::var_os("MARKTURBO_TEST_PICKER_GATE") else {
+        return;
+    };
+    PICKER_GATE_REACHED.store(true, Ordering::Release);
     let release = PathBuf::from(release);
     while !release.exists() {
         std::thread::sleep(Duration::from_millis(5));

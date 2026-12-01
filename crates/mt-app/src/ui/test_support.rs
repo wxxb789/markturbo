@@ -76,3 +76,96 @@ pub(crate) fn probe_file(
         .1
         .clone()
 }
+
+/// A `ui` source file's production lines: the parser locates the inline test
+/// items, so a comment or a string that reads like one cannot decide the
+/// count.
+fn production_lines(source: &str) -> usize {
+    use syn::spanned::Spanned;
+
+    fn tested(meta: &syn::Meta) -> bool {
+        match meta {
+            syn::Meta::Path(path) => path.is_ident("test"),
+            syn::Meta::List(list) => {
+                let Ok(nested) = list.parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                ) else {
+                    return false;
+                };
+                !list.path.is_ident("not") && nested.iter().any(tested)
+            }
+            syn::Meta::NameValue(_) => false,
+        }
+    }
+
+    fn gated_by_test(attrs: &[syn::Attribute]) -> bool {
+        attrs.iter().any(|attr| {
+            attr.path().is_ident("cfg")
+                && attr
+                    .parse_args::<syn::Meta>()
+                    .is_ok_and(|meta| tested(&meta))
+        })
+    }
+
+    fn attrs(item: &syn::Item) -> &[syn::Attribute] {
+        match item {
+            syn::Item::Const(item) => &item.attrs,
+            syn::Item::Enum(item) => &item.attrs,
+            syn::Item::ExternCrate(item) => &item.attrs,
+            syn::Item::Fn(item) => &item.attrs,
+            syn::Item::ForeignMod(item) => &item.attrs,
+            syn::Item::Impl(item) => &item.attrs,
+            syn::Item::Macro(item) => &item.attrs,
+            syn::Item::Mod(item) => &item.attrs,
+            syn::Item::Static(item) => &item.attrs,
+            syn::Item::Struct(item) => &item.attrs,
+            syn::Item::Trait(item) => &item.attrs,
+            syn::Item::TraitAlias(item) => &item.attrs,
+            syn::Item::Type(item) => &item.attrs,
+            syn::Item::Union(item) => &item.attrs,
+            syn::Item::Use(item) => &item.attrs,
+            _ => &[],
+        }
+    }
+
+    let file = syn::parse_file(source).expect("a ui source file parses");
+    let tests: usize = file
+        .items
+        .iter()
+        .filter(|item| gated_by_test(attrs(item)))
+        .map(|item| {
+            let span = item.span();
+            span.end().line + 1 - span.start().line
+        })
+        .sum();
+    source.lines().count() - tests
+}
+
+/// No `ui` source file carries more than 1500 production lines. A file past the
+/// ceiling is a slice to split; the table below is the measurement.
+#[test]
+fn ui_files_stay_within_the_production_line_limit() {
+    fn walk(dir: &std::path::Path, rows: &mut Vec<(usize, String)>) {
+        for entry in std::fs::read_dir(dir).expect("a ui directory lists") {
+            let path = entry.expect("a ui directory entry").path();
+            if path.is_dir() {
+                walk(&path, rows);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = std::fs::read_to_string(&path).expect("a ui source file reads");
+                rows.push((production_lines(&source), path.display().to_string()));
+            }
+        }
+    }
+
+    let mut rows = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui"),
+        &mut rows,
+    );
+    rows.sort_by(|one, other| other.0.cmp(&one.0).then_with(|| one.1.cmp(&other.1)));
+    for (lines, path) in &rows {
+        println!("{lines:>5}  {path}");
+    }
+    let over: Vec<&(usize, String)> = rows.iter().filter(|(lines, _)| *lines > 1500).collect();
+    assert!(over.is_empty(), "split these ui files: {over:#?}");
+}
