@@ -258,6 +258,14 @@
 
 ## Goal 23 residuals (owner accepted 2026-11-29)
 
+- [ ] **A non-streaming provider body is capped only after genai parses it** — Review and Translation call
+  `PreparedModel::exchange_once`, whose `response_byte_limit` is checked after genai 0.6.5's
+  `WebResponse::from_reqwest_response` has buffered `res.text()` and parsed the whole JSON; only the Revision
+  streaming path rejects an over-cap chunk as it arrives. A compatible endpoint that answers one huge non-streaming
+  JSON can therefore consume memory up to the body size before `ResponseTooLarge`. genai 0.6.5 exposes no
+  bounded-read hook (`WebClient` is a concrete struct and `AdapterDispatcher` is `pub(crate)`), so the fix needs an
+  upstream option, a fork, or a project-owned non-streaming reader that enforces the cap on the raw body read
+  before parsing.
 - [ ] `settings.toml` is still written in place, so a crash mid-write can leave a torn file. An atomic replace lost the
   file's ACL, POSIX ACL, symlink and backup semantics, and its staged copy carried the legacy plaintext key. The fix
   path: first migrate the legacy plaintext key out of `settings.toml` and stop writing it, then replace atomically

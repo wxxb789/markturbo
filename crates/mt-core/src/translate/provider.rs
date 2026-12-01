@@ -6,22 +6,28 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
-use crate::translate::{Translation, TranslationRequest, TranslationScopeKind, TranslationService};
+use crate::translate::{
+    TRANSLATION_REQUEST_TIMEOUT, Translation, TranslationRequest, TranslationScopeKind,
+    TranslationService,
+};
 #[cfg(feature = "model-transport")]
-use genai::chat::{ChatMessage, ChatRequest, ChatResponse};
-#[cfg(feature = "model-transport")]
-use genai::{Client, ServiceTarget};
+use genai::chat::{ChatMessage, ChatOptions, ChatRequest};
 
 use crate::credentials::{CredentialError, CredentialSource, CredentialVault, ResolvedCredential};
 use crate::model::Provider;
 #[cfg(feature = "model-transport")]
-use crate::model::transport::{client_for_endpoint, request_failure_hint, runtime, service_target};
+use crate::model::transport::{ExchangeError, PreparedModel};
 use crate::model::{
     ConsentCapability, ConsentError, EndpointIdentity, EndpointIdentityError, ModelConfig,
     ModelOperation, ModelRequestDisclosure, OutboundScope, RequestAuthorization,
 };
 use crate::settings::SettingsData;
+
+/// Maximum decoded provider text retained for one Translation response.
+pub const TRANSLATION_MAX_DECODED_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Model configuration and credential fixed for one pending translation.
 ///
@@ -232,23 +238,13 @@ impl PreparedTranslation {
 
     #[cfg(feature = "model-transport")]
     fn into_translator(self) -> Result<GenAiTranslator, TranslationError> {
-        runtime().map_err(|_| TranslationError::TransportUnavailable {
-            provider: self.config.provider(),
-            endpoint: self.config.endpoint().clone(),
-        })?;
-        let client = client_for_endpoint(self.config.endpoint()).map_err(|_| {
+        let model = PreparedModel::new(&self.config, self.credential.secret()).map_err(|_| {
             TranslationError::TransportUnavailable {
                 provider: self.config.provider(),
                 endpoint: self.config.endpoint().clone(),
             }
         })?;
-        let target = service_target(&self.config, self.credential.secret());
-        Ok(GenAiTranslator {
-            target,
-            client: client.clone(),
-            provider: self.config.provider(),
-            endpoint: self.config.endpoint().clone(),
-        })
+        Ok(GenAiTranslator { model })
     }
 }
 
@@ -273,10 +269,31 @@ impl PreparedTranslationRequest {
         authorization: RequestAuthorization,
         target_lang: &str,
     ) -> anyhow::Result<Translation> {
+        self.execute_with(
+            authorization,
+            target_lang,
+            &AtomicBool::new(false),
+            TRANSLATION_REQUEST_TIMEOUT,
+        )
+    }
+
+    /// Execute with the caller's cancellation token and per-call deadline.
+    ///
+    /// This is the A17 bounded path: Translation shares the same exchange
+    /// contract as Review and Revision instead of relying on the client's
+    /// connection timeout alone.
+    pub fn execute_with(
+        self,
+        authorization: RequestAuthorization,
+        target_lang: &str,
+        cancelled: &AtomicBool,
+        timeout: Duration,
+    ) -> anyhow::Result<Translation> {
         let service = self
             .prepared
             .into_service(&self.disclosure, authorization)?;
-        self.request.execute(target_lang, service.as_ref())
+        self.request
+            .execute_with(target_lang, service.as_ref(), cancelled, timeout)
     }
 }
 
@@ -327,6 +344,20 @@ pub enum TranslationError {
     AuthorizationMismatch {
         provider: Provider,
         endpoint: EndpointIdentity,
+    },
+    Cancelled {
+        provider: Provider,
+        endpoint: EndpointIdentity,
+    },
+    Timeout {
+        provider: Provider,
+        endpoint: EndpointIdentity,
+    },
+    ResponseTooLarge {
+        provider: Provider,
+        endpoint: EndpointIdentity,
+        byte_size: usize,
+        limit: usize,
     },
     TransportUnavailable {
         provider: Provider,
@@ -406,6 +437,26 @@ impl fmt::Display for TranslationError {
                 "{provider} request authorization does not match Translation at {}; review and approve the current disclosure.",
                 endpoint.normalized_identity()
             ),
+            Self::Cancelled { provider, endpoint } => write!(
+                formatter,
+                "{provider} translation request to {} was cancelled.",
+                endpoint.normalized_identity()
+            ),
+            Self::Timeout { provider, endpoint } => write!(
+                formatter,
+                "{provider} translation request to {} timed out.",
+                endpoint.normalized_identity()
+            ),
+            Self::ResponseTooLarge {
+                provider,
+                endpoint,
+                byte_size,
+                limit,
+            } => write!(
+                formatter,
+                "{provider} at {} returned {byte_size} decoded translation bytes, over the {limit}-byte response limit.",
+                endpoint.normalized_identity()
+            ),
             Self::TransportUnavailable { provider, endpoint } => write!(
                 formatter,
                 "{provider} transport for {} could not start; verify the local TLS and network configuration.",
@@ -442,40 +493,105 @@ impl fmt::Debug for TranslationError {
 
 impl std::error::Error for TranslationError {}
 
+/// Map the one shared transport error onto the public Translation taxonomy.
 #[cfg(feature = "model-transport")]
-struct GenAiTranslator {
-    target: ServiceTarget,
-    client: Client,
+fn translation_exchange_error(
+    error: ExchangeError,
     provider: Provider,
     endpoint: EndpointIdentity,
+) -> TranslationError {
+    match error {
+        ExchangeError::Cancelled => TranslationError::Cancelled { provider, endpoint },
+        ExchangeError::Timeout => TranslationError::Timeout { provider, endpoint },
+        ExchangeError::TransportUnavailable => {
+            TranslationError::TransportUnavailable { provider, endpoint }
+        }
+        ExchangeError::RequestFailed { hint } => TranslationError::RequestFailed {
+            provider,
+            endpoint,
+            hint,
+        },
+        ExchangeError::MissingResponseText => {
+            TranslationError::MissingResponseText { provider, endpoint }
+        }
+        ExchangeError::ResponseTooLarge { byte_size, limit } => {
+            TranslationError::ResponseTooLarge {
+                provider,
+                endpoint,
+                byte_size,
+                limit,
+            }
+        }
+        ExchangeError::MalformedResponse => {
+            TranslationError::InvalidTranslationResponse { provider, endpoint }
+        }
+    }
+}
+
+#[cfg(feature = "model-transport")]
+struct GenAiTranslator {
+    model: PreparedModel,
 }
 
 #[cfg(feature = "model-transport")]
 impl GenAiTranslator {
-    fn execute(&self, request: ChatRequest) -> Result<ChatResponse, TranslationError> {
-        runtime()
-            .map_err(|_| TranslationError::TransportUnavailable {
-                provider: self.provider,
-                endpoint: self.endpoint.clone(),
-            })?
-            .block_on(self.client.exec_chat(self.target.clone(), request, None))
-            .map_err(|error| TranslationError::RequestFailed {
-                provider: self.provider,
-                endpoint: self.endpoint.clone(),
-                hint: request_failure_hint(&error),
-            })
+    /// The one bounded exchange: cancellation, deadline and the decoded-text
+    /// cap come from the shared contract, not from this operation.
+    fn exchange(
+        &self,
+        request: ChatRequest,
+        cancelled: &AtomicBool,
+        timeout: Duration,
+    ) -> Result<String, TranslationError> {
+        let provider = self.model.provider();
+        let endpoint = self.model.endpoint().clone();
+        self.model
+            .exchange(
+                request,
+                ChatOptions::default(),
+                false,
+                cancelled,
+                timeout,
+                TRANSLATION_MAX_DECODED_RESPONSE_BYTES,
+            )
+            .map(|response| response.text)
+            .map_err(|error| translation_exchange_error(error, provider, endpoint))
     }
 
     fn test_connection(&self) -> Result<(), TranslationError> {
         let request = ChatRequest::from_system(CREDENTIAL_TEST_SYSTEM_PROMPT)
             .append_message(ChatMessage::user(CREDENTIAL_TEST_USER_PROMPT));
-        self.execute(request).map(|_| ())
+        let provider = self.model.provider();
+        let endpoint = self.model.endpoint().clone();
+        self.model
+            .probe(
+                request,
+                ChatOptions::default(),
+                &AtomicBool::new(false),
+                TRANSLATION_REQUEST_TIMEOUT,
+            )
+            .map_err(|error| translation_exchange_error(error, provider, endpoint))
     }
 }
 
 #[cfg(feature = "model-transport")]
 impl TranslationService for GenAiTranslator {
     fn translate(&self, texts: &[String], target_lang: &str) -> anyhow::Result<Vec<String>> {
+        self.translate_with(
+            texts,
+            target_lang,
+            &AtomicBool::new(false),
+            TRANSLATION_REQUEST_TIMEOUT,
+        )
+    }
+
+    fn translate_with(
+        &self,
+        texts: &[String],
+        target_lang: &str,
+        cancelled: &AtomicBool,
+        timeout: Duration,
+    ) -> anyhow::Result<Vec<String>> {
         let user = serde_json::json!({
             "target_language": target_lang,
             "texts": texts,
@@ -484,25 +600,18 @@ impl TranslationService for GenAiTranslator {
         let request =
             ChatRequest::from_system(SYSTEM_PROMPT).append_message(ChatMessage::user(user));
 
-        let response = self.execute(request)?;
+        let text = self.exchange(request, cancelled, timeout)?;
 
-        let text =
-            response
-                .into_first_text()
-                .ok_or_else(|| TranslationError::MissingResponseText {
-                    provider: self.provider,
-                    endpoint: self.endpoint.clone(),
-                })?;
         let payload = extract_json_array(&text).ok_or_else(|| {
             TranslationError::InvalidTranslationResponse {
-                provider: self.provider,
-                endpoint: self.endpoint.clone(),
+                provider: self.model.provider(),
+                endpoint: self.model.endpoint().clone(),
             }
         })?;
         serde_json::from_str(payload).map_err(|_| {
             TranslationError::InvalidTranslationResponse {
-                provider: self.provider,
-                endpoint: self.endpoint.clone(),
+                provider: self.model.provider(),
+                endpoint: self.model.endpoint().clone(),
             }
             .into()
         })
@@ -547,7 +656,9 @@ mod tests {
     use crate::{DocType, Document};
 
     use super::*;
-    use crate::model::transport::{ProxyPolicy, provider_adapter, proxy_policy};
+    use crate::model::transport::{
+        ProxyPolicy, client_for_endpoint, provider_adapter, proxy_policy,
+    };
     use crate::model::{ConsentDecision, ConsentError, OutboundScopeKind};
     use crate::test_support::credentials::FakeCredentialStore;
     use crate::test_support::loopback::LoopbackRequest;
@@ -1070,6 +1181,16 @@ mod tests {
     }
 
     #[test]
+    fn credential_test_accepts_a_decoded_response_without_text() {
+        let response = r#"{"id":"chatcmpl-test","model":"translation-test-model","choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"only reasoning"},"finish_reason":"length"}]}"#;
+        let (base_url, requests) = one_shot_server("200 OK", Vec::new(), response);
+        let (prepared, _vault) = session_prepared(Provider::OpenAiChat, base_url);
+
+        prepared.test_connection().unwrap();
+        assert!(requests.recv_timeout(Duration::from_secs(10)).is_ok());
+    }
+
+    #[test]
     fn every_wire_format_keeps_the_normalized_api_base_path() {
         for (provider, expected_path) in [
             (Provider::OpenAiChat, "/v1/chat/completions"),
@@ -1122,6 +1243,91 @@ mod tests {
         );
         assert_eq!(extract_json_array("```\n[\"a\"]\n```"), None);
         assert_eq!(extract_json_array("{\"texts\":[\"a\"]}"), None);
+    }
+
+    #[test]
+    fn cancellation_stops_a_waiting_translation_request() {
+        let (base_url, requests) = crate::test_support::loopback::serve_once(
+            crate::test_support::loopback::CannedResponse::Hold,
+        )
+        .into_parts();
+        let (prepared, _vault) = session_prepared(Provider::OpenAiChat, base_url);
+        let service = authorized_service(prepared, OutboundScope::selection(5));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancellation = Arc::clone(&cancelled);
+        let trigger = std::thread::spawn(move || {
+            requests.recv_timeout(Duration::from_secs(2)).unwrap();
+            cancellation.store(true, std::sync::atomic::Ordering::Release);
+        });
+
+        let error = service
+            .translate_with(
+                &["bonjour".into()],
+                "fr",
+                &cancelled,
+                Duration::from_secs(30),
+            )
+            .unwrap_err();
+        trigger.join().unwrap();
+        assert!(matches!(
+            error.downcast_ref::<TranslationError>(),
+            Some(TranslationError::Cancelled { .. })
+        ));
+    }
+
+    #[test]
+    fn a_per_call_timeout_stops_a_waiting_translation_request() {
+        let (base_url, _requests) = crate::test_support::loopback::serve_once(
+            crate::test_support::loopback::CannedResponse::Hold,
+        )
+        .into_parts();
+        let (prepared, _vault) = session_prepared(Provider::OpenAiChat, base_url);
+        let service = authorized_service(prepared, OutboundScope::selection(5));
+
+        let error = service
+            .translate_with(
+                &["bonjour".into()],
+                "fr",
+                &AtomicBool::new(false),
+                Duration::from_millis(100),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<TranslationError>(),
+            Some(TranslationError::Timeout { .. })
+        ));
+    }
+
+    #[test]
+    fn an_oversized_translation_response_is_rejected() {
+        let oversized = "x".repeat(TRANSLATION_MAX_DECODED_RESPONSE_BYTES + 1);
+        let body = serde_json::json!({
+            "id": "chatcmpl-translation",
+            "model": "translation-test-model",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": oversized},
+                "finish_reason": "stop",
+            }],
+        })
+        .to_string();
+        let (base_url, requests) = one_shot_server("200 OK", Vec::new(), &body);
+        let (prepared, _vault) = session_prepared(Provider::OpenAiChat, base_url);
+        let service = authorized_service(prepared, OutboundScope::selection(5));
+
+        let error = service
+            .translate_with(
+                &["bonjour".into()],
+                "fr",
+                &AtomicBool::new(false),
+                Duration::from_secs(5),
+            )
+            .unwrap_err();
+        assert!(requests.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(matches!(
+            error.downcast_ref::<TranslationError>(),
+            Some(TranslationError::ResponseTooLarge { .. })
+        ));
     }
 }
 

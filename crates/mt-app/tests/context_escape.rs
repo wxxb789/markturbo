@@ -181,6 +181,9 @@ fn escape_cancels_a_translation_in_flight_before_closing_context() {
     let (mut app, _work, release_response, _answer_read) = start_waiting_translation(&fixture);
 
     open_context(&mut app);
+    // The cancellation token aborts the request, so the task exits and its
+    // answer is refused; only then does the test release the response.
+    let superseded = mt_app::state::translation_superseded();
     app.press_key("escape").expect("Escape");
     app.wait_for("text:Cancelled — nothing will be applied.")
         .expect("the translation is cancelled");
@@ -189,15 +192,13 @@ fn escape_cancels_a_translation_in_flight_before_closing_context() {
         "the Escape closed Context under the in-flight translation: {:?}",
         app.screen().texts()
     );
-
-    let superseded = mt_app::state::translation_superseded();
-    release_response.send(()).expect("release the late answer");
     support::wait_for_marker(
         &mut app,
-        "the late translation to be dropped",
+        "the withdrawn translation to be dropped",
         Duration::from_secs(10),
         |_| mt_app::state::translation_superseded() > superseded,
     );
+    release_response.send(()).expect("release the late answer");
     assert!(
         !app.shows("你好"),
         "the late translation was applied: {:?}",
@@ -224,18 +225,19 @@ fn an_editor_selection_collapses_before_escape_cancels_a_translation() {
         app.screen().texts()
     );
 
+    // The cancellation token aborts the request, so the task exits and its
+    // answer is refused; only then does the test release the response.
+    let superseded = mt_app::state::translation_superseded();
     app.press_key("escape").expect("the page's Escape");
     app.wait_for("text:Cancelled — nothing will be applied.")
         .expect("the translation is cancelled");
-
-    let superseded = mt_app::state::translation_superseded();
-    release_response.send(()).expect("release the late answer");
     support::wait_for_marker(
         &mut app,
-        "the late translation to be dropped",
+        "the withdrawn translation to be dropped",
         Duration::from_secs(10),
         |_| mt_app::state::translation_superseded() > superseded,
     );
+    release_response.send(()).expect("release the late answer");
     assert!(
         !app.shows("你好"),
         "the late translation was applied: {:?}",
