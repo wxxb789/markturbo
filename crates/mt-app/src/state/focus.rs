@@ -57,6 +57,8 @@ impl AppState {
     /// to ask for it again or every key is lost.
     pub(crate) async fn pick_with_focus<T>(&self, picked: impl Future<Output = T>) -> T {
         let answer = picked.await;
+        #[cfg(any(test, feature = "test-vault"))]
+        let _ = blocking(crate::test_vault::wait_for_picker_gate).await;
         if let Some(window) = self.main_window.borrow().clone() {
             window.focus();
         }

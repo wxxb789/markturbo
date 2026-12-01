@@ -270,6 +270,23 @@ pub(crate) fn wait_for_save_gate() {
     }
 }
 
+static PICKER_GATE_REACHED: AtomicBool = AtomicBool::new(false);
+
+pub fn picker_gate_reached() -> bool {
+    PICKER_GATE_REACHED.load(Ordering::Acquire)
+}
+
+pub(crate) fn wait_for_picker_gate() {
+    let Some(release) = std::env::var_os("MARKTURBO_TEST_PICKER_GATE") else {
+        return;
+    };
+    PICKER_GATE_REACHED.store(true, Ordering::Release);
+    let release = PathBuf::from(release);
+    while !release.exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 static SUPERSEDED_OPENS: LazyLock<Mutex<Vec<PathBuf>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 /// Whether the folder open for `path` returned after a newer request took

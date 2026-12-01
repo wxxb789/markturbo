@@ -158,6 +158,7 @@ fn PickerFocusProbe() -> impl IntoElement {
     let editor_state = state.clone();
     let page_state = state.clone();
     let column_state = state.clone();
+    let second = signal(false);
     let presence = crate::ui::notices::StatusPresence::new(state.clone());
     view()
         .flex_col()
@@ -192,6 +193,30 @@ fn PickerFocusProbe() -> impl IntoElement {
             text(move || format!("editor: {}", editor_state.source_editor_focused.get()))
                 .test_id("picker-editor-focused"),
         )
+        .child(
+            view()
+                .test_id("picker-open-secondary")
+                .h(px(40.0))
+                .w(px(120.0))
+                .focusable(false)
+                .on_press(move |_: &PressEvent| second.set(true))
+                .child(prims_text("secondary")),
+        )
+        .child(when(
+            move || second.get(),
+            move || {
+                nsh_core::element::desktop::window()
+                    .id("secondary")
+                    .default_size(size(px(320.0), px(240.0)))
+                    .content(|| {
+                        view()
+                            .test_id("secondary-window")
+                            .w(px(320.0))
+                            .h(px(240.0))
+                            .child(prims_text("secondary window"))
+                    })
+            },
+        ))
         .child(
             view().flex_1().min_h(px(0.0)).child(
                 when(
@@ -251,14 +276,47 @@ fn wait_for_picker_focus_returns(app: &mut nsh_testing::Headless, expected: usiz
     }
 }
 
+fn wait_for_picker_gate(app: &mut nsh_testing::Headless) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !crate::test_vault::picker_gate_reached() {
+        assert!(
+            Instant::now() < deadline,
+            "the picker never reached its gate"
+        );
+        app.next_change(Duration::from_millis(25))
+            .expect("pump while the picker waits");
+    }
+}
+
+fn open_second_window(app: &mut nsh_testing::Headless) {
+    app.press("id:picker-open-secondary")
+        .expect("open a second window");
+    assert!(
+        !app.window_state("main")
+            .expect("the main window's state")
+            .expect("the main window is open")
+            .focused,
+        "the second window takes the focus first"
+    );
+    assert!(
+        app.window_state("secondary")
+            .expect("the second window's state")
+            .expect("the second window is open")
+            .focused,
+        "the second window holds the focus"
+    );
+}
+
 #[test]
 fn save_as_returns_the_keyboard_after_the_picker_answers() {
     let gate = tempfile::tempdir().expect("a gate dir");
     let release = gate.path().join("release-save");
+    let picker_release = gate.path().join("release-picker");
     // SAFETY: nextest runs one test per process, and no other lib test asks
     // for a Save As.
     unsafe {
         std::env::set_var("MARKTURBO_TEST_SAVE_GATE", &release);
+        std::env::set_var("MARKTURBO_TEST_PICKER_GATE", &picker_release);
     }
     let mut app = picker_focus_app();
     app.on_pick_save_path(None)
@@ -279,8 +337,18 @@ fn save_as_returns_the_keyboard_after_the_picker_answers() {
         app.screen().texts()
     );
     std::fs::write(&release, "go").expect("release the picker");
+    wait_for_picker_gate(&mut app);
+    open_second_window(&mut app);
+    std::fs::write(&picker_release, "go").expect("release the focus return");
     app.wait_for("text:focus: Editor")
         .expect("the app asks for the editor after the picker answers");
+    assert!(
+        app.window_state("main")
+            .expect("the main window's state")
+            .expect("the main window is open")
+            .focused,
+        "the picker must return the keyboard to the main window"
+    );
     app.wait_for("text:editor: true")
         .expect("the editor takes the keyboard again");
     app.press_key("x").expect("type into the returned keyboard");
@@ -294,24 +362,53 @@ fn save_as_returns_the_keyboard_after_the_picker_answers() {
     // SAFETY: same as the set above.
     unsafe {
         std::env::remove_var("MARKTURBO_TEST_SAVE_GATE");
+        std::env::remove_var("MARKTURBO_TEST_PICKER_GATE");
     }
 }
 
 #[test]
 fn the_folder_picker_returns_the_keyboard_after_it_answers() {
+    let gate = tempfile::tempdir().expect("a gate dir");
+    let release = gate.path().join("release-folder");
+    // SAFETY: nextest runs one test per process, and no other lib test opens
+    // the folder picker.
+    unsafe {
+        std::env::set_var("MARKTURBO_TEST_PICKER_GATE", &release);
+    }
     let mut app = picker_focus_app();
     app.on_pick_paths(Vec::new())
         .expect("answer the picker with Cancel");
     let before = crate::test_vault::picker_focus_returns();
     app.press("id:picker-folder")
         .expect("open the folder picker");
+    wait_for_picker_gate(&mut app);
+    open_second_window(&mut app);
+    std::fs::write(&release, "go").expect("release the focus return");
     wait_for_picker_focus_returns(&mut app, before + 1, "the folder picker to return");
+    assert!(
+        app.window_state("main")
+            .expect("the main window's state")
+            .expect("the main window is open")
+            .focused,
+        "the picker must return the keyboard to the main window"
+    );
     app.wait_for("text:focus: Editor")
         .expect("the editor takes the keyboard back");
+    // SAFETY: same as the set above.
+    unsafe {
+        std::env::remove_var("MARKTURBO_TEST_PICKER_GATE");
+    }
 }
 
 #[test]
 fn the_export_picker_returns_the_keyboard_after_it_answers() {
+    let gate = tempfile::tempdir().expect("a gate dir");
+    let release = gate.path().join("release-export");
+    // SAFETY: nextest runs one test per process, and no other lib test exports
+    // the usage counters.
+    unsafe {
+        std::env::set_var("MARKTURBO_TEST_PICKER_GATE", &release);
+    }
     let mut app = picker_focus_app();
     app.on_pick_save_path(None)
         .expect("answer the picker with Cancel");
@@ -321,5 +418,19 @@ fn the_export_picker_returns_the_keyboard_after_it_answers() {
     let before = crate::test_vault::picker_focus_returns();
     app.press("id:picker-export")
         .expect("export the usage counters");
+    wait_for_picker_gate(&mut app);
+    open_second_window(&mut app);
+    std::fs::write(&release, "go").expect("release the focus return");
     wait_for_picker_focus_returns(&mut app, before + 1, "the export picker to return");
+    assert!(
+        app.window_state("main")
+            .expect("the main window's state")
+            .expect("the main window is open")
+            .focused,
+        "the picker must return the keyboard to the main window"
+    );
+    // SAFETY: same as the set above.
+    unsafe {
+        std::env::remove_var("MARKTURBO_TEST_PICKER_GATE");
+    }
 }
