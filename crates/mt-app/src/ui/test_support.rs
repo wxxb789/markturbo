@@ -92,7 +92,13 @@ fn production_lines(source: &str) -> usize {
                 ) else {
                     return false;
                 };
-                !list.path.is_ident("not") && nested.iter().any(tested)
+                if list.path.is_ident("all") {
+                    nested.iter().any(tested)
+                } else if list.path.is_ident("any") {
+                    !nested.is_empty() && nested.iter().all(tested)
+                } else {
+                    false
+                }
             }
             syn::Meta::NameValue(_) => false,
         }
@@ -168,4 +174,35 @@ fn ui_files_stay_within_the_production_line_limit() {
     }
     let over: Vec<&(usize, String)> = rows.iter().filter(|(lines, _)| *lines > 1500).collect();
     assert!(over.is_empty(), "split these ui files: {over:#?}");
+}
+
+#[test]
+fn only_an_item_a_test_build_can_build_alone_is_test_code() {
+    let item = "fn probe() {}\n";
+    for gate in [
+        "any(test, windows)",
+        "any(test, feature = \"probe\")",
+        "not(test)",
+        "any(test, not(test))",
+        "all(not(test), unix)",
+    ] {
+        let source = format!("#[cfg({gate})]\n{item}");
+        assert_eq!(
+            production_lines(&source),
+            source.lines().count(),
+            "#[cfg({gate})] compiles without test"
+        );
+    }
+    for gate in [
+        "test",
+        "any(test)",
+        "all(test, windows)",
+        "any(all(test, unix), test)",
+    ] {
+        let source = format!("#[cfg({gate})]\n{item}");
+        assert!(
+            production_lines(&source) < 2,
+            "#[cfg({gate})] is built under test only"
+        );
+    }
 }

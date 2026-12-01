@@ -357,33 +357,11 @@ Size:
 - **Why:** #53, #57, #58 and #63 fixed scope bugs in the tokenizer.
 - **Fix:** rewrite the preview's document rewriter on lol_html's byte-preserving handlers.
 - **Invariant risk:** High. The CSP, the sandbox and Web Preview Isolation must not weaken.
-- **Outcome (2026-12-01, wave 3 lane U):** shipped on lol_html 3.0.3 (`registry+https://github.com/rust-lang/crates.io-index`,
-  installed through the company package mirror), added to `[workspace.dependencies]`. The hand-written
-  tokenizer, its raw-text/scope bookkeeping and its `LinkScope` scanner are gone; `tag_attributes` and
-  `scan_tag_end` remain for the authored-bytes slices lol_html hands back, and the Markdown path keeps
-  its own scanners (`next_flow_script`, `raw_text_name`, the placeholder restore).
-  - `neutralize_document_links` re-reads each `<link …>` start tag from its element span and replaces the
-    start tag with `<template data-mt-link …>`, so the authored bytes outside it pass through unchanged.
-    lol_html's tokenizer decides which bytes are markup at all — never raw text, comments or scripting.
-  - `build_html_raw` takes its head insert offset from a lol_html observation pass (element, comment and
-    doctype spans) followed by the authored-trivia walk that steps whitespace, legal comments and a valid
-    doctype; the splice itself is unchanged.
-  - Differential: the deleted implementation was kept as `#[cfg(test)] mod legacy` and compared byte for
-    byte against the new one over `a26_corpus()` — the existing web test inputs plus the corpus fixtures —
-    for 267 page rewrites (89 sources, each as the source, the legacy shell and the new shell): **0
-    mismatches**. The module and the differential test were deleted in the same change, after that run.
-  - One input class the two decide differently, recorded rather than papered over: a `<link>` inside a
-    CDATA section (`<svg><![CDATA[<link …>]]></svg>`). lol_html reports the section's content as text, so
-    it reaches the document as authored; the hand scanner rewrote the `<link>` inside that text. Both
-    outcomes are inert in a browser — the browser treats CDATA content in foreign content as text, not
-    markup — so the difference is cosmetic, and the class is excluded from the corpus for that reason.
-  - Owner accepted 2026-12-01, keeping lol_html for the two divergences the port surfaced: a
-    `<head<link …>` reads as one tag name — as browsers' tokenizers read it — so the inner link stays
-    as authored; and a `<script>` after nested svg `foreignObject` counts as svg content, so a `<link>`
-    inside its text is neutralized — more conservative, and it changes that script's literal.
-  - The `<!doctype …>` validity predicate stays hand-written in the trivia walk: lol_html exposes no
-    `force_quirks` result.
-  - Candidate html5ever 0.27 was rejected before lol_html was adopted: the pinned version exposes tokens
+- **Outcome (2026-12-01, wave 3 lane U):** Held, owner 2026-12-01: implemented on lol_html 3.0.3 (branch
+  `hold/a26-lol-html`, 0 mismatches over 282 pages), not shipped because GHSA-4mwc-7445-8xvx and
+  GHSA-6hc8-66v8-xhf6 are fixed only in unreleased 3.0.4. Re-land on lol_html ≥ 3.0.4 with the PR #107
+  review input `<svg/><script>const tag = /<link>/;</script>` as a byte-equality test.
+  - Candidate html5ever 0.27 was rejected before lol_html was chosen: the pinned version exposes tokens
     to a sink only as `TokenSink::process_token(&mut self, token: Token, line_number: u64)` — a line
     number, never a byte offset — `markup5ever_rcdom` 0.3 stores no source location, the tokens are lossy
     (`HREF="a&amp;b"` arrives lowercased and entity-decoded, `</script>` and `</script >` collapse into
@@ -580,7 +558,8 @@ Size:
 - Splitting mt-core `review.rs`.
 - Replacing `web.rs`'s hand-written HTML tokenizer with html5ever (A26): the pinned tokenizer reports no
   source positions and its tokens are lossy, and the tree-builder round trip rewrites authored bytes;
-  lol_html 3's byte-preserving element spans replaced it instead, see A26's outcome.
+  lol_html 3's byte-preserving element spans are the chosen replacement instead, held for lol_html ≥ 3.0.4,
+  see A26's outcome.
 - A core consent state machine: `ConsentState` already is one.
 - Building production JSON from strings: none found.
 - Duplicated CSP: none found.

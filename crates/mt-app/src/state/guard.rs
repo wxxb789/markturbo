@@ -590,15 +590,71 @@ impl AppState {
         // The card owns Enter once it shows; until then an Enter must not
         // reach the focused editor and change the text the decision is about.
         self.blur_source_editor();
-        match self.capture_overwrite_authorization(&tab) {
+        if tab.disk_missing.get_untracked() {
+            self.restore_missing_active(tab);
+            return;
+        }
+        self.request_overwrite(&tab);
+    }
+
+    fn request_overwrite(&self, tab: &Tab) {
+        match self.capture_overwrite_authorization(tab) {
             Ok(authorization) => {
                 self.open_guard_with(GuardKind::OverwriteDisk(tab.id), Some(authorization));
             }
             Err(error) => {
-                self.note_conflict(&tab);
+                self.note_conflict(tab);
                 self.notify_failure(crate::i18n::Key::OverwriteFailed, &error);
             }
         }
+    }
+
+    fn restore_missing_active(&self, tab: Tab) {
+        let authorization = {
+            let loaded = tab.loaded.borrow();
+            SaveAuthorization::normal().authorize_missing_recreation(&loaded)
+        };
+        let authorization = match authorization {
+            Ok(authorization) => authorization,
+            Err(SaveError::Conflict) => {
+                tab.disk_missing.set(false);
+                self.note_conflict(&tab);
+                self.request_overwrite(&tab);
+                return;
+            }
+            Err(error) => {
+                self.notify_failure(crate::i18n::Key::OverwriteFailed, &error);
+                return;
+            }
+        };
+        Self::advance_disk_baseline(&tab);
+        let text = tab.text.get().to_string();
+        let loaded = tab.loaded.borrow().clone();
+        let state = self.clone();
+        self.spawn_task(async move {
+            match io::save_with(&loaded, &text, &authorization) {
+                Ok(outcome) => {
+                    tab.loaded.borrow_mut().stamp = outcome.stamp;
+                    tab.dirty.set(false);
+                    tab.conflict.set(false);
+                    tab.disk_missing.set(false);
+                    state.retire_tab_recovery(&tab);
+                    state.recovery_tracks.borrow_mut().remove(&tab.id);
+                    state.record_usage(UsageEvent::ArtifactSaved);
+                    state.notify_named(crate::i18n::Key::Saved, &tab.path);
+                }
+                Err(SaveError::Conflict) => {
+                    tab.disk_missing.set(false);
+                    state.note_conflict(&tab);
+                    state.notify_held(SharedString::from(crate::i18n::t(
+                        state.settings.get().language,
+                        crate::i18n::Key::SaveConflictDetail,
+                    )));
+                }
+                Err(error) => state.notify_failure(crate::i18n::Key::OverwriteFailed, &error),
+            }
+            state.focus_editor();
+        });
     }
 
     /// The disk version an Overwrite confirmation is bound to: the version an

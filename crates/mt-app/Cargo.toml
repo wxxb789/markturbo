@@ -40,7 +40,6 @@ env_logger.workspace = true
 log.workspace = true
 tracing.workspace = true
 markdown.workspace = true
-lol_html.workspace = true
 encoding_rs.workspace = true
 unicode-script.workspace = true
 unicode-segmentation.workspace = true
