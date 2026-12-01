@@ -1768,13 +1768,14 @@ mod tests {
                 .to_owned();
         app.type_text("id:api-key", "synthetic-probe-key")
             .expect("type a key");
+        let reads_before = PROBE_STORE.reads();
         app.press("text:Store securely").expect("store securely");
         app.wait_for("text:Credential stored securely for this endpoint")
             .expect("stored status");
         app.wait_for("text:Key stored securely.")
             .expect("store notice");
         assert!(
-            PROBE_STORE.reads() > 0,
+            PROBE_STORE.reads() > reads_before,
             "the stored status never read the vault"
         );
         assert_eq!(

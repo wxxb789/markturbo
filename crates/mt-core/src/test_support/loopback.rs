@@ -8,13 +8,17 @@
 //! on its own thread for [`LoopbackEndpoint::release`] of its request index,
 //! so another connection can be served while it waits.
 //! A stalled or cancelled client therefore cannot pin the fake thread.
+//! The endpoint owns the accept loop: dropping it, or the guard
+//! [`LoopbackEndpoint::into_parts`] hands out, stops the loop, and
+//! [`LoopbackEndpoint::settle`] is a sync point for the connections a test
+//! expects the app not to have made.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -29,6 +33,8 @@ const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const GATED_RELEASE_DEADLINE: Duration = Duration::from_secs(60);
 /// How often the non-blocking accept loop retries.
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
+/// How long [`LoopbackEndpoint::settle`] waits for the loop's drain report.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(5);
 
 /// One parsed HTTP request the fake received.
 #[derive(Debug, Clone)]
@@ -59,7 +65,9 @@ pub enum CannedResponse {
         body: Vec<u8>,
     },
     /// Read the request, then hold the connection open until the client
-    /// closes it: the shape of a cancelled or timed-out request.
+    /// closes it or the fake's own read times out: the shape of a cancelled
+    /// or timed-out request. The reason it ended arrives on
+    /// [`LoopbackEndpoint::held_outcomes`].
     Hold,
     /// Wait for [`LoopbackEndpoint::release`] of this connection's request
     /// index, then write `inner` on a thread of its own, so a connection the
@@ -109,12 +117,16 @@ impl CannedResponse {
 }
 
 /// A running loopback endpoint: its base URL, every parsed request and the
-/// connections it accepted.
+/// connections it accepted. Dropping it stops the accept loop;
+/// [`LoopbackEndpoint::into_parts`] hands the caller the same guard.
 pub struct LoopbackEndpoint {
     base_url: String,
     requests: Receiver<LoopbackRequest>,
     connections: Arc<AtomicUsize>,
     gate: Arc<Gate>,
+    held: Receiver<HoldOutcome>,
+    settle: Arc<Settle>,
+    guard: LoopGuard,
 }
 
 impl LoopbackEndpoint {
@@ -128,21 +140,114 @@ impl LoopbackEndpoint {
         &self.requests
     }
 
+    /// Why each [`CannedResponse::Hold`] connection ended, in the order the
+    /// holds ended.
+    pub fn held_outcomes(&self) -> &Receiver<HoldOutcome> {
+        &self.held
+    }
+
     /// How many connections the fake accepted so far, whether or not the
     /// client wrote a parseable request on any of them.
     pub fn accepted_connections(&self) -> usize {
         self.connections.load(Ordering::SeqCst)
     }
 
-    /// The base URL and the request channel.
-    pub fn into_parts(self) -> (String, Receiver<LoopbackRequest>) {
-        (self.base_url, self.requests)
+    /// Return once the accept loop has finished one full non-blocking drain
+    /// of its backlog, on a pass that started after this call: a connection
+    /// made before the call is accepted and counted by the time it returns.
+    /// Panics when the loop does not report the drain within
+    /// [`SETTLE_DEADLINE`], or when it has already stopped.
+    pub fn settle(&self) {
+        let epoch = self.request_settle();
+        self.await_settle(epoch);
+    }
+
+    /// Ask the accept loop for a drain, before waiting for its report.
+    fn request_settle(&self) -> usize {
+        self.settle.requested.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Wait until the accept loop reports the drain of `epoch`, or has
+    /// stopped for good.
+    fn await_settle(&self, epoch: usize) {
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        while self.settle.reported.load(Ordering::SeqCst) < epoch
+            && !self.settle.finished.load(Ordering::SeqCst)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the accept loop did not settle within {SETTLE_DEADLINE:?}"
+            );
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    /// The base URL, the request channel and the guard that keeps the accept
+    /// loop running: the loop stops when the guard drops.
+    pub fn into_parts(self) -> (String, Receiver<LoopbackRequest>, LoopGuard) {
+        (self.base_url, self.requests, self.guard)
     }
 
     /// Let the gated response for the connection whose request index is
     /// `index` go out. A release before the wait is remembered.
     pub fn release(&self, index: usize) {
         self.gate.release(index);
+    }
+}
+
+/// Why a [`CannedResponse::Hold`] connection ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldOutcome {
+    /// The client closed the connection: EOF or reset.
+    ClientClosed,
+    /// The fake gave up after [`IO_TIMEOUT`] without an EOF.
+    ServerTimeout,
+}
+
+/// Keeps the accept loop running while it lives: dropping it stops the loop
+/// at its next poll.
+pub struct LoopGuard {
+    stop: Arc<AtomicBool>,
+}
+
+impl LoopGuard {
+    fn new() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl Drop for LoopGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The drains [`LoopbackEndpoint::settle`] asked for and the reports the
+/// accept loop gave back.
+#[derive(Default)]
+struct Settle {
+    requested: AtomicUsize,
+    reported: AtomicUsize,
+    finished: AtomicBool,
+}
+
+impl Settle {
+    /// The epoch of the drain the loop still owes, if any.
+    fn outstanding(&self) -> Option<usize> {
+        let requested = self.requested.load(Ordering::SeqCst);
+        (requested != self.reported.load(Ordering::SeqCst)).then_some(requested)
+    }
+
+    /// Record the drain of `epoch` as complete.
+    fn report(&self, epoch: usize) {
+        self.reported.store(epoch, Ordering::SeqCst);
+    }
+
+    /// Record that the accept loop is gone: no further report can come.
+    fn finish(&self) {
+        self.finished.store(true, Ordering::SeqCst);
     }
 }
 
@@ -195,8 +300,9 @@ pub fn serve_once(response: CannedResponse) -> LoopbackEndpoint {
 ///
 /// Each connection is parsed into a [`LoopbackRequest`] and answered by
 /// `respond(index, request)`. The accept loop stops after `count` requests or
-/// [`ACCEPT_DEADLINE`] without one; every stream read stops after
-/// [`IO_TIMEOUT`], so a stalled client can never pin the fake thread.
+/// [`ACCEPT_DEADLINE`] without one, and when the endpoint drops; every stream
+/// read stops after [`IO_TIMEOUT`], so a stalled client can never pin the
+/// fake thread.
 pub fn serve<F>(count: usize, respond: F) -> LoopbackEndpoint
 where
     F: FnMut(usize, &LoopbackRequest) -> CannedResponse + Send + 'static,
@@ -206,8 +312,8 @@ where
 
 /// Serve exactly `count` connections on an ephemeral loopback port with no
 /// idle deadline: the fake keeps accepting until every connection is served,
-/// so a test whose client connects only after long user-visible setup cannot
-/// lose the endpoint in between.
+/// or the endpoint drops, so a test whose client connects only after long
+/// user-visible setup cannot lose the endpoint in between.
 pub fn serve_without_idle_limit<F>(count: usize, respond: F) -> LoopbackEndpoint
 where
     F: FnMut(usize, &LoopbackRequest) -> CannedResponse + Send + 'static,
@@ -230,39 +336,54 @@ where
         .set_nonblocking(true)
         .expect("a non-blocking loopback listener");
     let (sender, requests) = mpsc::channel();
+    let (held_sender, held) = mpsc::channel();
     let connections = Arc::new(AtomicUsize::new(0));
     let accepted = Arc::clone(&connections);
     let gate = Arc::new(Gate::default());
     let accepted_gate = Arc::clone(&gate);
+    let guard = LoopGuard::new();
+    let stopped = Arc::clone(&guard.stop);
+    let settle = Arc::new(Settle::default());
+    let watched_settle = Arc::clone(&settle);
     let handle = std::thread::spawn(move || {
         let mut served = 0;
         let mut deadline = accept_deadline.map(|limit| Instant::now() + limit);
-        while served < count {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    accepted.fetch_add(1, Ordering::SeqCst);
-                    if !serve_one(
-                        &stream,
-                        served,
-                        io_timeout,
-                        &mut respond,
-                        &sender,
-                        &accepted_gate,
-                    ) {
-                        break;
+        'accept: while served < count && !stopped.load(Ordering::SeqCst) {
+            let settling = watched_settle.outstanding();
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        accepted.fetch_add(1, Ordering::SeqCst);
+                        if !serve_one(
+                            &stream,
+                            served,
+                            io_timeout,
+                            &mut respond,
+                            &sender,
+                            &accepted_gate,
+                            &held_sender,
+                        ) {
+                            break 'accept;
+                        }
+                        served += 1;
+                        deadline = accept_deadline.map(|limit| Instant::now() + limit);
+                        if settling.is_none() || served >= count {
+                            break;
+                        }
                     }
-                    served += 1;
-                    deadline = accept_deadline.map(|limit| Instant::now() + limit);
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                    Err(_) => break 'accept,
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                        break;
-                    }
-                    std::thread::sleep(POLL_INTERVAL);
-                }
-                Err(_) => break,
             }
+            if let Some(epoch) = settling {
+                watched_settle.report(epoch);
+            }
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                break;
+            }
+            std::thread::sleep(POLL_INTERVAL);
         }
+        watched_settle.finish();
     });
     (
         LoopbackEndpoint {
@@ -270,6 +391,9 @@ where
             requests,
             connections,
             gate,
+            held,
+            settle,
+            guard,
         },
         handle,
     )
@@ -282,6 +406,7 @@ fn serve_one<F>(
     respond: &mut F,
     sender: &Sender<LoopbackRequest>,
     gate: &Arc<Gate>,
+    held: &Sender<HoldOutcome>,
 ) -> bool
 where
     F: FnMut(usize, &LoopbackRequest) -> CannedResponse,
@@ -301,24 +426,40 @@ where
     if let CannedResponse::Gated(inner) = response {
         let stream = stream.try_clone().expect("a clone of the gated connection");
         let gate = Arc::clone(gate);
+        let held = held.clone();
         std::thread::spawn(move || {
             if gate.wait(index, Instant::now() + GATED_RELEASE_DEADLINE) {
-                write_response(&stream, *inner);
+                write_response(&stream, *inner, &held);
             }
         });
         return true;
     }
-    write_response(stream, response);
+    write_response(stream, response, held);
     true
 }
 
-fn write_response(stream: &TcpStream, response: CannedResponse) {
+fn write_response(stream: &TcpStream, response: CannedResponse, held: &Sender<HoldOutcome>) {
     match response {
         CannedResponse::Hold => {
             let mut reader = stream;
             let mut discarded = [0_u8; 1];
-            while reader.read(&mut discarded).unwrap_or(0) != 0 {}
+            let outcome = loop {
+                match reader.read(&mut discarded) {
+                    Ok(0) => break HoldOutcome::ClientClosed,
+                    Ok(_) => {}
+                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                    Err(error)
+                        if error.kind() == ErrorKind::WouldBlock
+                            || error.kind() == ErrorKind::TimedOut =>
+                    {
+                        break HoldOutcome::ServerTimeout;
+                    }
+                    Err(_) => break HoldOutcome::ClientClosed,
+                }
+            };
+            let _ = held.send(outcome);
         }
+        CannedResponse::Gated(inner) => write_response(stream, *inner, held),
         CannedResponse::Reply {
             status,
             headers,
@@ -338,7 +479,6 @@ fn write_response(stream: &TcpStream, response: CannedResponse) {
             let _ = writer.write_all(&body);
             let _ = writer.flush();
         }
-        CannedResponse::Gated(inner) => write_response(stream, *inner),
     }
 }
 
@@ -536,5 +676,114 @@ mod tests {
         handle
             .join()
             .expect("the read deadline ends the connection");
+    }
+
+    #[test]
+    fn a_hold_reports_the_client_that_closed_it() {
+        let endpoint = serve_once(CannedResponse::Hold);
+        let mut client = TcpStream::connect(address(&endpoint)).expect("the fake accepts");
+        client
+            .write_all(b"POST /v1/test HTTP/1.1\r\ncontent-length: 0\r\n\r\n")
+            .expect("the request is written");
+        drop(client);
+        assert_eq!(
+            endpoint
+                .held_outcomes()
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the hold ended"),
+            HoldOutcome::ClientClosed
+        );
+    }
+
+    #[test]
+    fn a_hold_reports_the_fake_that_timed_out() {
+        let (endpoint, handle) = serve_bounded(
+            1,
+            Some(Duration::from_secs(2)),
+            Duration::from_millis(50),
+            |_, _| CannedResponse::Hold,
+        );
+        let mut client = TcpStream::connect(address(&endpoint)).expect("the fake accepts");
+        client
+            .write_all(b"POST /v1/test HTTP/1.1\r\ncontent-length: 0\r\n\r\n")
+            .expect("the request is written");
+        assert_eq!(
+            endpoint
+                .held_outcomes()
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the hold timed out"),
+            HoldOutcome::ServerTimeout
+        );
+        drop(client);
+        handle
+            .join()
+            .expect("the served connection ends the accept loop");
+    }
+
+    #[test]
+    fn settle_returns_after_draining_the_backlog() {
+        let (endpoint, handle) = serve_bounded(3, None, Duration::from_secs(10), |index, _| {
+            if index == 0 {
+                CannedResponse::Hold
+            } else {
+                CannedResponse::json("{}")
+            }
+        });
+        let mut held = TcpStream::connect(address(&endpoint)).expect("the fake accepts");
+        held.write_all(b"POST /v1/held HTTP/1.1\r\ncontent-length: 0\r\n\r\n")
+            .expect("the held request is written");
+        endpoint
+            .requests()
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the loop is inside the hold");
+        let mut queued = Vec::new();
+        for path in ["/v1/second", "/v1/third"] {
+            let mut client = TcpStream::connect(address(&endpoint)).expect("the fake accepts");
+            client
+                .write_all(format!("POST {path} HTTP/1.1\r\ncontent-length: 0\r\n\r\n").as_bytes())
+                .expect("the queued request is written");
+            queued.push(client);
+        }
+
+        let (requested, signal) = mpsc::channel();
+        let awaiting = std::thread::spawn(move || {
+            let epoch = endpoint.request_settle();
+            requested.send(epoch).expect("the settle is signalled");
+            endpoint.await_settle(epoch);
+            endpoint
+        });
+        signal
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the settle is requested");
+        drop(held);
+        let endpoint = awaiting.join().expect("the settle request returns");
+        assert_eq!(
+            endpoint.accepted_connections(),
+            3,
+            "the drain stopped before the backlog was empty"
+        );
+        drop(queued);
+        handle
+            .join()
+            .expect("the drained connections end the accept loop");
+    }
+
+    #[test]
+    fn dropping_the_endpoint_stops_an_idle_accept_loop() {
+        let (endpoint, handle) = serve_bounded(1, None, Duration::from_millis(50), |_, _| {
+            CannedResponse::json("{}")
+        });
+        drop(endpoint);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !handle.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        assert!(
+            handle.is_finished(),
+            "the accept loop outlived its endpoint"
+        );
+        handle
+            .join()
+            .expect("the accept loop stops when its endpoint drops");
     }
 }

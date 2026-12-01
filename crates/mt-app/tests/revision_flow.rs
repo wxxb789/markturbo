@@ -2,11 +2,10 @@
 //! provider. The server returns a fixed Review and a streaming Revision so the
 //! app's real transport, disclosure, approval and apply paths run.
 
-use std::sync::mpsc::RecvTimeoutError;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mt_core::settings::Language;
-use mt_core::test_support::loopback::{CannedResponse, LoopbackEndpoint, serve};
+use mt_core::test_support::loopback::{CannedResponse, HoldOutcome, LoopbackEndpoint, serve};
 use nsh_core::prelude::*;
 use nsh_testing::Headless;
 
@@ -103,7 +102,6 @@ fn cancelling_revision_stops_the_pending_request_and_restores_review() {
             .expect("the finding selector"),
         "preparing Revision hides the expanded finding"
     );
-    let disconnect_deadline = Instant::now() + Duration::from_secs(5);
     support::hold_send(&mut app);
     server
         .requests()
@@ -114,14 +112,16 @@ fn cancelling_revision_stops_the_pending_request_and_restores_review() {
         .expect("original Review restored");
     app.wait_for("text:The title needs a clearer promise.")
         .expect("the expanded finding is restored");
-    // Hold also closes the request channel on read timeout, so require it to close earlier.
-    let disconnect = server
-        .requests()
-        .recv_timeout(disconnect_deadline.saturating_duration_since(Instant::now()));
-    assert!(
-        matches!(&disconnect, Err(RecvTimeoutError::Disconnected))
-            && Instant::now() < disconnect_deadline,
-        "the pending HTTP request did not disconnect: {disconnect:?}"
+    // The fake's own read times out after 10 s; require the client's close
+    // within 5 s.
+    let outcome = server
+        .held_outcomes()
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the client closed the pending HTTP request within 5 s");
+    assert_eq!(
+        outcome,
+        HoldOutcome::ClientClosed,
+        "the pending HTTP request ended without the client closing it"
     );
     let restored_buffer = app
         .screen()

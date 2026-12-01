@@ -2,10 +2,10 @@
 //! by its cancellation token, and says nothing will be applied.
 
 use std::path::Path;
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
-use mt_core::test_support::loopback::{CannedResponse, serve};
+use mt_core::test_support::loopback::{CannedResponse, HoldOutcome, serve};
 use nsh_testing::Headless;
 
 mod support;
@@ -117,16 +117,16 @@ fn escape_aborts_an_in_flight_translation_request() {
     app.press_key("escape").expect("Escape cancels the wait");
     app.wait_for("text:Cancelled — nothing will be applied.")
         .expect("the notice says nothing will be applied");
-    // The fake holds the connection until the client disconnects or its 10 s
-    // read times out. Require disconnection within 5 s instead.
-    let disconnect_deadline = Instant::now() + Duration::from_secs(5);
-    let disconnect = provider
-        .requests()
-        .recv_timeout(disconnect_deadline.saturating_duration_since(Instant::now()));
-    assert!(
-        matches!(&disconnect, Err(RecvTimeoutError::Disconnected))
-            && Instant::now() < disconnect_deadline,
-        "the cancelled request did not disconnect: {disconnect:?}"
+    // The fake's own read times out after 10 s; require the client's close
+    // within 5 s.
+    let outcome = provider
+        .held_outcomes()
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the client closed the held connection within 5 s");
+    assert_eq!(
+        outcome,
+        HoldOutcome::ClientClosed,
+        "the held connection ended without the client closing it"
     );
     assert!(
         !app.shows("你好"),
@@ -302,8 +302,7 @@ fn a_translation_cancelled_before_it_starts_never_reaches_the_wire() {
         |_| mt_app::test_vault::translation_tasks_finished() > finished_before,
     );
 
-    app.idle(Duration::from_millis(300))
-        .expect("let a stray connection reach the fake");
+    provider.settle();
     assert_eq!(
         provider.accepted_connections(),
         0,

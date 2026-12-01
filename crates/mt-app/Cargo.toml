@@ -5,8 +5,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-# One integration target: every `tests/*.rs` is a module of `tests/suite.rs`,
-# never an automatic target of its own, so nothing is compiled twice.
 autotests = false
 
 [lib]
@@ -18,9 +16,7 @@ doctest = false
 name = "markturbo"
 path = "src/main.rs"
 
-# All of `tests/*.rs` as one binary for the app suites (see the file header).
-# The workflows select it with `--test suite` under nextest; plain `cargo
-# test` and `clippy --all-targets` see it as the crate's one test target.
+# All of `tests/*.rs` as one binary, selected with `--test suite`.
 [[test]]
 name = "suite"
 path = "tests/suite.rs"

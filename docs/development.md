@@ -161,7 +161,7 @@ label, presses/types/scrolls, and reads the text and state on screen. The shell
 regression is `crates/mt-app/tests/shell.rs`; for example:
 
 ```sh
-cargo test --locked -p mt-app --test shell
+cargo test --locked -p mt-app --test suite shell::
 ```
 
 It opens a real Markdown fixture through `MARKTURBO_OPEN`, waits for the source
