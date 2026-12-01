@@ -1167,10 +1167,9 @@ mod tests {
 
     #[test]
     fn a_changed_base_refuses_the_hunk() {
-        let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
-            ChangedBaseProbe,
-        >()))
-        .expect("start the field");
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ChangedBaseProbe>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).expect("start the field");
         app.wait_for("id:revision-proposal-blocked")
             .expect("the edited hunk says it cannot apply");
         assert!(app.shows(&S::CannotApply.text(Language::English)));
@@ -1186,7 +1185,7 @@ mod tests {
             "the unavailable Accept cannot be pressed"
         );
         app.press_key("a").expect("press A");
-        app.wait(Duration::from_millis(50)).expect("a frame");
+        app.next_frame(Duration::from_millis(16)).expect("a frame");
         assert!(app.shows("0 of 2 decided"), "A decided nothing");
 
         // The untouched hunk is still where the edit left it, and accepts.
@@ -1287,15 +1286,14 @@ mod tests {
 
     #[test]
     fn decisions_stay_with_the_tab_that_made_them() {
-        let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
-            CrossTabDecisionsProbe,
-        >()))
-        .expect("start the probe");
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CrossTabDecisionsProbe>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).expect("start the probe");
         app.wait_for("id:revision-field").expect("the field");
         app.wait_for("text:0 of 2 decided").expect("A's hunks");
         app.press_key("a").expect("accept the docked hunk on A");
         app.wait_for("text:1 of 2 decided").expect("A decided one");
-        app.wait(Duration::from_millis(150))
+        app.next_frame(Duration::from_millis(150))
             .expect("the advance settles");
 
         // B finished its revision: it shows a status and no proposal, as it
@@ -1349,17 +1347,16 @@ mod tests {
 
     #[test]
     fn revision_keys_wait_for_a_consent_card_and_come_back() {
-        let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
-            ConsentGatedKeysProbe,
-        >()))
-        .expect("start the probe");
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ConsentGatedKeysProbe>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).expect("start the probe");
         app.wait_for("id:revision-field").expect("the field");
         app.wait_for("text:0 of 2 decided").expect("the hunks");
 
         // A decision before the card: the keys are the field's.
         app.press_key("a").expect("accept the docked hunk");
         app.wait_for("text:1 of 2 decided").expect("one decided");
-        app.wait(Duration::from_millis(150))
+        app.next_frame(Duration::from_millis(16))
             .expect("the advance settles");
 
         // While the card waits, the keys do nothing: `A` does not decide
@@ -1367,12 +1364,12 @@ mod tests {
         app.press("id:probe-waiting-consent")
             .expect("wait for consent");
         app.press_key("a").expect("A under the card");
-        app.wait(Duration::from_millis(200))
+        app.next_frame(Duration::from_millis(16))
             .expect("a decision would land by now");
         app.wait_for("text:1 of 2 decided")
             .expect("A decided under the card");
         app.press_key("ctrl+z").expect("Undo under the card");
-        app.wait(Duration::from_millis(200))
+        app.next_frame(Duration::from_millis(16))
             .expect("an undo would land by now");
         app.wait_for("text:1 of 2 decided")
             .expect("Undo took a decision under the card");
@@ -1423,10 +1420,9 @@ mod tests {
 
     #[test]
     fn the_keys_decide_the_docked_hunk_and_advance() {
-        let mut app = Headless::start(EngineConfig::new(
-            nsh_testing::windowed_root::<ProposalProbe>(),
-        ))
-        .expect("start the field");
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ProposalProbe>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).expect("start the field");
         app.wait_for("id:revision-field").expect("the field");
         app.wait_for("text:Accept").expect("the docked proposal");
 
@@ -1437,7 +1433,8 @@ mod tests {
 
         // The docked proposal ignites (90ms); let the heat settle before the
         // colours are read.
-        app.wait(Duration::from_millis(250)).expect("the ignition");
+        app.next_frame(Duration::from_millis(250))
+            .expect("the ignition");
         // The old text is the palette's cold strike, the new text the same
         // appearance's hot proposal — drawn from `tokens`, not invented here.
         let strike = app
@@ -1855,10 +1852,9 @@ mod tests {
 
     #[test]
     fn dismissing_done_returns_keyboard_focus_to_the_editor() {
-        let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
-            DismissFocusProbe,
-        >()))
-        .expect("start the shell");
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DismissFocusProbe>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).expect("start the shell");
         app.set_viewport(Size {
             width: Points(1440.0),
             height: Points(900.0),
@@ -1872,7 +1868,7 @@ mod tests {
             .expect("accept the first hunk");
         app.wait_for("text:1 of 2 decided")
             .expect("the first decision");
-        app.wait(Duration::from_millis(motion::EXTINGUISH_MS as u64 + 20))
+        app.next_frame(Duration::from_millis(motion::EXTINGUISH_MS as u64 + 20))
             .expect("the next hunk docks");
         app.press("id:revision-accept")
             .expect("accept the second hunk");

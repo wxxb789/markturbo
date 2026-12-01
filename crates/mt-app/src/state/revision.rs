@@ -8,6 +8,55 @@ use std::{
     hash::{Hash, Hasher},
 };
 
+/// One clarification answer bound to a signal the panel edits.
+#[derive(Clone, PartialEq)]
+pub struct RevisionQuestionView {
+    pub ordinal: usize,
+    pub question: String,
+    pub priority: String,
+    pub answer: Signal<String>,
+}
+
+/// One proposed edit (or group of edits sharing a change id) for diff review.
+#[derive(Clone, PartialEq)]
+pub struct RevisionHunkView {
+    pub ordinal: usize,
+    pub change_id: u32,
+    pub rationale: String,
+    pub before: String,
+    pub after: String,
+    pub accepted: Signal<bool>,
+}
+
+/// Immutable inputs retained after a successful Review for a later Revision.
+#[derive(Clone)]
+pub(crate) struct RevisionContext {
+    tab_id: u64,
+    /// The tab's source revision the Review read: once the text moves on,
+    /// the Review no longer describes it and no Revision is prepared from it.
+    revision: u64,
+    request: ReviewRequest,
+    output: ReviewModelOutput,
+    language: ReviewLanguage,
+}
+
+/// One tab's Revision session: what its Review produced and everything that
+/// followed — the frozen output, the answers, the live proposal and its
+/// status, and the decision stack with the reading position. The shown
+/// signals are the active tab's copy; a tab switch swaps it, and a background
+/// tab's answer writes the store without touching what is on screen.
+#[derive(Clone, Default)]
+pub(crate) struct RevisionSession {
+    pub(crate) context: Option<RevisionContext>,
+    pub(crate) ledger: Option<RevisionLedger>,
+    pub(crate) decisions: RevisionDecisions,
+    pub(crate) not_applied: usize,
+    pub(crate) questions: Vec<RevisionQuestionView>,
+    pub(crate) hunks: Vec<RevisionHunkView>,
+    pub(crate) status: Option<SharedString>,
+    pub(crate) status_error: bool,
+}
+
 impl AppState {
     pub(super) fn set_revision_context(
         &self,
@@ -141,7 +190,7 @@ impl AppState {
         let prepared = match PreparedReview::from_settings(&settings, &self.vault) {
             Ok(prepared) => prepared,
             Err(error) => {
-                self.record_review_failure(&error);
+                self.record_model_failure(&error);
                 self.set_revision_status(flow_copy::revision_unavailable(settings.language), true);
                 return;
             }
@@ -252,17 +301,7 @@ impl AppState {
             match result {
                 Ok(Ok(transport)) => state.present_revision_for(tab_id, transport.into_proposal()),
                 Ok(Err(error)) => {
-                    if matches!(
-                        error,
-                        RevisionError::Timeout
-                            | RevisionError::TransportUnavailable
-                            | RevisionError::RequestFailed { .. }
-                            | RevisionError::MissingResponseText
-                            | RevisionError::ResponseTooLarge
-                            | RevisionError::MalformedResponse
-                    ) {
-                        state.record_usage(UsageEvent::ProviderFailure);
-                    }
+                    state.record_model_failure(&error);
                     state.set_revision_status_for(
                         tab_id,
                         flow_copy::revision_failed(language, &error),

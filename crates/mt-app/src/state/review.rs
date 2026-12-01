@@ -3,6 +3,92 @@
 
 use super::*;
 
+/// Everything a preparing Review parks: the result on screen, the binding it
+/// was answered under, the selection scope it was prepared with, and the
+/// Revision built from it. [`AppState::cancel_review`] puts it all back.
+pub(crate) struct ReviewSessionSnapshot {
+    pub(crate) view: Option<ReviewView>,
+    pub(crate) binding: Option<ReviewOrigin>,
+    pub(crate) selection: Option<(usize, usize)>,
+}
+
+/// A Review result reduced to the strings the panel shows.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ReviewView {
+    pub status: String,
+    pub diagnostic: Option<String>,
+    pub sections: Vec<ReviewSection>,
+    pub findings: Vec<String>,
+    pub questions: Vec<String>,
+    /// Whether the source moved on after this result: the field says so, and
+    /// the column keeps only the afterimage.
+    pub stale: bool,
+    /// The findings with their anchors intact: the field writes their line
+    /// ranges and the column lights the anchored words.
+    pub findings_anchored: Vec<ReviewFindingView>,
+    /// The questions with priority and impact kept apart: the field orders
+    /// them and shows one at a time.
+    pub questions_detail: Vec<ReviewQuestionView>,
+    /// The tab this result belongs to; the column lights findings only in
+    /// that tab's text.
+    pub tab_id: Option<u64>,
+    /// Why the review failed, when it did: the field writes the plain
+    /// diagnostic line the spec asks for.
+    pub failure: Option<ReviewFailure>,
+    /// Whether the reviewed Agent Skill package omitted a normally in-scope
+    /// supporting file: the result is labelled partial, never complete.
+    pub partial: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewSection {
+    pub title: String,
+    pub items: Vec<String>,
+}
+
+/// One grounded finding as the review field and the document's light need it.
+///
+/// `stated` decides where the light is: a stated finding makes the anchored
+/// glyphs themselves emit, an inferred one makes the air beside them. The
+/// location is the model's anchor as the core resolved it, so neither surface
+/// can invent a source position.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewFindingView {
+    pub stated: bool,
+    pub text: String,
+    pub location: Option<SourceLocation>,
+}
+
+/// One clarification question with its priority and impact kept apart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewQuestionView {
+    pub priority: ClarificationPriority,
+    pub question: String,
+    pub impact: Option<String>,
+}
+
+/// Why Review could not be prepared, so nothing left the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewUnavailable {
+    /// No model provider or credential is configured.
+    NotSetUp,
+    /// The document or its context cannot form a review request.
+    Unpreparable,
+}
+
+/// Why a sent Review produced no result, as the field's copy names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewFailure {
+    /// The provider did not answer in time.
+    Timeout,
+    /// The answer could not be read as a review.
+    Malformed,
+    /// The wait was cancelled; nothing changed.
+    Cancelled,
+    /// Anything else, shown with the localized status and the detail.
+    Other,
+}
+
 impl AppState {
     /// Prepare one Review: bind the frozen document request, resolve the
     /// configured endpoint and credential, and show the exact disclosure.
@@ -79,7 +165,7 @@ impl AppState {
         let prepared = match PreparedReview::from_settings(&settings, &self.vault) {
             Ok(prepared) => prepared,
             Err(error) => {
-                self.record_review_failure(&error);
+                self.record_model_failure(&error);
                 self.set_review_unavailable(match error {
                     ReviewError::UnsupportedConfiguredProvider
                     | ReviewError::InvalidEndpoint { .. }
@@ -340,7 +426,7 @@ impl AppState {
         let prepared = match PreparedReview::from_settings(&settings, &self.vault) {
             Ok(prepared) => prepared,
             Err(error) => {
-                self.record_review_failure(&error);
+                self.record_model_failure(&error);
                 self.notify_review_error(flow_copy::failed(
                     flow_copy::S::ReviewUnavailable,
                     copy_language,
@@ -491,7 +577,7 @@ impl AppState {
                     (view, Some(binding))
                 }
                 Ok(Err(error)) => {
-                    state.record_review_failure(&error);
+                    state.record_model_failure(&error);
                     (
                         ReviewView::from_error(&error, state.settings.get().language),
                         None,
@@ -830,11 +916,20 @@ impl ReviewView {
             status: crate::i18n::t(language, crate::i18n::Key::ReviewFailed).to_owned(),
             diagnostic: Some(error.to_string()),
             failure: Some(match error {
-                ReviewError::Timeout { .. } => ReviewFailure::Timeout,
+                ReviewError::Call {
+                    error: ModelCallError::Timeout,
+                    ..
+                } => ReviewFailure::Timeout,
                 ReviewError::MalformedResponse { .. }
-                | ReviewError::MissingResponseText { .. }
-                | ReviewError::ResponseTooLarge { .. } => ReviewFailure::Malformed,
-                ReviewError::Cancelled { .. } => ReviewFailure::Cancelled,
+                | ReviewError::Call {
+                    error:
+                        ModelCallError::MissingResponseText | ModelCallError::ResponseTooLarge { .. },
+                    ..
+                } => ReviewFailure::Malformed,
+                ReviewError::Call {
+                    error: ModelCallError::Cancelled,
+                    ..
+                } => ReviewFailure::Cancelled,
                 _ => ReviewFailure::Other,
             }),
             ..Self::default()

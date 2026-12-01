@@ -77,6 +77,11 @@ impl SecureCredentialStore for FailingReadStore {
     }
 }
 
+pub(crate) fn state_with_test_vault() -> AppState {
+    let store = Arc::new(NoStore);
+    AppState::with_vault(CredentialVault::with_test_store(store))
+}
+
 fn configure_endpoint(state: &AppState) {
     state.settings.update(|settings| {
         settings.model_provider = "openai-chat".to_owned();

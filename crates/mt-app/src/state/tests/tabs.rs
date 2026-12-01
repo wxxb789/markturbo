@@ -6,7 +6,7 @@ static REVIEW_UNAVAILABLE_TABS: std::sync::Mutex<Option<(bool, bool, bool)>> =
 
 #[component]
 fn ReviewUnavailablePerTabProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     state.new_document();
     let a = state.active.get().expect("A");
     state.set_review_unavailable(ReviewUnavailable::NotSetUp);
@@ -138,7 +138,7 @@ static CLOSED_TAB_NO_ENTRY: std::sync::Mutex<Option<(bool, bool)>> = std::sync::
 /// gone, so nothing of it can come back with the tab's id.
 #[component]
 fn ClosedTabNoEntryProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     state.new_document();
     let tab = state.active_tab().expect("the document");
     let snapshot = SourceSnapshot::new(tab.revision.get(), 0);
@@ -197,7 +197,7 @@ static LAST_TAB_REVISION: std::sync::Mutex<Option<LastTabRevisionOutcome>> =
 
 #[component]
 fn LastTabRevisionProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     state.new_document();
     let tab = state.active_tab().expect("the only tab");
     tab.text.set(SharedString::from(SOURCE));

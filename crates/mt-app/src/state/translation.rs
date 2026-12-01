@@ -3,6 +3,32 @@
 
 use super::*;
 
+#[cfg(any(test, feature = "test-vault"))]
+static SUPERSEDED_TRANSLATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// How many successful translation answers were dropped because their
+/// request was withdrawn while the model worked. A superseded answer writes
+/// nothing, so only this tells a test that the late answer actually came
+/// back; a failed one writes nothing whether or not the request was
+/// withdrawn and is not counted.
+#[cfg(any(test, feature = "test-vault"))]
+pub fn translation_superseded() -> usize {
+    SUPERSEDED_TRANSLATIONS.load(Ordering::Acquire)
+}
+
+#[cfg(any(test, feature = "test-vault"))]
+pub(crate) fn note_superseded_translation() {
+    SUPERSEDED_TRANSLATIONS.fetch_add(1, Ordering::Release);
+}
+
+/// A Translation prepared and disclosed, waiting for its hold-to-send.
+pub(crate) struct PendingTranslation {
+    prepared: PreparedTranslationRequest,
+    origin: ReviewOrigin,
+    target: String,
+}
+
 impl AppState {
     /// Translate the active document through the consent-bound provider path.
     /// The editor text is replaced only if the originating tab and source
@@ -37,7 +63,7 @@ impl AppState {
         let prepared = match PreparedTranslation::from_settings(&settings, &self.vault) {
             Ok(prepared) => prepared,
             Err(error) => {
-                self.record_translation_failure(&error);
+                self.record_model_failure(&error);
                 self.notify_error(flow_copy::translation_unavailable(language));
                 return;
             }
@@ -158,7 +184,7 @@ impl AppState {
                 Ok(Err(error)) => {
                     let translation_error = error.downcast_ref::<TranslationError>();
                     if let Some(error) = translation_error {
-                        state.record_translation_failure(error);
+                        state.record_model_failure(error);
                     } else {
                         state.record_usage(UsageEvent::ProviderFailure);
                     }

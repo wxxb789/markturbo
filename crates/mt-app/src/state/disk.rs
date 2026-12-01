@@ -426,7 +426,7 @@ mod tests {
         app.wait_for("text:/File watcher could not/")
             .expect("a failed root watch is recorded as a diagnostic");
         // The app stays usable: a drain with no watch is a no-op.
-        app.wait(std::time::Duration::from_millis(600))
+        app.next_frame(std::time::Duration::from_millis(600))
             .expect("the app keeps running");
     }
 
@@ -750,7 +750,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "the viewport keeps its place instead of revealing the caret: {shown:?}"
             );
-            app.wait(std::time::Duration::from_millis(25))
+            app.next_frame(std::time::Duration::from_millis(25))
                 .expect("the probe keeps running");
         }
     }
@@ -875,7 +875,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "the wrapped viewport keeps its place instead of revealing the caret: {shown:?}"
             );
-            app.wait(std::time::Duration::from_millis(25))
+            app.next_frame(std::time::Duration::from_millis(25))
                 .expect("the probe keeps running");
         }
     }

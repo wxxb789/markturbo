@@ -1,5 +1,6 @@
 use mt_core::{
-    review::provider::RevisionError, settings::Language, translate::provider::TranslationError,
+    model::ModelCallError, review::provider::RevisionError, settings::Language,
+    translate::provider::TranslationError,
 };
 
 use crate::keys::shortcut;
@@ -179,7 +180,10 @@ fn request_next_step(hint: Option<&str>) -> &'static str {
 
 pub(crate) fn translation_request_hint(error: &TranslationError) -> Option<&'static str> {
     match error {
-        TranslationError::RequestFailed { hint, .. } => Some(hint),
+        TranslationError::Call {
+            error: ModelCallError::RequestFailed { hint },
+            ..
+        } => Some(hint),
         _ => None,
     }
 }
@@ -192,7 +196,7 @@ pub(crate) fn revision_failed(language: Language, error: &RevisionError) -> Stri
         }
         Language::Chinese => {
             let hint = match error {
-                RevisionError::RequestFailed { hint } => Some(*hint),
+                RevisionError::Call(ModelCallError::RequestFailed { hint }) => Some(*hint),
                 _ => None,
             };
             format!("{label}。你的回答已保留——{}", request_next_step(hint))
@@ -323,12 +327,12 @@ mod tests {
 
     #[test]
     fn a_revision_request_failure_names_credential_and_rate_limit_in_both_languages() {
-        let authentication = RevisionError::RequestFailed {
+        let authentication = RevisionError::Call(ModelCallError::RequestFailed {
             hint: "the endpoint rejected authentication; replace or verify the credential.",
-        };
-        let rate_limited = RevisionError::RequestFailed {
+        });
+        let rate_limited = RevisionError::Call(ModelCallError::RequestFailed {
             hint: "the endpoint rate-limited the request; retry after the provider's stated delay.",
-        };
+        });
         let english = revision_failed(Language::English, &authentication);
         assert!(
             english.contains("authentication") && english.contains("credential"),
@@ -352,15 +356,19 @@ mod tests {
     fn a_translation_request_failure_names_credential_and_rate_limit_in_both_languages() {
         let endpoint =
             EndpointIdentity::parse(Provider::OpenAiChat, None).expect("the default endpoint");
-        let authentication = TranslationError::RequestFailed {
+        let authentication = TranslationError::Call {
             provider: Provider::OpenAiChat,
             endpoint: endpoint.clone(),
-            hint: "the endpoint rejected authentication; replace or verify the credential.",
+            error: ModelCallError::RequestFailed {
+                hint: "the endpoint rejected authentication; replace or verify the credential.",
+            },
         };
-        let rate_limited = TranslationError::RequestFailed {
+        let rate_limited = TranslationError::Call {
             provider: Provider::OpenAiChat,
             endpoint,
-            hint: "the endpoint rate-limited the request; retry after the provider's stated delay.",
+            error: ModelCallError::RequestFailed {
+                hint: "the endpoint rate-limited the request; retry after the provider's stated delay.",
+            },
         };
         let english = translation_failed(
             Language::English,

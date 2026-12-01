@@ -13,8 +13,12 @@ pub const MODEL_CREDENTIAL_APPLICATION: &str = "io.github.wxxb789.markturbo";
 
 mod endpoint;
 
+mod call_error;
+
 #[cfg(feature = "model-transport")]
 pub(crate) mod transport;
+
+pub use call_error::{ModelCallError, ModelCallFailure, ModelFailureKind};
 
 /// Deterministic metadata substituted for source bytes that were not
 /// explicitly selected. The frame carries the source size and SHA-256 only.

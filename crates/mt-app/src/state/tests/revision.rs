@@ -18,7 +18,7 @@ fn RevisionWriteProbe() -> impl IntoElement {
 /// A new document holding [`SOURCE`] with a one-change Revision on
 /// screen, over an empty credential store.
 fn proposed() -> (AppState, Tab) {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     state.new_document();
     let tab = state.active_tab().expect("the new document");
     tab.text.set(SharedString::from(SOURCE));
@@ -65,7 +65,7 @@ static REVISION_TABS: std::sync::Mutex<Option<(bool, bool, bool, bool)>> =
 
 #[component]
 fn RevisionPerTabProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     state.settings.update(|settings| {
         settings.model_provider = mt_core::model::Provider::OpenAiChat.key().to_owned();
         settings.model_base_url = "http://127.0.0.1:9/v1".to_owned();
@@ -235,7 +235,7 @@ fn StaleRevisionProbe() -> impl IntoElement {
         clarification_questions: Vec::new(),
     };
     let prepared = |edit: bool| {
-        let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+        let state = state_with_test_vault();
         state.new_document();
         let tab = state.active_tab().expect("the new document");
         tab.text.set(SharedString::from(SOURCE));

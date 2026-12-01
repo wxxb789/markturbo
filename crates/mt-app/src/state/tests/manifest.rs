@@ -27,7 +27,7 @@ static MANIFEST_OUTCOMES: std::sync::Mutex<Option<Vec<bool>>> = std::sync::Mutex
 
 #[component]
 fn ManifestProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     configure_endpoint(&state);
     state
         .store_session_credential("probe-key")

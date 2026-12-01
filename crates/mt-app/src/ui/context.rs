@@ -196,7 +196,12 @@ fn source_count(state: &AppState) -> usize {
 fn busy_line(state: AppState, language: Language) -> impl IntoElement {
     when(
         move || state.context_busy(),
-        move || prims::rest(i18n::t(language, Key::ResolvingInstructions)),
+        move || {
+            let line = prims::rest(i18n::t(language, Key::ResolvingInstructions));
+            #[cfg(test)]
+            let line = view().test_id("context-busy").child(line);
+            line
+        },
     )
 }
 
@@ -1698,8 +1703,8 @@ mod tests {
         // Refresh re-resolves the same chain: the included source still
         // resolves, so the choice survives instead of being wiped.
         app.press("label:Refresh").expect("refresh the chain");
-        app.wait(Duration::from_millis(300))
-            .expect("let the resolution land");
+        app.wait_for_gone("id:context-busy", Duration::from_secs(5))
+            .expect("the resolution landed");
         assert!(
             app.shows("selected:1"),
             "the inclusion survives a Refresh: {:?}",
