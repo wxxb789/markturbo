@@ -1676,6 +1676,34 @@ Read [the guide](references/guide.md),
         assert_eq!(supporting_document.text, "first\nsecond\n");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn frozen_reads_a_long_supporting_file_under_a_short_canonical_root() {
+        use std::os::windows::ffi::OsStrExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("SKILL.md"), "entrypoint").unwrap();
+        let mut parent = directory.path().to_path_buf();
+        while parent.join("guide.md").as_os_str().encode_wide().count() <= 260 {
+            parent.push("d".repeat(80));
+        }
+        fs::create_dir_all(&parent).unwrap();
+        let guide = parent.join("guide.md");
+        fs::write(&guide, "long support").unwrap();
+        let canonical = std::fs::canonicalize(&guide).unwrap();
+        assert!(
+            canonical.as_os_str().encode_wide().count() > 260,
+            "the fixture must exceed MAX_PATH to keep its verbatim spelling"
+        );
+
+        let frozen = frozen_skill_package(directory.path(), "entrypoint", false).unwrap();
+        assert_eq!(
+            frozen.read_frozen_path(&canonical).as_deref(),
+            Some(b"long support".as_slice())
+        );
+        assert!(frozen.load_frozen_supporting_file(&canonical).is_some());
+    }
+
     #[cfg(any(unix, windows))]
     #[test]
     fn frozen_navigation_refuses_a_symlink_to_the_same_frozen_file() {

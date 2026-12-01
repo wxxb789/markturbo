@@ -265,10 +265,11 @@ impl WatchWorker {
 /// two must stay two watches, two tabs and two paths.
 ///
 /// The prefix is stripped only when Win32 would resolve the plain spelling to
-/// the same entry: a component Win32 rewrites (a trailing dot or space, a
-/// reserved device name, `..`) or a result past `MAX_PATH` keeps the verbatim
-/// form, because `\\?\C:\Windows\win.ini.` and `C:\Windows\win.ini.` name
-/// different entries.
+/// the same entry: an empty component (a doubled separator), a component
+/// Win32 rewrites (a trailing dot or space, a reserved device name, `..`) or
+/// a result at or past `MAX_PATH` keeps the verbatim form, because
+/// `\\?\C:\Windows\\win.ini` and `C:\Windows\win.ini` name different
+/// entries.
 ///
 /// The result is a path: a caller registers or opens with it as it was given,
 /// minus a Windows verbatim prefix.
@@ -282,55 +283,84 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-#[cfg(windows)]
-fn plain_verbatim_path(path: &Path) -> Option<PathBuf> {
-    use std::os::windows::ffi::OsStrExt as _;
-    use std::path::{Component, Prefix};
-
-    let mut components = path.components();
-    let mut plain = match components.next()? {
-        Component::Prefix(prefix) => match prefix.kind() {
-            Prefix::VerbatimDisk(letter) => PathBuf::from(format!("{}:\\", letter as char)),
-            Prefix::VerbatimUNC(server, share) => {
-                let server = server.to_str()?;
-                let share = share.to_str()?;
-                if !plain_name_is_verbatim_safe(server) || !plain_name_is_verbatim_safe(share) {
-                    return None;
-                }
-                PathBuf::from(format!(r"\\{server}\{share}"))
-            }
-            _ => return None,
-        },
-        _ => return None,
-    };
-    if !matches!(components.next(), Some(Component::RootDir)) {
-        return None;
-    }
-    for component in components {
-        let Component::Normal(name) = component else {
-            return None;
-        };
-        if !plain_name_is_verbatim_safe(name) {
-            return None;
+/// The Windows verbatim prefix removed without checking that the plain
+/// spelling names the same entry. Matching compares in this spelling so a
+/// path Win32 keeps verbatim (a long one) lines up with the same tree's
+/// shorter spelling; nothing is opened with it.
+pub(crate) fn comparison_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(plain) = verbatim_prefix_removed(path) {
+            return plain;
         }
-        plain.push(name);
     }
-    if plain.as_os_str().encode_wide().count() > 260 {
-        return None;
-    }
-    Some(plain)
+    path.to_path_buf()
 }
 
 #[cfg(windows)]
-fn plain_name_is_verbatim_safe(name: impl AsRef<std::ffi::OsStr>) -> bool {
+fn verbatim_prefix_removed(path: &Path) -> Option<PathBuf> {
+    let raw = path.as_os_str().to_str()?;
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return Some(PathBuf::from(format!(r"\\{rest}")));
+    }
+    let rest = raw.strip_prefix(r"\\?\")?;
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some(PathBuf::from(rest))
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn plain_verbatim_path(path: &Path) -> Option<PathBuf> {
+    let plain = verbatim_prefix_removed(path)?;
+    // Win32 rewrites plain components, so only a spelling already naming
+    // the same entry may lose the prefix.
+    let raw = plain.as_os_str().to_str()?;
+    let body = if let Some(rest) = raw.strip_prefix(r"\\") {
+        let (server, remainder) = rest.split_once('\\')?;
+        let (share, tail) = match remainder.split_once('\\') {
+            Some((share, tail)) => (share, Some(tail)),
+            None => (remainder, None),
+        };
+        if !plain_name_is_verbatim_safe(server) || !plain_name_is_verbatim_safe(share) {
+            return None;
+        }
+        tail
+    } else {
+        let bytes = raw.as_bytes();
+        if bytes.len() < 3
+            || !bytes[0].is_ascii_alphabetic()
+            || bytes[1] != b':'
+            || bytes[2] != b'\\'
+        {
+            return None;
+        }
+        Some(&raw[3..])
+    };
+    if body.is_some_and(|body| !plain_verbatim_body_is_safe(body)) {
+        return None;
+    }
+    (raw.encode_utf16().count() < 260).then_some(plain)
+}
+
+#[cfg(windows)]
+fn plain_verbatim_body_is_safe(body: &str) -> bool {
+    if body.is_empty() {
+        return true;
+    }
+    let body = body.strip_suffix('\\').unwrap_or(body);
+    body.split('\\').all(plain_name_is_verbatim_safe)
+}
+
+#[cfg(windows)]
+fn plain_name_is_verbatim_safe(name: &str) -> bool {
     const RESERVED: [&str; 22] = [
         "AUX", "NUL", "PRN", "CON", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
         "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ];
 
-    let Some(name) = name.as_ref().to_str() else {
-        return false;
-    };
     if name.is_empty() || name.encode_utf16().count() > 255 {
         return false;
     }
@@ -357,9 +387,10 @@ fn plain_name_is_verbatim_safe(name: impl AsRef<std::ffi::OsStr>) -> bool {
 /// link's target. The final component takes the case on disk; a directory
 /// component keeps the caller's case, so a case-only directory spelling stays
 /// a different spelling, and no junction or directory symbolic link is
-/// resolved. The input path elsewhere and when no component exists; a path
-/// whose tail is missing keeps the spelled tail under its long, existing
-/// parent.
+/// resolved. The input path is returned elsewhere and when no component
+/// exists; a plain path whose tail is missing keeps the spelled tail under
+/// its long, existing parent, while a verbatim spelling Win32 cannot resolve
+/// is returned unchanged.
 pub fn long_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
@@ -372,8 +403,8 @@ pub fn long_path(path: &Path) -> PathBuf {
 }
 
 /// `GetLongPathNameW` on one spelling, never re-normalizing an ancestor: a
-/// verbatim spelling kept because its tail is unsafe must not lose the prefix
-/// when only a parent exists.
+/// verbatim spelling Win32 cannot resolve, and any spelling with a `..`
+/// component, is returned unchanged rather than rebuilt from its parents.
 #[cfg(windows)]
 fn long_path_from(path: &Path) -> PathBuf {
     use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
@@ -386,9 +417,12 @@ fn long_path_from(path: &Path) -> PathBuf {
         // whose length is passed in.
         let written = unsafe { GetLongPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buffer)) };
         if written == 0 {
-            return match path.parent() {
-                Some(parent) => long_path_from(parent).join(path.file_name().unwrap_or_default()),
-                None => path.to_path_buf(),
+            if !plain_rebuild_is_safe(path) {
+                return path.to_path_buf();
+            }
+            return match (path.parent(), path.file_name()) {
+                (Some(parent), Some(name)) => long_path_from(parent).join(name),
+                _ => path.to_path_buf(),
             };
         }
         if (written as usize) < buffer.len() {
@@ -397,6 +431,17 @@ fn long_path_from(path: &Path) -> PathBuf {
         }
         buffer.resize(written as usize + 1, 0);
     }
+}
+
+#[cfg(windows)]
+fn plain_rebuild_is_safe(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+
+    path.components().all(|component| match component {
+        Component::Prefix(prefix) => matches!(prefix.kind(), Prefix::Disk(_) | Prefix::UNC(..)),
+        Component::RootDir | Component::Normal(_) => true,
+        Component::CurDir | Component::ParentDir => false,
+    })
 }
 
 /// Whether two paths name the same entry: the same spelling after the
@@ -409,11 +454,11 @@ pub fn paths_match(left: &Path, right: &Path) -> bool {
 /// Whether `path` is `root` or below it, by the exact spelling after the
 /// Windows verbatim prefix is stripped.
 pub fn path_is_covered(path: &Path, root: &Path) -> bool {
-    covered_by(&normalize_path(path), &normalize_path(root))
+    covered_by(path, root)
 }
 
 fn covered_by(path: &Path, root: &Path) -> bool {
-    path.starts_with(root)
+    path.starts_with(root) || comparison_path(path).starts_with(comparison_path(root))
 }
 
 /// The key a document is matched by: the normalized spelling of its path
@@ -1396,6 +1441,9 @@ mod tests {
             r"\\?\C:\notes\plan:stream",
             r"\\?\C:\notes\plan*",
             r"\\?\C:\notes\..\plan.md",
+            r"\\?\C:\Windows\\win.ini",
+            r"\\?\C:\Windows\..\win.ini",
+            r"\\?\C:\notes\NUL.md",
             r"\\?\UNC\server\share\plan.",
             r"\\?\C:",
         ] {
@@ -1407,6 +1455,35 @@ mod tests {
         }
         let long = format!(r"\\?\C:\notes\{}", "x".repeat(260));
         assert_eq!(normalize_path(Path::new(&long)), PathBuf::from(&long));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_windows_paths_strip_only_under_max_path() {
+        let under = format!(r"\\?\C:\{}\y", "x".repeat(254));
+        assert_eq!(
+            normalize_path(Path::new(&under)),
+            PathBuf::from(format!(r"C:\{}\y", "x".repeat(254)))
+        );
+        let at = format!(r"\\?\C:\{}\y", "x".repeat(255));
+        assert_eq!(normalize_path(Path::new(&at)), PathBuf::from(&at));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_path_never_rebuilds_a_verbatim_path_from_its_parents() {
+        let path = Path::new(r"\\?\C:\Windows\..\win.ini");
+        assert_eq!(long_path(path), path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_long_verbatim_path_is_covered_by_its_short_root() {
+        let descendant = format!(r"\\?\C:\ws\src\{}", "x".repeat(260));
+        assert!(path_is_covered(
+            Path::new(&descendant),
+            Path::new(r"C:\ws\src")
+        ));
     }
 
     #[cfg(windows)]
