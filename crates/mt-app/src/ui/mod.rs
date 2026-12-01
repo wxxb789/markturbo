@@ -13,10 +13,12 @@
 //! revision  >  review  >  context  >  preview  >  nothing
 //! ```
 //!
-//! A surface says whether it is on screen with its own `is_open(state)` and
-//! draws itself with `field(state, language)`; [`settings`] replaces the whole
-//! room with its page; [`notices`] contributes banners to the
-//! column, the bottom status line and the overlay's guard.
+//! State chooses which surface is on screen (`AppState::surface`) and each
+//! surface draws itself with `field(state, language)`; [`settings`] replaces
+//! the whole room with its page; [`notices`] contributes banners to the
+//! column, the bottom status line and the overlay's guard. The room's own
+//! shortcuts are one table behind one consent gate (`room`); its Escape
+//! layers are one top-first stack (`AppState::escape_top_layer`).
 //!
 //! Only model output and outbound data emit light (see [`motion::Heat`] and
 //! the emitters in [`prims`]); everything else is ambient ink. Local actions
@@ -36,6 +38,7 @@ pub mod prims;
 pub mod rail;
 pub mod review;
 pub mod revision;
+mod room;
 pub mod settings;
 pub mod shell;
 pub mod titlebar;

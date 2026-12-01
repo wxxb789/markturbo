@@ -139,7 +139,7 @@ fn ReviewSessionProbe() -> impl IntoElement {
         == Some(SharedString::from(
             flow_copy::S::RevisionReady.text(state.settings.get().language),
         ));
-    let shown = crate::ui::review::is_open(&state);
+    let shown = state.review_field_open();
 
     let hidden = {
         state.close_review();
@@ -150,9 +150,9 @@ fn ReviewSessionProbe() -> impl IntoElement {
     // Results belong to their tab: another tab shows none, and switching
     // back shows the result again.
     state.new_document();
-    let hidden_on_other = !crate::ui::review::is_open(&state);
+    let hidden_on_other = !state.review_field_open();
     state.set_active(tab.id);
-    let shown_on_return = crate::ui::review::is_open(&state);
+    let shown_on_return = state.review_field_open();
 
     *SESSION_PRESERVATION.lock().expect("the outcome") = Some((
         stale,

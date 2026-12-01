@@ -20,7 +20,7 @@ use crate::{
     i18n::{self, Key},
     state::{AppState, Entry, Tab, TrackCurve, TrackTween},
     ui::{
-        consent, motion, prims, shell,
+        motion, prims, shell,
         tokens::{
             self, FONT_INPUT, FONT_UI, HAIRLINE, Layout, RAIL_DOT, RAIL_W, SIDEBAR_CAPTION,
             SIDEBAR_MARK_W, SIDEBAR_ROW_H, SIDEBAR_TICK_H, SIDEBAR_TICK_INSET,
@@ -33,16 +33,27 @@ use crate::{
 /// How many rows the palette lists at once.
 const MAX_ROWS: usize = 200;
 
-pub(super) fn rail(state: AppState, language: Language, layout: Layout) -> impl IntoElement {
+/// The signal the rail's open state reads: the overlay while narrow, the
+/// saved push state otherwise. The room's `mod+b` reads it too.
+pub(super) fn open_signal(state: &AppState, layout: Layout) -> Signal<bool> {
+    if layout.field_overlays() {
+        state.sidebar_overlay
+    } else {
+        state.sidebar_open
+    }
+}
+
+pub(super) fn rail(
+    state: AppState,
+    language: Language,
+    layout: Layout,
+    palette: Palette,
+) -> impl IntoElement {
     let narrow = layout.field_overlays();
     if !narrow {
         state.sidebar_overlay.set(false);
     }
-    let open = if narrow {
-        state.sidebar_overlay
-    } else {
-        state.sidebar_open
-    };
+    let open = open_signal(&state, layout);
     let initial = if open.get_untracked() { 1.0 } else { 0.0 };
     let travel = signal(initial);
     let fade = signal(initial);
@@ -86,13 +97,6 @@ pub(super) fn rail(state: AppState, language: Language, layout: Layout) -> impl 
             travel.get()
         }
     });
-    let palette = Palette {
-        open: state.palette_open,
-        mode: signal(PaletteMode::Files),
-        filter: signal(String::new()),
-        highlighted: signal(None),
-        submitted: signal(String::new()),
-    };
     bind_keys(&state, palette, open, narrow);
     let strip_state = state.clone();
     let panel_state = state.clone();
@@ -169,32 +173,6 @@ fn bind_keys(state: &AppState, palette: Palette, open: Signal<bool>, narrow: boo
         }
     });
 
-    // Ctrl+P and Ctrl+Shift+F: the same line, opened on the files and on the
-    // search. They are not keys a text input uses, so the default `when`
-    // fires them from the editor too. While a consent card is open it is
-    // modal: the shortcuts do nothing (the keymap still consumes the key).
-    let palette_state = state.clone();
-    on_key("mod+p", move |_: &str| {
-        if !consent::is_open(&palette_state) {
-            palette.show(PaletteMode::Files, String::new());
-        }
-    });
-    let filter_state = state.clone();
-    on_key("shift+mod+f", move |_: &str| {
-        if !consent::is_open(&filter_state) {
-            palette.show(PaletteMode::Search, filter_state.search_query.get());
-        }
-    });
-    // The tab's own close, and the active tab's from the keyboard.
-    let close_state = state.clone();
-    on_key("mod+w", move |_: &str| {
-        if consent::is_open(&close_state) {
-            return;
-        }
-        if let Some(tab) = close_state.active_tab() {
-            close_state.request_close_tab(tab.id);
-        }
-    });
     // The palette's rows, stepped from the keyboard while its input has the
     // focus (an input keeps the arrows for its caret, hence `Always` + the
     // key passed on: the caret still moves, and nothing is taken from a
@@ -227,16 +205,6 @@ fn bind_keys(state: &AppState, palette: Palette, open: Signal<bool>, narrow: boo
             }
         },
     );
-
-    let toggle_state = state.clone();
-    on_key("mod+b", move |_: &str| {
-        if !consent::is_open(&toggle_state) {
-            toggle_state.toggle_sidebar(Layout::of(shell::client_width_now()));
-            if narrow && !open.get_untracked() {
-                toggle_state.focus_editor();
-            }
-        }
-    });
 }
 
 fn strip(
@@ -821,7 +789,7 @@ fn file_line(
 /// being typed, the highlighted row (by its key, which filtering cannot move)
 /// and the query last sent to the search.
 #[derive(Clone, Copy)]
-struct Palette {
+pub(super) struct Palette {
     open: Signal<bool>,
     mode: Signal<PaletteMode>,
     filter: Signal<String>,
@@ -831,14 +799,26 @@ struct Palette {
 
 /// Which list the palette shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PaletteMode {
+pub(super) enum PaletteMode {
     Files,
     Search,
 }
 
 impl Palette {
+    /// The palette's signals, made by the room so the shortcuts that open it
+    /// outlive the rail (the Settings page replaces the rail).
+    pub(super) fn new(state: &AppState) -> Self {
+        Self {
+            open: state.palette_open,
+            mode: signal(PaletteMode::Files),
+            filter: signal(String::new()),
+            highlighted: signal(None),
+            submitted: signal(String::new()),
+        }
+    }
+
     /// Opens it on `mode`, with `text` in the input.
-    fn show(&self, mode: PaletteMode, text: String) {
+    pub(super) fn show(&self, mode: PaletteMode, text: String) {
         self.mode.set(mode);
         self.filter.set(text);
         self.highlighted.set(None);
@@ -1070,7 +1050,7 @@ fn palette_input(state: AppState, language: Language, palette: Palette) -> impl 
                 .on_submit(move |_: &str| submit(&submit_state, palette))
                 .on_key_press(move |key: &str| {
                     if key == "Escape" {
-                        palette.close(&key_state);
+                        key_state.escape_top_layer();
                     }
                 }),
         )
@@ -1235,11 +1215,18 @@ mod tests {
             .tabs
             .update(|tabs| tabs[0].title = SharedString::from("Inactive"));
         state.new_document();
+        let palette = Palette::new(&state);
+        // The probe composes the room itself: the room's shortcuts are bound
+        // here as the shell binds them (the shell is not in this scene).
+        crate::ui::room::bind_room_keys(
+            &state,
+            crate::ui::room::RoomKeys::new(palette, true, state.sidebar_overlay),
+        );
         view()
             .w(px(640.0))
             .h(px(400.0))
             .flex_row()
-            .child(rail(state, Language::English, Layout::Narrow))
+            .child(rail(state, Language::English, Layout::Narrow, palette))
             .child(prims::primary_action("palette-primary", "Primary", || {}))
     }
 

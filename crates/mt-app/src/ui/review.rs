@@ -48,15 +48,6 @@ use crate::{
     },
 };
 
-/// Whether the field is showing a review, or explaining why it cannot.
-pub fn is_open(state: &AppState) -> bool {
-    let belongs = state
-        .review_view
-        .get()
-        .is_none_or(|view| view.tab_id.is_none() || view.tab_id == state.active.get());
-    (state.review_open.get() && belongs) || state.review_unavailable.get().is_some()
-}
-
 /// The review field.
 pub fn field(state: AppState, language: Language) -> impl IntoElement {
     let session = session();
@@ -362,13 +353,7 @@ fn keys(state: &AppState, session: Signal<Session>) {
         {
             let state = state.clone();
             move |_| {
-                if state.escape_top_layer() {
-                    return;
-                }
-                if !state.consent_open() {
-                    state.close_review();
-                    state.focus_editor();
-                }
+                state.escape_top_layer();
             }
         },
     );

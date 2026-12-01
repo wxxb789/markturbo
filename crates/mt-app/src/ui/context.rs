@@ -6,7 +6,8 @@
 //! apply, the `Include in review` choices, and the text an included source
 //! would carry.
 //!
-//! Contract: [`is_open`] says the field is the context's; [`field`] draws it.
+//! Contract: [`AppState::context_field_open`] says the field is the
+//! context's; [`field`] draws it.
 //! Outbound data is the one thing here that emits: a source marked
 //! `Include in review` ignites white-hot along the underline under its order
 //! number and path, and decays to plain ambient ink when it is switched off
@@ -62,11 +63,6 @@ use crate::{
 /// The order-number gutter: one column, so the numbers line up and the scope
 /// lines hang under the paths.
 const ORDINAL_W: f32 = 20.0;
-
-/// Whether the field is showing the agent context.
-pub fn is_open(state: &AppState) -> bool {
-    state.context_open.get()
-}
 
 /// The context field.
 pub fn field(state: AppState, language: Language) -> impl IntoElement {

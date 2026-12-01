@@ -32,7 +32,7 @@ use nsh_core::{
 
 use crate::{
     state::{AppState, Tab},
-    ui::{glow, motion, notices, review, revision, shell, titlebar, tokens},
+    ui::{glow, motion, notices, revision, titlebar, tokens},
 };
 
 /// How far the new text arrives from on a clean reload ("about 6 px", Goal 22
@@ -61,7 +61,7 @@ fn source_document(state: AppState, tab: Tab) -> impl IntoElement {
     let reported_focus = state.clone();
     view()
         .test_id("document")
-        .focusable(move || !shell::shows_full_preview(&focus_state))
+        .focusable(move || !focus_state.shows_full_preview())
         .element_ref(&reference)
         .on_focus(move || {
             #[cfg(test)]
@@ -120,7 +120,7 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
             return;
         }
         let instant = mounted || !focus.animated;
-        if focus.tab != camera_tab.id || !docked_surfaces(&camera_state) {
+        if focus.tab != camera_tab.id || !camera_state.docked_surfaces() {
             return;
         }
         let glide = camera_glide.clone();
@@ -157,7 +157,7 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
                 // source's ink is the room's, at the body level.
                 .text_color(tokens::palette().ink),
         )));
-        let reading = docked_surfaces(&numbers_state);
+        let reading = numbers_state.docked_surfaces();
         styles.gutter = Some(PartStyle::from(gutter_style(reading)));
         styles.line_number = Some(PartStyle::from(line_number_style(reading)));
         styles
@@ -437,18 +437,10 @@ pub fn has_document(state: &AppState) -> bool {
     state.active_tab().is_some()
 }
 
-/// Whether a surface that levels lines with its docked reading position is in
-/// the field (the review, a revision, a conflict comparison). The column shows
-/// the editor's line numbers — a reading pass's gutter — only then; the context
-/// reads a document of its own and never moves this one.
-fn docked_surfaces(state: &AppState) -> bool {
-    review::is_open(state) || revision::is_open(state) || notices::compare_is_open(state)
-}
-
 // The editor clamps scroll at zero, so centering an early line needs space
 // above the first row. Opening a field without a camera request adds no inset.
 fn inset(state: &AppState, tab: u64, visible: f32) -> f32 {
-    if visible > 0.0 && docked_surfaces(state) && state.document_focus.get().tab == tab {
+    if visible > 0.0 && state.docked_surfaces() && state.document_focus.get().tab == tab {
         visible / 2.0
     } else {
         0.0

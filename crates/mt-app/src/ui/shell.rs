@@ -17,46 +17,14 @@ use mt_core::settings::Language;
 use nsh_core::{Points, TouchEvent, TouchPhase, prelude::*};
 
 use crate::{
-    state::{AppState, View as DocumentView},
+    state::{AppState, FieldSurface, View as DocumentView},
     ui::{
         consent, context, document, drop_screen, motion, notices, preview, rail, review, revision,
-        settings, titlebar,
+        room, settings, titlebar,
         tokens::{self, Layout},
         welcome,
     },
 };
-
-/// Which surface the field is showing. Exactly one at a time; the order below
-/// is the order of precedence, and a revision outranks the review that
-/// produced it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FieldSurface {
-    /// Nothing: the room is calm and the field is open space.
-    None,
-    /// A proposal to accept or reject (revision).
-    Revision,
-    /// A review: loading, questions, findings, stale, diagnostics.
-    Review,
-    /// The Effective Agent Context.
-    Context,
-    /// The rendered document, in Split or Preview.
-    Preview,
-}
-
-/// What the field shows for `state`.
-pub fn surface(state: &AppState) -> FieldSurface {
-    if revision::is_open(state) {
-        FieldSurface::Revision
-    } else if review::is_open(state) {
-        FieldSurface::Review
-    } else if context::is_open(state) {
-        FieldSurface::Context
-    } else if preview::is_open(state) {
-        FieldSurface::Preview
-    } else {
-        FieldSurface::None
-    }
-}
 
 /// The window: title row, sidebar, document stage and overlay layer.
 ///
@@ -78,6 +46,18 @@ pub(crate) fn shell_with_status(
     if !layout.field_overlays() {
         state.sidebar_overlay.set(false);
     }
+    // The room's own shortcuts are one table behind one gate, bound here
+    // because the shell outlives the rail the Settings page replaces
+    // ([`crate::ui::room::bind_room_keys`]).
+    let palette = rail::Palette::new(&state);
+    room::bind_room_keys(
+        &state,
+        room::RoomKeys::new(
+            palette,
+            layout.field_overlays(),
+            rail::open_signal(&state, layout),
+        ),
+    );
     let body_state = state.clone();
     let capture_state = state.clone();
     let drag_state = state.clone();
@@ -135,7 +115,7 @@ pub(crate) fn shell_with_status(
             )
             .otherwise({
                 let state = body_state;
-                move || workspace(state.clone(), language, layout, status).into_element()
+                move || workspace(state.clone(), language, layout, status, palette).into_element()
             }),
         )
         .child(overlay_layer(state, language))
@@ -188,6 +168,7 @@ fn workspace(
     language: Language,
     layout: Layout,
     status: notices::StatusPresence,
+    palette: rail::Palette,
 ) -> impl IntoElement {
     view()
         .test_id("workspace")
@@ -195,18 +176,18 @@ fn workspace(
         .w_full()
         .min_h(px(0.0))
         .flex_row()
-        .child(rail::rail(state.clone(), language, layout))
+        .child(rail::rail(state.clone(), language, layout, palette))
         .child(stage(state, language, layout, status))
 }
 
 fn preview_track(state: &AppState, layout: Layout) -> bool {
     !layout.field_overlays()
         && state.active.get().is_some()
-        && matches!(surface(state), FieldSurface::None | FieldSurface::Preview)
+        && matches!(state.surface(), FieldSurface::None | FieldSurface::Preview)
 }
 
 pub(super) fn field_overlays_source(state: &AppState) -> bool {
-    match surface(state) {
+    match state.surface() {
         FieldSurface::None => false,
         FieldSurface::Preview => state.active_view() == DocumentView::Split,
         _ => true,
@@ -216,7 +197,7 @@ pub(super) fn field_overlays_source(state: &AppState) -> bool {
 fn source_width(state: &AppState, layout: Layout) -> f32 {
     if preview_track(state, layout) {
         stage_width() * state.view_track.get()
-    } else if layout.field_overlays() || surface(state) == FieldSurface::None {
+    } else if layout.field_overlays() || state.surface() == FieldSurface::None {
         layout.measure() + 2.0 * tokens::COLUMN_GAP
     } else {
         // The dock's own budget: at 1068 client points with the rail folded
@@ -228,14 +209,10 @@ fn source_width(state: &AppState, layout: Layout) -> f32 {
     }
 }
 
-pub(crate) fn shows_full_preview(state: &AppState) -> bool {
-    surface(state) == FieldSurface::Preview && state.active_view() == DocumentView::Preview
-}
-
 // Move the banners and notice line to the reading screen only once it owns
 // the whole document area. The source and its editor stay mounted.
 fn preview_owns_chrome(state: &AppState, layout: Layout) -> bool {
-    shows_full_preview(state) && (layout.field_overlays() || state.view_track.get() == 0.0)
+    state.shows_full_preview() && (layout.field_overlays() || state.view_track.get() == 0.0)
 }
 
 fn stage(
@@ -256,15 +233,15 @@ fn stage(
     let source_state = state.clone();
     let source_visible = computed(move || {
         if layout.field_overlays() {
-            !shows_full_preview(&source_state)
+            !source_state.shows_full_preview()
         } else {
             source_width.get() > 0.0
         }
     });
     let overlay_open = state.sidebar_overlay;
     let divider_state = state.clone();
-    let source_fade = screen_fade(&state, |state| (!shows_full_preview(state)).then_some(()));
-    let dock_fade = screen_fade(&state, |state| match surface(state) {
+    let source_fade = screen_fade(&state, |state| (!state.shows_full_preview()).then_some(()));
+    let dock_fade = screen_fade(&state, |state| match state.surface() {
         FieldSurface::None => None,
         FieldSurface::Preview => state.active_tab().map(|tab| {
             let pane = tab.pane.get();
@@ -684,7 +661,7 @@ fn dock(
 ) -> impl IntoElement {
     let full_preview = computed({
         let state = state.clone();
-        move || shows_full_preview(&state)
+        move || state.shows_full_preview()
     });
     let dock_state = state.clone();
     let narrow = layout.field_overlays();
@@ -699,10 +676,10 @@ fn dock(
     };
     let visible = computed(move || {
         if narrow {
-            surface(&dock_state) != FieldSurface::None
+            dock_state.surface() != FieldSurface::None
         } else {
             left() < stage_width()
-                && (surface(&dock_state) != FieldSurface::None
+                && (dock_state.surface() != FieldSurface::None
                     || preview_track(&dock_state, layout))
         }
     });
@@ -779,7 +756,7 @@ fn field_surface(
         .child(when(
             move || {
                 matches!(
-                    surface(&condition),
+                    condition.surface(),
                     FieldSurface::Review | FieldSurface::Revision
                 )
             },
@@ -795,7 +772,7 @@ fn field_surface(
         let condition_state = state.clone();
         let draw_state = state.clone();
         field = field.child(when(
-            move || surface(&condition_state) == want,
+            move || condition_state.surface() == want,
             move || draw_field(draw_state.clone(), language, want),
         ));
     }
@@ -807,7 +784,7 @@ fn field_surface(
         }))
         .child(when(
             move || {
-                surface(&preview_state) == FieldSurface::Preview
+                preview_state.surface() == FieldSurface::Preview
                     || (preview_track(&preview_state, layout)
                         && preview_state.view_track.get() < 1.0)
             },
@@ -1014,7 +991,7 @@ mod tests {
     use nsh_testing::{Headless, LayoutNode};
 
     use super::*;
-    use crate::state::{GUARD_CANCEL_CHOICE, GUARD_DISCARD_CHOICE, Pane, ReviewUnavailable};
+    use crate::state::{GuardChoice, Pane, ReviewUnavailable};
 
     /// The document the probes open: a heading on its first line, so the
     /// first glyph the column draws is known.
@@ -1832,8 +1809,8 @@ mod tests {
             .child(text(move || format!("Close presses: {}", presses.get())))
             .child(text(move || {
                 match selection.get().map(|guard| guard.choice.get()) {
-                    Some(GUARD_CANCEL_CHOICE) => "Guard selection: Cancel",
-                    Some(GUARD_DISCARD_CHOICE) => "Guard selection: Don't save",
+                    Some(GuardChoice::Cancel) => "Guard selection: Cancel",
+                    Some(GuardChoice::Discard) => "Guard selection: Don't save",
                     Some(_) => "Guard selection: not Cancel",
                     None => "Guard closed",
                 }

@@ -37,7 +37,10 @@ use mt_core::{
         ConsentCapability, ConsentDecision, ModelRequestDisclosure, OutboundScope,
         OutboundScopeKind,
     },
-    recovery::{RecoveredRecord, RecoveryCheckpoint, RecoveryKey, RecoveryMetadata, RecoveryStore},
+    recovery::{
+        CheckpointSchedule, RecoveredRecord, RecoveryCheckpoint, RecoveryKey, RecoveryMetadata,
+        RecoveryStore,
+    },
     review::{
         ArtifactLens, ByteRange, ClarificationPriority, FindingKind, ReviewModelOutput,
         ReviewRequest, ReviewResult, ReviewScope, ReviewSource, ReviewStatus, SkillFilePayload,
@@ -77,6 +80,7 @@ pub(crate) mod drop;
 pub(crate) mod flow_copy;
 mod focus;
 mod guard;
+mod layer;
 mod manifest;
 mod notices;
 mod recovery;
@@ -93,7 +97,9 @@ mod workspace;
 #[cfg(test)]
 pub(crate) use request::RequestPhase;
 pub(crate) use request::{PendingConsent, RequestKind, RequestSlot, Ticket, TicketSlot};
+pub(crate) use revision::RevisionDecisions;
 use revision_ledger::{LedgerRefusal, RevisionLedger};
+pub(crate) use view::FieldSurface;
 
 static FIRST_LAUNCH_CHECKED: AtomicBool = AtomicBool::new(false);
 
@@ -476,6 +482,10 @@ pub struct AppState {
     pub revision_hunks: Signal<Vec<RevisionHunkView>>,
     pub revision_status: Signal<Option<SharedString>>,
     pub(crate) revision_status_error: Signal<bool>,
+    /// The tab's Revision decision stack and reading position; the shown
+    /// copy swaps on a tab switch like the other Revision signals, and the
+    /// writes go through [`AppState::revision_decide`] and its siblings.
+    pub(crate) revision_decisions: Signal<RevisionDecisions>,
     /// The one Revision request in flight and the tab its answer will write.
     pub(crate) revision_request: RequestSlot<u64>,
     /// How many hunks the last `Done` discarded undecided (never written);
@@ -507,32 +517,25 @@ pub struct AppState {
     /// editor or one mounted for another tab supplies no selection.
     source_editor: Rc<Cell<Option<SourceEditor>>>,
     review_binding: Rc<RefCell<Option<ReviewOrigin>>>,
-    /// Finished Review results by tab: switching tabs shows the tab's own
-    /// result, and an answer that arrives for a background tab never replaces
-    /// the result another tab is showing.
-    review_views: Rc<RefCell<HashMap<u64, ReviewView>>>,
-    review_bindings: Rc<RefCell<HashMap<u64, ReviewOrigin>>>,
-    /// Whether each tab left its Review field open: switching to a tab
-    /// restores its own open state. The first activation never touches it — a
-    /// probe may have opened the field before the document landed.
-    review_open_tabs: Rc<RefCell<HashMap<u64, bool>>>,
     /// The Review session a preparing Review parked: `cancel_review` puts it
     /// back untouched, then recomputes stale against the document.
     review_snapshot: Rc<RefCell<Option<ReviewSessionSnapshot>>>,
-    /// One Revision session per tab, keyed by tab id: the Review output, the
-    /// answers, the proposal and its status. The signals above are the active
-    /// tab's copy; a tab switch swaps it in, and a background tab's answer
-    /// writes here without touching what is on screen.
-    revision_sessions: Rc<RefCell<HashMap<u64, RevisionSession>>>,
-    /// Why each tab's last Review attempt could not be prepared (`None`
-    /// normally): a failure on one tab is not shown on another.
-    review_unavailable_tabs: Rc<RefCell<HashMap<u64, ReviewUnavailable>>>,
+    /// The one session record per tab: the finished Review result and its
+    /// binding, the field's open state, why a Review could not be prepared,
+    /// and the Revision session. The signals above are the active tab's copy;
+    /// a tab switch swaps it in, a background tab's answer writes here
+    /// without touching what is on screen, and closing a tab drops the one
+    /// record ([`AppState::remove_tab_session`]).
+    tab_sessions: Rc<RefCell<HashMap<u64, tabs::TabSession>>>,
     revision_context: Rc<RefCell<Option<RevisionContext>>>,
     /// Where the live proposal's hunks sit in its tab's text: the one
     /// authority that writes an accepted change, or takes one back.
     revision_ledger: Rc<RefCell<Option<RevisionLedger>>>,
     recovery: Option<Rc<RecoveryStore>>,
-    recovery_tracks: Rc<RefCell<HashMap<u64, RecoveryTrack>>>,
+    /// One core-owned checkpoint schedule per dirty tab: the 2 s idle and
+    /// 10 s loss-window timing lives in mt-core; the app reports edits and
+    /// dispatch outcomes.
+    recovery_tracks: Rc<RefCell<HashMap<u64, CheckpointSchedule>>>,
     quit_discarded: Rc<Cell<bool>>,
     chosen_pane: Rc<Cell<Pane>>,
     chosen_web: Rc<Cell<bool>>,
@@ -686,12 +689,6 @@ impl TrackFrames {
     }
 }
 
-/// Checkpoint timing for one dirty tab.
-struct RecoveryTrack {
-    last_edit: Instant,
-    last_checkpoint: Option<Instant>,
-}
-
 /// One clarification answer bound to a signal the panel edits.
 #[derive(Clone, PartialEq)]
 pub struct RevisionQuestionView {
@@ -716,7 +713,7 @@ pub struct RevisionHunkView {
 #[derive(Clone, PartialEq)]
 pub struct GuardRequest {
     pub kind: GuardKind,
-    pub choice: Signal<usize>,
+    pub choice: Signal<GuardChoice>,
     /// A save is going on: the guard's controls wait for it.
     pub busy: Signal<bool>,
     /// Why the guard is still up (a save that could not finish).
@@ -735,18 +732,39 @@ pub enum GuardKind {
 }
 
 impl GuardKind {
-    pub fn choices(self) -> usize {
+    /// The card's controls, in the order it draws them (`ui::notices`).
+    pub fn choices(self) -> &'static [GuardChoice] {
         match self {
-            GuardKind::CloseTab(_) | GuardKind::QuitApp => GUARD_CHOICES,
-            GuardKind::ReloadFromDisk(_) | GuardKind::OverwriteDisk(_) => 2,
+            GuardKind::CloseTab(_) | GuardKind::QuitApp => {
+                &[GuardChoice::Save, GuardChoice::Discard, GuardChoice::Cancel]
+            }
+            GuardKind::ReloadFromDisk(_) | GuardKind::OverwriteDisk(_) => {
+                &[GuardChoice::Confirm, GuardChoice::Cancel]
+            }
         }
     }
 
     /// The control the keyboard starts on: Cancelling is the default, so the
     /// destructive choice is never one Enter away from the open.
-    fn default_choice(self) -> usize {
-        self.choices() - 1
+    fn default_choice(self) -> GuardChoice {
+        self.choices()
+            .last()
+            .copied()
+            .unwrap_or(GuardChoice::Cancel)
     }
+}
+
+/// One control of the guard's card: the decision its press takes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GuardChoice {
+    /// Save, then close (the close and quit guards offer it).
+    Save,
+    /// Close without saving.
+    Discard,
+    /// Take the guard back; nothing changes.
+    Cancel,
+    /// The card's own action: reload from disk, or overwrite it.
+    Confirm,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -756,12 +774,6 @@ enum SaveAsOutcome {
     Failed(SharedString),
 }
 
-/// The guard's controls, in the order its card draws them (`ui::notices`).
-pub const GUARD_SAVE_CHOICE: usize = 0;
-pub const GUARD_DISCARD_CHOICE: usize = 1;
-pub const GUARD_CANCEL_CHOICE: usize = 2;
-/// How many controls the guard has.
-pub const GUARD_CHOICES: usize = 3;
 /// Where one outbound item came from, for the consent card to name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutboundOrigin {
@@ -930,7 +942,7 @@ struct ReviewSessionSnapshot {
 struct RevisionSession {
     context: Option<RevisionContext>,
     ledger: Option<RevisionLedger>,
-    session: crate::ui::revision::Session,
+    decisions: RevisionDecisions,
     not_applied: usize,
     questions: Vec<RevisionQuestionView>,
     hunks: Vec<RevisionHunkView>,
@@ -1074,9 +1086,9 @@ impl AppState {
             Ok((store, _maintenance)) => match store.recover() {
                 Ok(scan) => {
                     let notice = (!scan.issues.is_empty()).then(|| {
-                        SharedString::from(format!(
-                            "{} recovery record(s) could not be read.",
-                            scan.issues.len()
+                        SharedString::from(copy::recovery_records_unread(
+                            settings.language,
+                            scan.issues.len(),
                         ))
                     });
                     (Some(Rc::new(store)), scan.records, notice)
@@ -1084,13 +1096,19 @@ impl AppState {
                 Err(error) => (
                     Some(Rc::new(store)),
                     Vec::new(),
-                    Some(SharedString::from(format!("Recovery scan failed: {error}"))),
+                    Some(SharedString::from(copy::recovery_scan_failed(
+                        settings.language,
+                        &error,
+                    ))),
                 ),
             },
             Err(error) => (
                 None,
                 Vec::new(),
-                Some(SharedString::from(format!("Recovery unavailable: {error}"))),
+                Some(SharedString::from(copy::recovery_unavailable(
+                    settings.language,
+                    &error,
+                ))),
             ),
         };
         // With nothing to report the status line starts empty: the welcome's
@@ -1153,6 +1171,7 @@ impl AppState {
             revision_hunks: signal(Vec::new()),
             revision_status: signal(None),
             revision_status_error: signal(false),
+            revision_decisions: signal(RevisionDecisions::default()),
             revision_request: RequestSlot::new(),
             revision_not_applied: signal(0),
             vault,
@@ -1168,11 +1187,7 @@ impl AppState {
             reading_view: Rc::new(Cell::new(None)),
             pending_editor_focus: Rc::new(Cell::new(None)),
             review_binding: Rc::new(RefCell::new(None)),
-            review_views: Rc::new(RefCell::new(HashMap::new())),
-            review_bindings: Rc::new(RefCell::new(HashMap::new())),
-            review_open_tabs: Rc::new(RefCell::new(HashMap::new())),
-            revision_sessions: Rc::new(RefCell::new(HashMap::new())),
-            review_unavailable_tabs: Rc::new(RefCell::new(HashMap::new())),
+            tab_sessions: Rc::new(RefCell::new(HashMap::new())),
             revision_context: Rc::new(RefCell::new(None)),
             review_snapshot: Rc::new(RefCell::new(None)),
             revision_ledger: Rc::new(RefCell::new(None)),
@@ -1233,26 +1248,18 @@ impl AppState {
             self.reset_context();
         }
         if changed && let Some(previous) = previous {
+            // A tab still open keeps its session; one that is gone already
+            // had its record dropped.
             if self.tabs.get().iter().any(|tab| tab.id == previous) {
-                self.review_open_tabs
-                    .borrow_mut()
-                    .insert(previous, self.review_open.get_untracked());
-                self.store_shown_revision_session(previous);
-                self.store_shown_review_unavailable(previous);
+                self.store_shown_tab_session(previous);
             }
-            let open = self
-                .review_open_tabs
-                .borrow()
-                .get(&id)
-                .copied()
-                .unwrap_or(false);
-            self.review_open.set(open);
+            // The destination's own open state; a first activation keeps
+            // what is on screen (a probe may have opened the field).
+            self.load_review_open(id);
         }
         self.active.set(Some(id));
         if changed {
-            self.load_review_result(id);
-            self.load_revision_session(id);
-            self.load_review_unavailable(id);
+            self.load_tab_session(id);
         }
         if changed && self.context_open.get() {
             self.refresh_context();

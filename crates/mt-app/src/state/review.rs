@@ -31,7 +31,7 @@ impl AppState {
     /// shows now, as byte offsets into `text`. A hidden editor's selection is
     /// not reviewable, and an editor for other text selects nothing.
     fn selection_in(&self, tab: &Tab, text: &str) -> Option<(usize, usize)> {
-        if crate::ui::shell::shows_full_preview(self) {
+        if self.shows_full_preview() {
             return None;
         }
         let (owner, editor) = self.source_editor.get()?;
@@ -99,7 +99,7 @@ impl AppState {
         let lens = ArtifactLens::infer_from_path(&tab.path);
         if selection && lens == ArtifactLens::AgentSkill {
             self.notify_held(SharedString::from(
-                "An Agent Skill is reviewed as one package: use Review.",
+                flow_copy::S::ReviewSkillWhole.text(language),
             ));
             return;
         }
@@ -107,7 +107,7 @@ impl AppState {
         let captured = self.selection_in(&tab, &text);
         if selection && captured.is_none() {
             self.notify_held(SharedString::from(
-                "Select text in the source to review a selection.",
+                flow_copy::S::ReviewSelectionNeeded.text(language),
             ));
             return;
         }
@@ -438,8 +438,10 @@ impl AppState {
         // The sent Review replaces this tab's old result, its binding and the
         // Revision built from it: the in-flight Revision transport ends here,
         // when the new Review is sent, not while its consent card waits.
-        self.review_views.borrow_mut().remove(&origin.tab_id);
-        self.review_bindings.borrow_mut().remove(&origin.tab_id);
+        self.update_tab_session(origin.tab_id, |session| {
+            session.view = None;
+            session.binding = None;
+        });
         *self.review_binding.borrow_mut() = None;
         self.reset_revision_for(origin.tab_id);
         let ticket = self.review_request.begin(origin, None);
@@ -563,9 +565,9 @@ impl AppState {
                 self.review_view.set(None);
                 *self.review_binding.borrow_mut() = binding;
                 if let Some(binding) = binding {
-                    self.review_bindings
-                        .borrow_mut()
-                        .insert(binding.tab_id, binding);
+                    self.update_tab_session(binding.tab_id, |session| {
+                        session.binding = Some(binding);
+                    });
                 }
             }
         }
@@ -604,7 +606,7 @@ impl AppState {
     /// Flip the tab's shown result to stale when its document moved past the
     /// revision the result was bound to.
     pub(super) fn mark_review_stale(&self, id: u64) {
-        let binding = self.review_bindings.borrow().get(&id).copied();
+        let binding = self.tab_session(id).binding;
         let changed = binding.is_some_and(|binding| {
             binding.tab_id == id
                 && self
@@ -617,17 +619,15 @@ impl AppState {
         if !changed {
             return;
         }
-        let stale = {
-            let mut views = self.review_views.borrow_mut();
-            let Some(view) = views.get_mut(&id) else {
-                return;
-            };
-            view.status =
-                crate::i18n::t(self.settings.get().language, crate::i18n::Key::ReviewStale)
-                    .to_owned();
-            view.stale = true;
-            view.clone()
+        let mut session = self.tab_session(id);
+        let Some(view) = session.view.as_mut() else {
+            return;
         };
+        view.status =
+            crate::i18n::t(self.settings.get().language, crate::i18n::Key::ReviewStale).to_owned();
+        view.stale = true;
+        let stale = view.clone();
+        self.put_tab_session(id, session);
         if self.active.get() == Some(id) {
             self.review_view.set(Some(stale));
         }
