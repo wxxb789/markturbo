@@ -44,13 +44,10 @@ use nsh_core::{
 
 use crate::{
     i18n::{self, Key},
-    state::{
-        AppState, GUARD_CANCEL_CHOICE, GUARD_DISCARD_CHOICE, GUARD_SAVE_CHOICE, GuardKind,
-        GuardRequest, Tab,
-    },
+    state::{AppState, GuardChoice, GuardKind, GuardRequest, Tab},
     ui::{
         motion::{self, reduced_motion},
-        prims, shell,
+        prims, room, shell,
         tokens::{self, HAIRLINE, SPACE_2, SPACE_3, SPACE_4, SPACE_5},
     },
 };
@@ -433,13 +430,6 @@ fn compare_open(state: &AppState) -> Option<Tab> {
     (asked && disk_text(state, &tab).is_some()).then_some(tab)
 }
 
-/// Whether a conflict comparison is on screen — the column's lines are being
-/// levelled against the disk version, so `ui::document` treats it as a docked
-/// reading surface (its camera, its inset, its line numbers).
-pub fn compare_is_open(state: &AppState) -> bool {
-    compare_open(state).is_some()
-}
-
 fn compare_action(
     state: &AppState,
     language: Language,
@@ -496,7 +486,7 @@ fn toggle_compare(state: &AppState) {
     // again the marker may still name this tab (from the conflict before), and
     // pressing Compare must open the comparison, not close nothing.
     if compare_open(state).is_some() {
-        close_compare(state);
+        state.close_compare();
         return;
     }
     if let Err(error) = state.refresh_conflict_disk(&tab) {
@@ -527,11 +517,6 @@ fn disk_text(state: &AppState, tab: &Tab) -> Option<String> {
         .into_iter()
         .find(|(id, ..)| *id == tab.id)
         .map(|(_, text, _)| text)
-}
-
-pub(crate) fn close_compare(state: &AppState) {
-    state.conflict_compare.set(None);
-    state.focus_editor();
 }
 
 /// Walk to the next (`delta` +1) or previous (−1) difference, wrapping.
@@ -880,7 +865,7 @@ fn guard_card(
                 "guard-save",
                 save_label,
                 false,
-                move || choice.get() == GUARD_SAVE_CHOICE,
+                move || choice.get() == GuardChoice::Save,
                 disabled.clone(),
                 None,
                 move || {
@@ -894,7 +879,7 @@ fn guard_card(
                 "guard-dont-save",
                 s(S::DontSave, language),
                 true,
-                move || choice.get() == GUARD_DISCARD_CHOICE,
+                move || choice.get() == GuardChoice::Discard,
                 disabled.clone(),
                 None,
                 move || {
@@ -908,7 +893,7 @@ fn guard_card(
                 "guard-cancel",
                 s(S::Cancel, language),
                 false,
-                move || choice.get() == GUARD_CANCEL_CHOICE,
+                move || choice.get() == GuardChoice::Cancel,
                 disabled.clone(),
                 Some(&cancel_ref),
                 move || {
@@ -924,7 +909,7 @@ fn guard_card(
                 "guard-reload",
                 s(S::ReloadAction, language),
                 false,
-                move || choice.get() == 0,
+                move || choice.get() == GuardChoice::Confirm,
                 disabled.clone(),
                 None,
                 move || reload_state.guard_reload(id),
@@ -934,7 +919,7 @@ fn guard_card(
                 "guard-cancel",
                 s(S::Cancel, language),
                 false,
-                move || choice.get() == 1,
+                move || choice.get() == GuardChoice::Cancel,
                 disabled.clone(),
                 Some(&cancel_ref),
                 move || cancel_state.guard_cancel(),
@@ -946,7 +931,7 @@ fn guard_card(
                 "guard-overwrite",
                 s(S::OverwriteAction, language),
                 true,
-                move || choice.get() == 0,
+                move || choice.get() == GuardChoice::Confirm,
                 disabled.clone(),
                 None,
                 move || overwrite_state.guard_overwrite(id),
@@ -956,7 +941,7 @@ fn guard_card(
                 "guard-cancel",
                 s(S::Cancel, language),
                 false,
-                move || choice.get() == 1,
+                move || choice.get() == GuardChoice::Cancel,
                 disabled.clone(),
                 Some(&cancel_ref),
                 move || cancel_state.guard_cancel(),
@@ -1023,7 +1008,7 @@ fn bind_guard_keys(state: &AppState) {
             ..KeyOptions::default()
         },
         move |_| {
-            escape.escape_top_layer();
+            room::escape(&escape);
         },
     );
     for (key, activate) in [
@@ -1469,7 +1454,7 @@ fn bind_compare_keys(state: &AppState) {
             ..KeyOptions::default()
         },
         move |_| {
-            escape.escape_top_layer();
+            room::escape(&escape);
         },
     );
 }

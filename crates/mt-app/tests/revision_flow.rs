@@ -416,7 +416,7 @@ fn RevisionFieldOverBuffer() -> impl IntoElement {
         .flex_row()
         .child(controls)
         .child(view().flex_1().child(when(
-            move || mt_app::ui::revision::is_open(&open_state),
+            move || open_state.revision_field_open(),
             move || mt_app::ui::revision::field(field_state.clone(), Language::English),
         )))
 }

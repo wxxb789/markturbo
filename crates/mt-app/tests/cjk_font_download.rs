@@ -108,7 +108,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
 
     let endpoint = serve_font(3, FONT, true, Some(2));
     let mut request_count = request_counter(&endpoint);
-    mt_app::ui::fonts::serve_companion_from(endpoint.base_url(), FONT);
+    mt_app::companion::serve_companion_from(endpoint.base_url(), FONT);
 
     fs::write(&installed, INVALID_FONT).expect("corrupt font");
     #[cfg(windows)]
@@ -325,7 +325,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     // Keep room for an unexpected fetch during restore.
     let invalid_endpoint = serve_font(2, INVALID_FONT, false, None);
     let mut invalid_request_count = request_counter(&invalid_endpoint);
-    mt_app::ui::fonts::serve_companion_from(invalid_endpoint.base_url(), INVALID_FONT);
+    mt_app::companion::serve_companion_from(invalid_endpoint.base_url(), INVALID_FONT);
     let (mut app, _) = start(&fixture);
     app.wait_for("id:settings-cjk-font-download")
         .expect("download offered once restore finds no valid copy");

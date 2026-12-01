@@ -2,7 +2,7 @@ use mt_core::{
     review::provider::RevisionError, settings::Language, translate::provider::TranslationError,
 };
 
-use crate::ui::titlebar;
+use crate::keys::shortcut;
 
 pub(crate) enum S {
     ReviewUnavailable,
@@ -29,6 +29,8 @@ pub(crate) enum S {
     TranslationUnavailable,
     TranslationFailed,
     CancelledNothingApplied,
+    ReviewSkillWhole,
+    ReviewSelectionNeeded,
 }
 
 impl S {
@@ -116,6 +118,16 @@ impl S {
                 "Cancelled — nothing will be applied."
             }
             (S::CancelledNothingApplied, Language::Chinese) => "已取消——不会应用任何内容。",
+            (S::ReviewSkillWhole, Language::English) => {
+                "An Agent Skill is reviewed as one package: use Review."
+            }
+            (S::ReviewSkillWhole, Language::Chinese) => {
+                "智能体技能（Agent Skill）以整包审查：请使用“审查”。"
+            }
+            (S::ReviewSelectionNeeded, Language::English) => {
+                "Select text in the source to review a selection."
+            }
+            (S::ReviewSelectionNeeded, Language::Chinese) => "请在源文中选择要审查的文本。",
         }
     }
 }
@@ -217,7 +229,7 @@ pub(crate) fn translation_failed(
 }
 
 pub(crate) fn translation_done(language: Language, segments: usize, target: &str) -> String {
-    let shortcut = titlebar::shortcut(false, "S");
+    let shortcut = shortcut(false, "S");
     match language {
         Language::English => {
             format!("Translated {segments} segments into {target}. Press {shortcut} to save.")
@@ -229,7 +241,7 @@ pub(crate) fn translation_done(language: Language, segments: usize, target: &str
 }
 
 pub(crate) fn revision_applied(language: Language) -> String {
-    let shortcut = titlebar::shortcut(false, "S");
+    let shortcut = shortcut(false, "S");
     S::RevisionApplied
         .text(language)
         .replace("{mod+S}", &shortcut)

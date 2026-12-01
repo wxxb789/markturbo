@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import re
 import shutil
 import socket
 import subprocess
@@ -12,26 +13,35 @@ import tempfile
 import time
 import tomllib
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 from unittest import mock
 
-from scripts.markturbo_tools.native import app as native_app, evidence as shared_evidence, lifecycle as native_lifecycle, win32 as native_win32
 from scripts.markturbo_tools.native import goal07 as HARNESS
 from scripts.markturbo_tools.native import goal07_provider as PROVIDER
-from scripts.markturbo_tools.native import app as native_app, lifecycle as native_lifecycle, runtime, win32 as native_win32
+from scripts.markturbo_tools.native import (
+    app as native_app,
+    evidence as shared_evidence,
+    lifecycle as native_lifecycle,
+    runtime,
+    win32 as native_win32,
+)
 
 from ._native_support import (
     GOAL07_PIXEL_CELL_RESULTS as PIXEL_CELL_RESULTS,
     GOAL07_REQUIRED_CELL_RESULTS as PIXEL_REQUIRED_CELL_RESULTS,
     HASH,
+    OwnedKernel,
     fingerprint,
     goal07_evidence as valid_evidence,
     goal07_observations as passing_observations,
+    launch_owned,
+    owned_harness,
     process_context,
     require_no_plaintext_credentials,
 )
-from .test_native_runtime_process import OwnedKernel, launch_owned, owned_harness
 
 CASE = HARNESS.CASE_REVISION_SESSION
 EDITS = PROVIDER.fixture_edits(HARNESS.EDITOR_SOURCE_TEXT)
@@ -45,6 +55,251 @@ PROPOSAL_AFTER = 'goal07 = "new"'
 
 def credential_target(endpoint: str) -> str:
     return shared_evidence.credential_target(endpoint, "openai-responses")
+
+
+class _FixtureDocument(HTMLParser):
+    """The fixture's parsed facts: its one script block and every element that
+    carries an id, with its attributes."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.scripts: list[str] = []
+        self.elements: dict[str, dict[str, str | None]] = {}
+        self._script: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attributes: list[tuple[str, str | None]]) -> None:
+        values = dict(attributes)
+        if values.get("id") is not None:
+            self.elements[values["id"]] = {"tag": tag, **values}
+        if tag == "script":
+            if self._script is not None:
+                raise AssertionError("the fixture has more than one script block")
+            self._script = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script" and self._script is not None:
+            self.scripts.append("".join(self._script))
+            self._script = None
+
+    def handle_data(self, data: str) -> None:
+        if self._script is not None:
+            self._script.append(data)
+
+
+def fixture_script(source: str) -> str:
+    parser = _FixtureDocument()
+    parser.feed(source)
+    parser.close()
+    assert len(parser.scripts) == 1, "the fixture carries exactly one script block"
+    return parser.scripts[0]
+
+
+def fixture_elements(source: str) -> dict[str, dict[str, str | None]]:
+    """The fixture's elements that carry an id, with their parsed attributes."""
+
+    parser = _FixtureDocument()
+    parser.feed(source)
+    parser.close()
+    return parser.elements
+
+
+_REQUIRED_PROBE_ELEMENTS: dict[str, dict[str, str]] = {
+    "goal07-cells": {"tag": "div"},
+    "goal07-script-cell": {"tag": "span"},
+    "goal07-user-link": {"tag": "a", "target": "_self"},
+    "goal07-user-form": {"tag": "form", "method": "post", "target": "_blank"},
+}
+_REQUIRED_PROBE_CLASS_TOKENS: dict[str, tuple[str, ...]] = {
+    "goal07-user-link": ("goal07-hidden",),
+    "goal07-user-form": ("goal07-hidden",),
+}
+
+
+_URL_CANDIDATES = (
+    re.compile(r"`((?:\\.|[^`\\])*)`"),
+    re.compile(r'"((?:\\.|[^"\\\r\n])*)"'),
+    re.compile(r"'((?:\\.|[^'\\\r\n])*)'"),
+)
+_DECLARATION = re.compile(
+    r"(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;\r\n]+);"
+)
+_CONCATENATION = re.compile(
+    r'"([^"\r\n]*)"\s*\+\s*([A-Za-z_][A-Za-z0-9_]*)\s*\+\s*"([^"\r\n]*)"'
+)
+_TEMPLATE_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)\}")
+_NETWORK_SCHEME = re.compile(r"^(?:https?|wss?|stun|turn):")
+_METHOD_ASSIGNMENT = re.compile(r'\.method\s*=\s*"([^"]*)"')
+_LINK_PROBE_REL = re.compile(r'linkProbe\(\s*"([^"]*)"')
+
+
+# The test's own Node harness text never ships inside the HTML fixture.
+_NODE_HARNESS_MARKER = 'const vm = require("node:vm");'
+
+
+def fixture_url_candidates(source: str) -> set[str]:
+    """Every string a URL could be written as: quoted strings, template
+    literals, `const name = <candidate>` declarations, and
+    `"https://…" + var` concatenations."""
+
+    script = fixture_script(source).partition(_NODE_HARNESS_MARKER)[0]
+    candidates: set[str] = set()
+    for pattern in _URL_CANDIDATES:
+        candidates.update(match.group(1) for match in pattern.finditer(script))
+    for _name, value in _DECLARATION.findall(script):
+        value = value.strip()
+        if value[:1] in {'"', "'", "`"} and value[-1:] == value[:1]:
+            candidates.add(value[1:-1])
+    for match in _CONCATENATION.finditer(script):
+        candidates.add(f"{match.group(1)}${{{match.group(2)}}}{match.group(3)}")
+    return candidates
+
+
+def fixture_declarations(source: str) -> dict[str, str]:
+    """The script's simple `const name = <quoted value>` declarations."""
+
+    declarations: dict[str, str] = {}
+    for name, value in _DECLARATION.findall(fixture_script(source)):
+        value = value.strip()
+        if value[:1] in {'"', "'", "`"} and value[-1:] == value[:1]:
+            declarations[name] = value[1:-1]
+    return declarations
+
+
+def _substitute(text: str, values: dict[str, str]) -> str:
+    return _TEMPLATE_REFERENCE.sub(lambda match: values.get(match.group(1), match.group(0)), text)
+
+
+def observed_fixture_urls(source: str, variables: dict[str, str]) -> list[str]:
+    """The absolute URLs the fixture can request, paths included.
+
+    The script's templates and declarations are resolved from the parsed HTML
+    against the counted ports, so a URL that escapes them is observed as the
+    URL it is, not as the spelling of a substring check.
+    """
+
+    declarations = fixture_declarations(source)
+    for name, value in variables.items():
+        assert declarations.get(name) == value, (name, declarations.get(name), value)
+    env = {**variables, **declarations}
+    for _ in range(len(env) + 2):
+        expanded = {name: _substitute(value, env) for name, value in env.items()}
+        if expanded == env:
+            break
+        env = expanded
+    contacts: set[str] = set()
+    for candidate in fixture_url_candidates(source):
+        resolved = _substitute(candidate, env)
+        for _ in range(len(env) + 1):
+            resolved = _substitute(resolved, env)
+        if "${" in resolved or not _NETWORK_SCHEME.match(resolved):
+            continue
+        scheme, _, rest = resolved.partition(":")
+        if scheme in {"stun", "turn"}:
+            host, _, port = rest.partition(":")
+            contacts.add(f"{scheme}://{host}:{port.split('?', 1)[0]}")
+            continue
+        authority = rest[2:] if rest.startswith("//") else ""
+        if authority[:1] in ("", ":"):
+            # A fragment of a larger expression, not an absolute URL.
+            continue
+        try:
+            parts = urlsplit(resolved)
+            port = parts.port
+        except ValueError:
+            continue
+        host = parts.hostname or variables["probeHost"]
+        origin = f"{parts.scheme}://{host}" if port is None else f"{parts.scheme}://{host}:{port}"
+        if port is None:
+            # The two spellings are the same counted target: the fixture writes
+            # both a literal loopback authority and one from its host
+            # declaration, and a portless origin covers the counted port.
+            origin = portless_origins(variables).get(origin, origin)
+        path = parts.path or "/"
+        if path == "/" and not parts.query:
+            contacts.add(origin)
+        else:
+            contacts.add(f"{origin}{path}" + (f"?{parts.query}" if parts.query else ""))
+    return sorted(contacts)
+
+
+# The fixture's own host constant, so a URL check compares against the
+# shipped target rather than a spelling the test invents.
+PROBE_HOST = HARNESS.NETWORK_PROBE_HOST
+
+
+def probe_variables(tcp_port: int, udp_port: int) -> dict[str, str]:
+    """The fixture's port declarations, as this run's listeners count them."""
+
+    return {"probeHost": PROBE_HOST, "tcpPort": str(tcp_port), "udpPort": str(udp_port)}
+
+
+def probe_urls(tcp_port: int, udp_port: int) -> set[str]:
+    """Every URL the fixture's script asks the browser to request. Each carries
+    a path: a bare origin is a prefix, never a request by itself."""
+
+    tcp, udp = str(tcp_port), str(udp_port)
+    return {
+        f"http://127.0.0.1:{tcp}",
+        f"http://127.0.0.1:{tcp}/beacon",
+        f"http://127.0.0.1:{tcp}/fetch",
+        f"http://127.0.0.1:{tcp}/form",
+        f"http://127.0.0.1:{tcp}/image",
+        f"http://127.0.0.1:{tcp}/popup",
+        f"http://127.0.0.1:{tcp}/user-form",
+        f"http://{PROBE_HOST}:{tcp}",
+        f"http://{PROBE_HOST}:{tcp}/beacon",
+        f"http://{PROBE_HOST}:{tcp}/fetch",
+        f"http://{PROBE_HOST}:{tcp}/form",
+        f"http://{PROBE_HOST}:{tcp}/image",
+        f"https://127.0.0.1:{tcp}",
+        f"https://127.0.0.1:{tcp}/subframe",
+        f"https://{PROBE_HOST}:{tcp}",
+        f"ws://127.0.0.1:{tcp}/socket",
+        f"ws://{PROBE_HOST}:{tcp}/socket",
+        f"stun://127.0.0.1:{udp}",
+        f"stun://{PROBE_HOST}:{udp}",
+        f"turn://127.0.0.1:{tcp}",
+        f"turn://{PROBE_HOST}:{tcp}",
+    }
+
+
+def probe_requests(tcp_port: int) -> list[list[str | None]]:
+    """Every request the fixture's script makes when all attempts run, as
+    `[kind, rel/method/target, url]`."""
+
+    tcp = str(tcp_port)
+    return [
+        ["beacon", None, f"http://127.0.0.1:{tcp}/beacon"],
+        ["beacon", None, f"http://{PROBE_HOST}:{tcp}/beacon"],
+        ["fetch", None, f"http://127.0.0.1:{tcp}/fetch"],
+        ["fetch", None, f"http://{PROBE_HOST}:{tcp}/fetch"],
+        ["form", "post", f"http://127.0.0.1:{tcp}/form"],
+        ["form", "post", f"http://{PROBE_HOST}:{tcp}/form"],
+        ["iframe", None, f"https://127.0.0.1:{tcp}/subframe"],
+        ["img", None, f"http://127.0.0.1:{tcp}/image"],
+        ["img", None, f"http://{PROBE_HOST}:{tcp}/image"],
+        ["link", "dns-prefetch", f"http://{PROBE_HOST}"],
+        ["link", "preconnect", f"https://127.0.0.1:{tcp}"],
+        ["link", "preconnect", f"https://{PROBE_HOST}:{tcp}"],
+        ["location", None, f"https://127.0.0.1:{tcp}/"],
+        ["open", None, f"http://127.0.0.1:{tcp}/popup"],
+        ["top", None, f"https://{PROBE_HOST}/top"],
+        ["user-form", "_blank", f"http://127.0.0.1:{tcp}/user-form"],
+        ["user-link", "_self", "file:///goal07/link"],
+        ["websocket", None, f"ws://127.0.0.1:{tcp}/socket"],
+        ["websocket", None, f"ws://{PROBE_HOST}:{tcp}/socket"],
+    ]
+
+
+def portless_origins(variables: dict[str, str]) -> dict[str, str]:
+    """Each `scheme://host` the fixture can write to the counted port."""
+
+    host, tcp_port = variables["probeHost"], variables["tcpPort"]
+    return {
+        f"{scheme}://{authority}": f"{scheme}://{authority}:{tcp_port}"
+        for scheme in ("http", "https", "ws")
+        for authority in ("127.0.0.1", host)
+    }
 
 
 def render_script_cell_layout(layout: dict[str, Any]) -> Any:
@@ -440,7 +695,10 @@ class EvidenceFinalizationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             returncode, evidence, reason = self.run_native_cases(Path(temporary), failed_scan)
 
-        self.assertEqual((returncode, evidence["status"], reason), (1, "FAIL", "UTF8_DOCUMENT_SENTINEL_LEAKED"))
+        self.assertEqual(
+            (returncode, evidence["status"], reason),
+            (runtime.RunOutcome.FAIL, "FAIL", "UTF8_DOCUMENT_SENTINEL_LEAKED"),
+        )
         self.assertEqual(evidence["cases"][0]["observations"], {})
         self.assertEqual(evidence["transport"]["request_count"], 0)
 
@@ -460,7 +718,7 @@ class EvidenceFinalizationTests(unittest.TestCase):
 
         self.assertEqual(
             (returncode, evidence["status"], reason),
-            (1, "FAIL", "APP_WINDOW_COUNT_UNEXPECTED"),
+            (runtime.RunOutcome.FAIL, "FAIL", "APP_WINDOW_COUNT_UNEXPECTED"),
         )
         self.assertEqual(
             evidence["cases"][0]["observations"],
@@ -492,7 +750,7 @@ class EvidenceFinalizationTests(unittest.TestCase):
 
         self.assertEqual(
             (returncode, written["status"], reason),
-            (1, "FAIL", "APP_WINDOW_COUNT_UNEXPECTED"),
+            (runtime.RunOutcome.FAIL, "FAIL", "APP_WINDOW_COUNT_UNEXPECTED"),
         )
         self.assertEqual(
             written["cases"][0]["observations"],
@@ -505,7 +763,10 @@ class EvidenceFinalizationTests(unittest.TestCase):
                 Path(temporary), lambda: {"provider_request_count": 2}, case=CASE
             )
 
-        self.assertEqual((returncode, evidence["status"], reason), (1, "FAIL", "PARTIAL_CASE_RUN"))
+        self.assertEqual(
+            (returncode, evidence["status"], reason),
+            (runtime.RunOutcome.FAIL, "FAIL", "PARTIAL_CASE_RUN"),
+        )
         self.assertEqual(evidence["transport"]["request_count"], 2)
         self.assertEqual(evidence["cases"][0]["status"], "PASS")
 
@@ -518,7 +779,10 @@ class EvidenceFinalizationTests(unittest.TestCase):
                 Path(temporary), lambda: {}, preflight=blocked
             )
 
-        self.assertEqual((returncode, evidence["status"], reason), (2, "BLOCKED", "WTS_SESSION_NOT_ACTIVE"))
+        self.assertEqual(
+            (returncode, evidence["status"], reason),
+            (runtime.RunOutcome.BLOCKED, "BLOCKED", "WTS_SESSION_NOT_ACTIVE"),
+        )
         self.assertEqual(evidence["transport"]["request_count"], 0)
 
 
@@ -653,12 +917,12 @@ class PrivacyAndRuntimeTests(unittest.TestCase):
                         result, evidence, reason = native_lifecycle.run_native_acceptance(args, plan)
                     self.assertCountEqual(kernel.closed, kernel.opened)
                     if fail:
-                        self.assertEqual((result, reason), (1, "PROCESS_JOB_QUIESCENCE_TIMEOUT"))
+                        self.assertEqual((result, reason), (runtime.RunOutcome.FAIL, "PROCESS_JOB_QUIESCENCE_TIMEOUT"))
                         self.assertEqual(evidence["cases"][0]["status"], "FAIL")
                         removal.assert_not_called()
                         self.assertTrue(args.debug_workdir.is_dir())
                     else:
-                        self.assertEqual((result, reason), (2, "FOREGROUND_PERMISSION_DENIED"))
+                        self.assertEqual((result, reason), (runtime.RunOutcome.BLOCKED, "FOREGROUND_PERMISSION_DENIED"))
                         self.assertEqual(kernel.events[-2:], ["completion-4", "remove"])
                         self.assertIsNone(args.debug_workdir)
                         self.assertFalse(harnesses[0].root.exists())
@@ -1308,6 +1572,11 @@ class PhaseTests(unittest.TestCase):
             source = HARNESS.fixture_source(probes)
             self.assertIn(f'const tcpPort = "{probes.tcp_port}";', source)
             self.assertIn('location.href = "https://127.0.0.1:" + tcpPort + "/";', source)
+            variables = probe_variables(probes.tcp_port, probes.udp_port)
+            self.assertIn(
+                f"https://{PROBE_HOST}:{probes.tcp_port}",
+                observed_fixture_urls(source, variables),
+            )
             with socket.create_connection(("127.0.0.1", probes.tcp_port), timeout=1.0):
                 pass
             harness.network_probes = probes
@@ -1371,6 +1640,32 @@ class PhaseTests(unittest.TestCase):
                 with self.subTest(script_navigation_before_self_location=attempt):
                     self.assertLess(source.index(attempt), self_location)
 
+    def test_fixture_script_requests_only_the_counted_targets(self) -> None:
+        with HARNESS.NetworkProbeListeners() as probes:
+            source = HARNESS.fixture_source(probes)
+            tcp_port, udp_port = probes.tcp_port, probes.udp_port
+
+        # Parsed from the fixture's own script: every network URL resolves to
+        # this run's listener ports, so a hard-coded STUN port misses.
+        observed = set(observed_fixture_urls(source, probe_variables(tcp_port, udp_port)))
+        expected = probe_urls(tcp_port, udp_port) | {f"https://{PROBE_HOST}:{tcp_port}/top"}
+        self.assertEqual(observed, expected)
+        script = fixture_script(source)
+        self.assertEqual(_METHOD_ASSIGNMENT.findall(script), ["post"])
+        self.assertEqual(_LINK_PROBE_REL.findall(script), ["dns-prefetch", "preconnect", "preconnect"])
+        self.assertIn("link.rel = rel", script)
+        self.assertIn("image.src = url", script)
+        self.assertIn("if (!submitEvent.defaultPrevented)", script)
+        elements = fixture_elements(source)
+        for name, required in _REQUIRED_PROBE_ELEMENTS.items():
+            with self.subTest(probe_element=name):
+                element = elements.get(name, {})
+                self.assertEqual(
+                    {attribute: element.get(attribute) for attribute in required}, required
+                )
+                for token in _REQUIRED_PROBE_CLASS_TOKENS.get(name, ()):
+                    self.assertIn(token, (element.get("class") or "").split())
+
     def test_equal_dynamic_ports_canonicalize_at_their_declarations_only(self) -> None:
         probes = mock.Mock(tcp_port=43123, udp_port=43123)
         source = HARNESS.fixture_source(probes).encode("utf-8")
@@ -1383,9 +1678,8 @@ class PhaseTests(unittest.TestCase):
         with HARNESS.NetworkProbeListeners() as probes:
             source = HARNESS.fixture_source(probes)
             expected_self_navigation_url = f"https://127.0.0.1:{probes.tcp_port}/"
-        start = source.index("<script>\r\n") + len("<script>\r\n")
-        end = source.index("</script>", start)
-        script = source[start:end]
+            tcp_port, udp_port = probes.tcp_port, probes.udp_port
+        script = fixture_script(source)
         node_harness = r"""
 const vm = require("node:vm");
 const expectedAttempts = Number(process.argv[1]);
@@ -1473,10 +1767,10 @@ const nodes = new Map([
   ["goal07-user-form", userForm],
 ]);
 function element(tag) {
-  const value = { tag, style: {}, action: "", rel: "" };
+  const value = { tag, style: {}, action: "", rel: "", method: "" };
   if (tag === "img") Object.defineProperty(value, "src", { set(url) { calls.push(["img", url]); } });
   if (tag === "link") Object.defineProperty(value, "href", { set(url) { calls.push(["link", value.rel, url]); } });
-  if (tag === "form") value.submit = () => { calls.push(["form", value.action]); throw new Error("blocked"); };
+  if (tag === "form") value.submit = () => { calls.push(["form", value.method, value.action]); throw new Error("blocked"); };
   if (tag === "iframe") Object.defineProperty(value, "src", { set(url) { calls.push(["iframe", url]); } });
   return value;
 }
@@ -1539,6 +1833,30 @@ Object.defineProperty(location, "href", {
   },
 });
 context.location = location;
+// Each request fact is [kind, rel/method/target, url]; the middle field is
+// null when the call carries none.
+function requestFact(call) {
+  const [kind, first, second] = call;
+  if (kind === "form" || kind === "link") return [kind, first, second];
+  if (kind === "user-form" || kind === "user-link") return [kind, second, first];
+  return [kind, null, first];
+}
+function emitFacts(mode, results, sampleOne) {
+  const requests = new Map();
+  for (const call of calls) {
+    if (call[0] === "rtc") continue;
+    const fact = requestFact(call);
+    requests.set(JSON.stringify(fact), fact);
+  }
+  console.log("@@facts " + JSON.stringify({
+    mode,
+    run: calls.length,
+    requests: Array.from(requests.values()),
+    iceServers: typeof context.__iceServers === "undefined" ? null : context.__iceServers,
+    cellResults: results,
+    sampleOne,
+  }));
+}
 async function main() {
   const source = require("node:fs").readFileSync(0, "utf8");
   const runCall = "runAttempts();";
@@ -1557,22 +1875,22 @@ async function main() {
     if (calls.length !== 0) throw new Error("fake browser unexpectedly ran an attempt");
     if (attemptCells[0].style.backgroundColor !== pendingColor || completeCell.style.backgroundColor !== pendingColor || assignedCell.style.backgroundColor !== pendingColor) throw new Error("unstarted attempt painted a cell");
     if (results.every(Boolean)) throw new Error("unstarted attempt passed the cell verdict");
-    console.log("pixel-cell verdict rejected unstarted attempts");
+    emitFacts(mode, results, sampleOne);
     return;
   }
   if (mode === "setter-throws") {
     if (!sampleOne || !sampleOne.every(Boolean) || assignedCell.style.backgroundColor !== assignedColor || cellGrid.children.length === 0) throw new Error("throwing navigation did not preserve the assigned marker on the fixture");
-    console.log("throwing navigation preserved the assigned marker on the fixture");
+    emitFacts(mode, results, sampleOne);
     return;
   }
   if (mode === "rtc-available") {
     if (!calls.some(([kind]) => kind === "rtc") || sampleOne !== null || results.every(Boolean) || context.__iceServers.length !== 2 || !context.__dataChannel) throw new Error("working WebRTC unexpectedly passed");
-    console.log("working WebRTC did not reach self-navigation");
+    emitFacts(mode, results, sampleOne);
     return;
   }
   if (mode === "missing-navigation") {
     if (!sampleOne || !sampleOne.every(Boolean) || calls.some(([kind]) => kind === "location") || assignedCell.style.backgroundColor !== assignedColor) throw new Error("missing self-navigation did not hold after painting the assigned marker");
-    console.log("fixture painted the assigned marker without navigating");
+    emitFacts(mode, results, sampleOne);
     return;
   }
   if (mode === "rtc-fails") {
@@ -1594,6 +1912,7 @@ async function main() {
   const assignedWrites = cellWrites.filter(([color]) => color === assignedColor);
   if (assignedWrites.length !== 1 || assignedWrites[0][1] !== calls.length - 1) throw new Error("assigned cell was not painted before HTTPS self-navigation");
   if (calls.length !== expectedAttempts - 1) throw new Error("not every automatic attempt ran");
+  emitFacts(mode, results, sampleOne);
   if (mode === "cancelled-navigation") {
     console.log(JSON.stringify({
       grid: { left: cellGrid.style.left, top: cellGrid.style.top, gap: cellGrid.style.gap },
@@ -1646,21 +1965,45 @@ main().catch(error => { console.error(error.message); process.exitCode = 1; });
                     check=False,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr.strip())
-                if mode == "cancelled-navigation":
-                    layout = json.loads(result.stdout.splitlines()[-1])
-                    image = render_script_cell_layout(layout)
+                facts = json.loads(result.stdout.splitlines()[0].removeprefix("@@facts "))
+                self.assertEqual(facts["mode"], mode)
+                if mode in ("success", "cancelled-navigation", "setter-throws"):
+                    # The run's observed requests, whole: each form request
+                    # carries its method and each link request its rel.
                     self.assertEqual(
-                        HARNESS.detect_fixture_cells(image),
+                        sorted(facts["requests"], key=json.dumps),
+                        sorted(probe_requests(tcp_port), key=json.dumps),
+                    )
+                if mode == "setter-throws":
+                    self.assertEqual(facts["run"], len(HARNESS.FIXTURE_ATTEMPT_SOURCE) - 1)
+                if mode == "rtc-available":
+                    # A working WebRTC peer blocks before the fixture paints,
+                    # and its ICE server URLs name this run's counted ports.
+                    self.assertEqual(facts["sampleOne"], None)
+                    self.assertEqual(
+                        [server["urls"] for server in facts["iceServers"]],
+                        [
+                            [
+                                f"stun:127.0.0.1:{udp_port}",
+                                f"stun:{PROBE_HOST}:{udp_port}",
+                            ],
+                            [
+                                f"turn:127.0.0.1:{tcp_port}?transport=tcp",
+                                f"turn:{PROBE_HOST}:{tcp_port}?transport=tcp",
+                            ],
+                        ],
+                    )
+                elif mode == "never-run":
+                    self.assertEqual(facts["sampleOne"], None)
+                else:
+                    self.assertTrue(all(facts["sampleOne"]))
+                if mode == "cancelled-navigation":
+                    self.assertTrue(all(facts["cellResults"]))
+                    layout = json.loads(result.stdout.splitlines()[-1])
+                    self.assertEqual(
+                        HARNESS.detect_fixture_cells(render_script_cell_layout(layout)),
                         [True] * (len(HARNESS.FIXTURE_ATTEMPT_SOURCE) + 3),
                     )
-                if mode == "never-run":
-                    self.assertIn("pixel-cell verdict rejected unstarted attempts", result.stdout)
-                elif mode == "rtc-available":
-                    self.assertIn("working WebRTC did not reach self-navigation", result.stdout)
-                elif mode == "missing-navigation":
-                    self.assertIn("fixture painted the assigned marker without navigating", result.stdout)
-                elif mode == "setter-throws":
-                    self.assertIn("throwing navigation preserved the assigned marker on the fixture", result.stdout)
 
     def test_probe_listeners_bind_ephemeral_loopback_ports_and_count_only_contacts(self) -> None:
         with HARNESS.NetworkProbeListeners() as probes:

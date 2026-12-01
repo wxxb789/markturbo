@@ -29,7 +29,9 @@ impl AppState {
     pub fn refresh_context(&self) {
         let Some(root) = self.root.get() else {
             self.context_error
-                .set(Some(SharedString::from("Open a folder first.")));
+                .set(Some(SharedString::from(copy::context_needs_folder(
+                    self.settings.get().language,
+                ))));
             return;
         };
         let target = self
@@ -110,12 +112,9 @@ impl AppState {
                 }
                 Err(error) => {
                     let language = state.settings.get().language;
-                    state
-                        .context_error
-                        .set(Some(SharedString::from(match language {
-                            Language::English => format!("Context resolution failed ({error})."),
-                            Language::Chinese => format!("上下文解析失败（{error}）。"),
-                        })))
+                    state.context_error.set(Some(SharedString::from(
+                        copy::context_resolution_failed(language, &error),
+                    )))
                 }
             }
         });

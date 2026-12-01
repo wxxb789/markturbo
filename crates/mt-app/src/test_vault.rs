@@ -89,6 +89,27 @@ impl SecureCredentialStore for MemoryStore {
 
 static STORE: LazyLock<Arc<MemoryStore>> = LazyLock::new(Arc::default);
 
+/// A credential store with nothing in it: the test never reaches the
+/// platform's secure store.
+#[cfg(test)]
+pub(crate) struct NoStore;
+
+#[cfg(test)]
+impl SecureCredentialStore for NoStore {
+    fn is_supported(&self) -> bool {
+        false
+    }
+    fn read(&self, _: &str) -> Result<Option<Secret>, CredentialError> {
+        Ok(None)
+    }
+    fn write(&self, _: &str, _: &Secret) -> Result<(), CredentialError> {
+        Ok(())
+    }
+    fn delete(&self, _: &str) -> Result<(), CredentialError> {
+        Ok(())
+    }
+}
+
 /// Whether two paths name the one entry: the same spelling, or the file
 /// system's long spelling of both. A test names the path it asked the app to
 /// open; the app stores the long spelling, so the two still meet.

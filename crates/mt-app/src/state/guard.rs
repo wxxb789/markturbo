@@ -79,7 +79,7 @@ impl AppState {
             if same {
                 return;
             }
-            crate::ui::notices::close_compare(self);
+            self.close_compare();
         }
         let id = tab.id;
         self.conflict_disks
@@ -103,7 +103,7 @@ impl AppState {
         let id = tab.id;
         self.conflict_disks
             .update(|disks| disks.retain(|(entry, ..)| *entry != id));
-        crate::ui::notices::close_compare(self);
+        self.close_compare();
     }
 
     pub fn guard_move(&self, delta: isize) {
@@ -112,8 +112,12 @@ impl AppState {
         };
         let choices = request.kind.choices();
         let current = request.choice.get();
-        let next = (current as isize + delta).rem_euclid(choices as isize) as usize;
-        request.choice.set(next);
+        let index = choices
+            .iter()
+            .position(|choice| *choice == current)
+            .unwrap_or(0);
+        let next = (index as isize + delta).rem_euclid(choices.len() as isize) as usize;
+        request.choice.set(choices[next]);
     }
 
     /// The guard's Enter: the selected control's decision.
@@ -121,27 +125,16 @@ impl AppState {
         let Some(request) = self.guard.get() else {
             return;
         };
-        let choice = request.choice.get();
-        match request.kind {
-            GuardKind::CloseTab(_) | GuardKind::QuitApp => match choice {
-                GUARD_DISCARD_CHOICE => self.guard_discard(),
-                GUARD_CANCEL_CHOICE => self.guard_cancel(),
-                _ => self.guard_save(),
+        match request.choice.get() {
+            GuardChoice::Save => self.guard_save(),
+            GuardChoice::Discard => self.guard_discard(),
+            GuardChoice::Cancel => self.guard_cancel(),
+            GuardChoice::Confirm => match request.kind {
+                GuardKind::ReloadFromDisk(id) => self.guard_reload(id),
+                GuardKind::OverwriteDisk(id) => self.guard_overwrite(id),
+                // Only the close and quit guards offer the other controls.
+                GuardKind::CloseTab(_) | GuardKind::QuitApp => {}
             },
-            GuardKind::ReloadFromDisk(id) => {
-                if choice == 0 {
-                    self.guard_reload(id);
-                } else {
-                    self.guard_cancel();
-                }
-            }
-            GuardKind::OverwriteDisk(id) => {
-                if choice == 0 {
-                    self.guard_overwrite(id);
-                } else {
-                    self.guard_cancel();
-                }
-            }
         }
     }
 
@@ -470,16 +463,12 @@ impl AppState {
         // app-wide Review and Revision slots for the remaining tabs.
         self.cancel_review_owned_by(id);
         self.cancel_revision_owned_by(id);
-        self.revision_sessions.borrow_mut().remove(&id);
+        self.remove_tab_session(id);
         let closed = self.tabs.get().iter().find(|tab| tab.id == id).cloned();
         if let Some(tab) = &closed {
             self.retire_tab_recovery(tab);
         }
         self.recovery_tracks.borrow_mut().remove(&id);
-        self.review_views.borrow_mut().remove(&id);
-        self.review_bindings.borrow_mut().remove(&id);
-        self.review_open_tabs.borrow_mut().remove(&id);
-        self.clear_review_unavailable_for(id);
         self.conflict_disks
             .update(|disks| disks.retain(|(entry, ..)| *entry != id));
         if self.conflict_compare.get_untracked() == Some(id) {
@@ -495,6 +484,8 @@ impl AppState {
         // reads them.
         self.sync_document_watches();
         if self.active.get() == Some(id) {
+            // The closed tab's failure is not this screen's any more.
+            self.review_unavailable.set(None);
             let next = self.tabs.get().last().map(|tab| tab.id);
             match next {
                 Some(id) => self.set_active(id),

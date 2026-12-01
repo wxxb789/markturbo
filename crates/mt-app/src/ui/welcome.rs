@@ -25,9 +25,10 @@ use nsh_core::{Color, file_dialog::OpenDialog, prelude::*};
 use crate::{
     app_paths,
     i18n::{self, Key},
+    keys::shortcut,
     state::{AppState, Entry},
     ui::{
-        prims, titlebar,
+        prims,
         tokens::{
             self, FONT_UI, HAIRLINE, SPACE_1, SPACE_2, SPACE_3, SPACE_5, SPACE_6, TYPE_UI,
             TYPE_UI_LINE,
@@ -195,7 +196,7 @@ fn workspace_home(state: AppState, language: Language) -> impl IntoElement {
 }
 
 fn find_a_file(language: Language) -> SharedString {
-    let keys = titlebar::shortcut(false, "P");
+    let keys = shortcut(false, "P");
     match language {
         Language::English => format!("{keys} finds any file in this folder."),
         Language::Chinese => format!("按 {keys} 查找此文件夹中的任意文件。"),

@@ -6,7 +6,8 @@
 //! apply, the `Include in review` choices, and the text an included source
 //! would carry.
 //!
-//! Contract: [`is_open`] says the field is the context's; [`field`] draws it.
+//! Contract: [`AppState::context_field_open`] says the field is the
+//! context's; [`field`] draws it.
 //! Outbound data is the one thing here that emits: a source marked
 //! `Include in review` ignites white-hot along the underline under its order
 //! number and path, and decays to plain ambient ink when it is switched off
@@ -51,7 +52,7 @@ use crate::{
             EASE_IN_OUT, EASE_OUT, IGNITE_MS, LINEAR, OUTBOUND_DECAY_MS, REDUCED_CROSSFADE_MS,
             reduced_motion,
         },
-        prims,
+        prims, room,
         tokens::{
             self, FONT_SOURCE, FONT_UI, HAIRLINE, SPACE_1, SPACE_2, SPACE_4, SPACE_5, TYPE_SOURCE,
             TYPE_SOURCE_LINE, TYPE_UI, TYPE_UI_LINE,
@@ -62,11 +63,6 @@ use crate::{
 /// The order-number gutter: one column, so the numbers line up and the scope
 /// lines hang under the paths.
 const ORDINAL_W: f32 = 20.0;
-
-/// Whether the field is showing the agent context.
-pub fn is_open(state: &AppState) -> bool {
-    state.context_open.get()
-}
 
 /// The context field.
 pub fn field(state: AppState, language: Language) -> impl IntoElement {
@@ -80,7 +76,7 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
             ..KeyOptions::default()
         },
         move |_| {
-            escape_state.escape_top_layer();
+            room::escape(&escape_state);
         },
     );
     let rows_state = state.clone();
