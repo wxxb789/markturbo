@@ -43,10 +43,13 @@ native IFileSaveDialog, whose own overwrite confirmation is the only overwrite
 decision: Yes replaces the existing file. nsh 0.7.2 owns that dialog by the
 hidden window its surface draws into, so the harness finds it among the
 process's task dialogs, not by main-window ownership. After each picker
-closes, the harness waits for the app's own return of the keyboard to the
-visible window, without activating, and records `picker_focus_return_ms`. The
-app writes the file before it swaps the tab, so the harness waits for the
-title row's file name
+closes, the harness samples the foreground from the input that closed the
+picker, every 25 ms on the injected clock and without activating, through the
+dialog's close and until the app's own return of the keyboard to the visible
+window: `picker_focus_return_ms` is measured from that input, and a foreground
+that stays NULL for half a second BLOCKs the run (desktop unavailable) instead
+of counting a window the operator restored. The app writes the file before
+it swaps the tab, so the harness waits for the title row's file name
 (`title-file`, a Button labeled `Show agent context for <name>` since Goal 20)
 before it edits the swapped tab. Each open tab has one mounted close control
 (`rail-close`) on its row in the expanded sidebar panel (`ensure_sidebar_open`
@@ -185,6 +188,8 @@ STALE_RECENT_PRESS_SECONDS = 0.05
 # this settle lets a late tab from either press reach the sidebar before the
 # harness counts its close buttons (the one fixed wait the phase keeps).
 OPEN_TABS_SETTLE_SECONDS = 0.3
+PICKER_FOCUS_SAMPLE_SECONDS = 0.025
+DESKTOP_LOSS_SECONDS = 0.5
 
 
 def require(condition: bool, code: str) -> None:
@@ -545,52 +550,64 @@ class Goal03Harness(BaseNativeHarness):
         self.win32.send_key(hwnd, VK_RETURN)
         return hwnd
 
-    def wait_picker_focus_return(self, app: Any) -> float:
-        """Wait for the app's own return of the keyboard to the main window
-        and report how many milliseconds it took. Activating here would hide
-        the behaviour under test. A desktop with no foreground window at all
-        (a minimized Remote Desktop client) cannot prove the app's return, so
-        the run blocks at the loss instead of counting a window restored by
-        the operator, or one that returns later, as the app's own work."""
-        started = self.clock()
+    def wait_picker_close(self, app: Any, hwnd: int, closing_input_at: float) -> float:
+        """One sampler over the whole close, from the input that closed the
+        picker: it reads the foreground every 25 ms on the injected clock and
+        never activates, waiting through the dialog's close and until the
+        app's own keyboard return to `app.hwnd`, and reports the milliseconds
+        from that input. A desktop whose NULL foreground holds for half a
+        second blocks (desktop unavailable) instead of counting a window
+        restored by the operator or one that returns later."""
+        zero_since: float | None = None
+        returned_at: float | None = None
 
         def returned() -> bool:
+            nonlocal zero_since, returned_at
+            now = self.clock()
             foreground = self.win32.foreground_window()
             if foreground == 0:
-                raise HarnessBlocked("FOREGROUND_PERMISSION_DENIED")
-            return foreground == app.hwnd
+                # GetForegroundWindow can read NULL while a window is losing
+                # activation:
+                # https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow
+                if zero_since is None:
+                    zero_since = now
+                elif now - zero_since >= DESKTOP_LOSS_SECONDS:
+                    raise HarnessBlocked("FOREGROUND_PERMISSION_DENIED")
+            else:
+                zero_since = None
+                if returned_at is None and foreground == app.hwnd:
+                    returned_at = now
+            return (
+                returned_at is not None
+                and hwnd not in self.win32.task_dialogs(app.process.pid)
+            )
 
         wait_until(
             returned,
             self.ui_timeout,
             "PICKER_FOCUS_NOT_RETURNED",
-            interval=0.025,
+            interval=PICKER_FOCUS_SAMPLE_SECONDS,
             clock=self.clock,
             sleep=self.sleep,
         )
-        return (self.clock() - started) * 1000.0
-
-    def wait_file_dialog_closed(self, app: Any, hwnd: int, code: str) -> float:
-        wait_until(
-            lambda: hwnd not in self.win32.task_dialogs(app.process.pid),
-            self.ui_timeout,
-            code,
-            interval=0.05,
-        )
-        return self.wait_picker_focus_return(app)
+        return (returned_at - closing_input_at) * 1000.0
 
     def select_existing_save_path(self, app: Any, path: Path, *, replace: bool) -> float:
         """Save As onto an existing file: answer the native overwrite prompt."""
         hwnd = self.type_save_path(app, path)
         choice = "Yes" if replace else "No"
         button = self.native_overwrite_confirmation(app, hwnd)[choice]
-        self.click_control(button, f"NATIVE_OVERWRITE_{choice.upper()}_CLICK_FAILED")
         if not replace:
             # No returns to the picker; its Escape is the user's cancel, the
             # one picker-cancel proof (the app sees no path either way).
+            self.click_control(button, f"NATIVE_OVERWRITE_{choice.upper()}_CLICK_FAILED")
             self.common_file_dialog(app)
+            closing_input_at = self.clock()
             self.win32.send_key(hwnd, VK_ESCAPE)
-        return self.wait_file_dialog_closed(app, hwnd, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT")
+        else:
+            closing_input_at = self.clock()
+            self.click_control(button, f"NATIVE_OVERWRITE_{choice.upper()}_CLICK_FAILED")
+        return self.wait_picker_close(app, hwnd, closing_input_at)
 
     def wait_title_file(self, app: Any, name: str) -> None:
         """Wait until the title row names `name` as the active tab's file."""

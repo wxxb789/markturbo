@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import tomllib
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -874,7 +875,7 @@ class SaveAsPickerTests(unittest.TestCase):
             harness.native_overwrite_confirmation(self.app(), self.PICKER)
         self.assertEqual(raised.exception.code, "NATIVE_OVERWRITE_CONFIRMATION_MISSING")
 
-    def test_wait_file_dialog_closed_waits_for_the_apps_own_focus_return(self) -> None:
+    def test_a_closed_picker_with_the_foreground_back_returns_at_once(self) -> None:
         harness, calls = self.harness(process_dialogs=[], nested={}, combos={})
         now = {"value": 5.0}
         harness.clock = lambda: now["value"]
@@ -884,12 +885,65 @@ class SaveAsPickerTests(unittest.TestCase):
 
         harness.sleep = sleep
 
-        returned_ms = harness.wait_file_dialog_closed(
-            self.app(), self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
-        )
+        returned_ms = harness.wait_picker_close(self.app(), self.PROMPT, now["value"])
 
         self.assertIn((4242, None), calls)
         self.assertEqual(returned_ms, 0.0)
+        self.assertEqual(harness.win32.recovery_requests, 0)
+        self.assertEqual(harness.win32.activations, [])
+        self.assertEqual(harness.win32.foreground_requests, [])
+
+    @staticmethod
+    def sampling_harness(
+        foreground: Callable[[float], int],
+        dialogs: Callable[[float], list[int]],
+        *,
+        ui_timeout: float = 15.0,
+    ) -> tuple[HARNESS.Goal03Harness, dict[str, float]]:
+        now = {"value": 0.0}
+        harness = object.__new__(HARNESS.Goal03Harness)
+        harness.ui_timeout = ui_timeout
+
+        class Win32:
+            def __init__(self) -> None:
+                self.activations: list[int] = []
+                self.foreground_requests: list[int] = []
+                self.recovery_requests = 0
+
+            def task_dialogs(
+                self, _process_id: int, _owner_hwnd: int | None = None
+            ) -> list[int]:
+                return list(dialogs(now["value"]))
+
+            def foreground_window(self) -> int:
+                return foreground(now["value"])
+
+            def wait_foreground_recovery(self) -> None:
+                self.recovery_requests += 1
+
+            def require_foreground(self, hwnd: int, timeout: float) -> None:
+                self.foreground_requests.append(hwnd)
+                self._activate(hwnd, timeout)
+
+            def _activate(self, hwnd: int, _timeout: float) -> None:
+                self.activations.append(hwnd)
+
+        harness.win32 = Win32()
+        harness.clock = lambda: now["value"]
+        harness.sleep = lambda seconds: now.update(value=now["value"] + seconds)
+        return harness, now
+
+    def test_one_null_sample_then_the_foreground_returns(self) -> None:
+        main = self.MAIN
+        harness, _now = self.sampling_harness(
+            lambda t: 0 if t < 0.025 else main,
+            lambda t: [self.PROMPT] if t < 0.025 else [],
+        )
+
+        returned_ms = harness.wait_picker_close(self.app(), self.PROMPT, 0.0)
+
+        self.assertEqual(returned_ms, 25.0)
+        self.assertEqual(harness.win32.recovery_requests, 0)
         self.assertEqual(harness.win32.activations, [])
         self.assertEqual(harness.win32.foreground_requests, [])
 
@@ -898,105 +952,43 @@ class SaveAsPickerTests(unittest.TestCase):
             process_dialogs=[], nested={}, combos={}, foreground=self.PICKER
         )
         with self.assertRaises(HARNESS_FAILURE) as raised:
-            harness.wait_file_dialog_closed(
-                self.app(), self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
-            )
+            harness.wait_picker_close(self.app(), self.PROMPT, harness.clock())
 
         self.assertEqual(raised.exception.code, "PICKER_FOCUS_NOT_RETURNED")
+        self.assertEqual(harness.win32.recovery_requests, 0)
         self.assertEqual(harness.win32.activations, [])
         self.assertEqual(harness.win32.foreground_requests, [])
 
-    def test_a_desktop_without_a_foreground_window_blocks_without_activating(self) -> None:
-        harness, _calls = self.harness(
-            process_dialogs=[], nested={}, combos={}, foreground=0
+    def test_a_desktop_lost_at_fifty_ms_voids_the_observation(self) -> None:
+        main = self.MAIN
+        harness, now = self.sampling_harness(
+            lambda t: main if t >= 1.0 else (0 if t >= 0.05 else self.PICKER),
+            lambda t: [] if t >= 1.0 else [self.PROMPT],
         )
+
         with self.assertRaises(runtime.HarnessBlocked) as raised:
-            harness.wait_file_dialog_closed(
-                self.app(), self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
-            )
+            harness.wait_picker_close(self.app(), self.PROMPT, 0.0)
 
         self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
+        self.assertAlmostEqual(now["value"], 0.55, places=2)
         self.assertEqual(harness.win32.recovery_requests, 0)
         self.assertEqual(harness.win32.activations, [])
         self.assertEqual(harness.win32.foreground_requests, [])
 
-    def test_a_desktop_restored_at_one_second_still_blocks(self) -> None:
-        now = {"value": 0.0}
+    def test_a_desktop_that_stays_null_blocks_before_the_focus_timeout(self) -> None:
         main = self.MAIN
-
-        class Win32:
-            def __init__(self) -> None:
-                self.recovery_requests = 0
-
-            def task_dialogs(
-                self, _process_id: int, _owner_hwnd: int | None = None
-            ) -> list[int]:
-                return []
-
-            def foreground_window(self) -> int:
-                return main if now["value"] >= 1.0 else 0
-
-            def wait_foreground_recovery(self) -> None:
-                self.recovery_requests += 1
-                now["value"] = max(now["value"], 1.0)
-
-        harness = object.__new__(HARNESS.Goal03Harness)
-        harness.ui_timeout = 15.0
-        harness.win32 = Win32()
-        harness.clock = lambda: now["value"]
-
-        def sleep(seconds: float) -> None:
-            now["value"] += seconds
-
-        harness.sleep = sleep
+        harness, now = self.sampling_harness(
+            lambda t: main if t >= 20.0 else 0, lambda _t: []
+        )
 
         with self.assertRaises(runtime.HarnessBlocked) as raised:
-            harness.wait_file_dialog_closed(
-                self.app(), self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
-            )
+            harness.wait_picker_close(self.app(), self.PROMPT, 0.0)
 
         self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
-        self.assertEqual(now["value"], 0.0)
+        self.assertAlmostEqual(now["value"], 0.5, places=2)
         self.assertEqual(harness.win32.recovery_requests, 0)
-
-    def test_a_desktop_lost_past_the_wait_blocks_without_the_focus_timeout(self) -> None:
-        now = {"value": 0.0}
-        main = self.MAIN
-
-        class Win32:
-            def __init__(self) -> None:
-                self.recovery_requests = 0
-
-            def task_dialogs(
-                self, _process_id: int, _owner_hwnd: int | None = None
-            ) -> list[int]:
-                return []
-
-            def foreground_window(self) -> int:
-                return main if now["value"] >= 20.0 else 0
-
-            def wait_foreground_recovery(self) -> None:
-                self.recovery_requests += 1
-                now["value"] = max(now["value"], 20.0)
-
-        harness = object.__new__(HARNESS.Goal03Harness)
-        harness.ui_timeout = 15.0
-        harness.win32 = Win32()
-        harness.clock = lambda: now["value"]
-
-        def sleep(seconds: float) -> None:
-            now["value"] += seconds
-
-        harness.sleep = sleep
-
-        with self.assertRaises(runtime.HarnessBlocked) as raised:
-            harness.wait_file_dialog_closed(
-                self.app(), self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
-            )
-
-        self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
-        self.assertEqual(now["value"], 0.0)
-        self.assertEqual(harness.win32.recovery_requests, 0)
+        self.assertEqual(harness.win32.activations, [])
+        self.assertEqual(harness.win32.foreground_requests, [])
 
     def test_the_shortcut_is_sent_only_after_the_foreground_returns(self) -> None:
         events: list[tuple[object, ...]] = []
@@ -1039,9 +1031,7 @@ class SaveAsPickerTests(unittest.TestCase):
         )
         app = self.app()
 
-        returned_ms = harness.wait_file_dialog_closed(
-            app, self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
-        )
+        returned_ms = harness.wait_picker_close(app, self.PROMPT, 0.0)
         harness.request_save_as_shortcut(app)
 
         shortcut_at = next(event[1] for event in events if event[0] == "shortcut")
