@@ -1,13 +1,9 @@
 //! Escape backs out of the Agent Context field: with the editor holding the
 //! focus and from inside the field, and only after the layers above it.
 
-use std::{
-    io::{BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
-    sync::mpsc,
-    time::Duration,
-};
+use std::{sync::mpsc, time::Duration};
 
+use mt_core::test_support::loopback::{CannedResponse, LoopbackEndpoint, serve};
 use nsh_core::element::{Idiom, Os};
 use nsh_testing::Headless;
 
@@ -54,26 +50,28 @@ fn start_waiting_translation(
     Headless,
     tempfile::TempDir,
     mpsc::Sender<()>,
-    mpsc::Receiver<()>,
+    LoopbackEndpoint,
 ) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
     let (release_response, response_waiting) = mpsc::channel();
-    let (answer_read, answer_read_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let _ = read_http_body(&mut stream);
+    let provider = serve(1, move |_, _| {
         response_waiting
             .recv_timeout(Duration::from_secs(20))
             .expect("release the translation");
-        write_json(&mut stream, "[\"你好\"]");
-        // `connection: close` makes the client close after reading, which
-        // signals the late answer was read and only its stale check is left.
-        let _ = stream.read(&mut [0u8; 1]);
-        let _ = answer_read.send(());
+        CannedResponse::json(
+            serde_json::json!({
+                "id": "chatcmpl-translation",
+                "object": "chat.completion",
+                "model": "translation-model",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "[\"你好\"]"},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string(),
+        )
     });
+    let base_url = provider.base_url();
 
     let work = tempfile::tempdir().expect("workspace");
     std::fs::write(work.path().join("draft.md"), "# Draft\n").expect("write draft");
@@ -81,7 +79,7 @@ fn start_waiting_translation(
     std::fs::create_dir_all(&codex_home).expect("codex home");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
@@ -121,7 +119,7 @@ fn start_waiting_translation(
     app.wait_for("text:Waiting for model request approval…")
         .expect("the translation is in flight");
 
-    (app, work, release_response, answer_read_rx)
+    (app, work, release_response, provider)
 }
 
 #[test]
@@ -136,13 +134,16 @@ fn escape_closes_context_from_the_editor_and_from_the_field() {
     app.wait_for_gone("id:context-field", Duration::from_secs(5))
         .expect("Escape closes the Context field");
     app.press_key("z").expect("type after the close");
-    assert!(
-        app.screen()
-            .input_text(EDITOR)
-            .expect("read the editor")
-            .is_some_and(|text| text.contains('z')),
-        "Escape left the keyboard off the editor: {:?}",
-        app.screen().input_text(EDITOR)
+    support::wait_for_marker(
+        &mut app,
+        "Escape left the keyboard off the editor",
+        Duration::from_secs(5),
+        |screen| {
+            screen
+                .input_text(EDITOR)
+                .expect("read the editor")
+                .is_some_and(|text| text.contains('z'))
+        },
     );
 
     // Focus inside the field: a field control takes it, and Escape still
@@ -178,12 +179,12 @@ fn escape_closes_context_from_the_editor_and_from_the_field() {
 #[test]
 fn escape_cancels_a_translation_in_flight_before_closing_context() {
     let fixture = support::AppFixture::new();
-    let (mut app, _work, release_response, _answer_read) = start_waiting_translation(&fixture);
+    let (mut app, _work, release_response, _provider) = start_waiting_translation(&fixture);
 
     open_context(&mut app);
     // The cancellation token aborts the request, so the task exits and its
     // answer is refused; only then does the test release the response.
-    let superseded = mt_app::state::translation_superseded();
+    let before = mt_app::test_vault::translation_tasks_finished();
     app.press_key("escape").expect("Escape");
     app.wait_for("text:Cancelled — nothing will be applied.")
         .expect("the translation is cancelled");
@@ -194,9 +195,9 @@ fn escape_cancels_a_translation_in_flight_before_closing_context() {
     );
     support::wait_for_marker(
         &mut app,
-        "the withdrawn translation to be dropped",
-        Duration::from_secs(10),
-        |_| mt_app::state::translation_superseded() > superseded,
+        "the cancelled translation task to finish",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::translation_tasks_finished() > before,
     );
     release_response.send(()).expect("release the late answer");
     assert!(
@@ -214,11 +215,17 @@ fn escape_cancels_a_translation_in_flight_before_closing_context() {
 #[test]
 fn an_editor_selection_collapses_before_escape_cancels_a_translation() {
     let fixture = support::AppFixture::new();
-    let (mut app, _work, release_response, _answer_read) = start_waiting_translation(&fixture);
+    let (mut app, _work, release_response, _provider) = start_waiting_translation(&fixture);
 
     app.type_text(EDITOR, "").expect("focus the editor");
     app.press_key("mod+a").expect("select all");
     app.press_key("escape").expect("the editor's Escape");
+    support::wait_for_marker(
+        &mut app,
+        "the editor's Escape to leave the request waiting",
+        Duration::from_secs(5),
+        |screen| screen.shows("Waiting for model request approval…"),
+    );
     assert!(
         app.shows("Waiting for model request approval…"),
         "the selection's Escape cancelled the translation: {:?}",
@@ -227,15 +234,15 @@ fn an_editor_selection_collapses_before_escape_cancels_a_translation() {
 
     // The cancellation token aborts the request, so the task exits and its
     // answer is refused; only then does the test release the response.
-    let superseded = mt_app::state::translation_superseded();
+    let before = mt_app::test_vault::translation_tasks_finished();
     app.press_key("escape").expect("the page's Escape");
     app.wait_for("text:Cancelled — nothing will be applied.")
         .expect("the translation is cancelled");
     support::wait_for_marker(
         &mut app,
-        "the withdrawn translation to be dropped",
-        Duration::from_secs(10),
-        |_| mt_app::state::translation_superseded() > superseded,
+        "the cancelled translation task to finish",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::translation_tasks_finished() > before,
     );
     release_response.send(()).expect("release the late answer");
     assert!(
@@ -275,45 +282,4 @@ fn escape_closes_the_disk_compare_before_closing_context() {
     app.press_key("escape").expect("second Escape");
     app.wait_for_gone("id:context-field", Duration::from_secs(5))
         .expect("the second Escape closes the Context field");
-}
-
-fn read_http_body(stream: &mut TcpStream) -> Vec<u8> {
-    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-    let mut content_length = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read header");
-        if line == "\r\n" || line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().expect("content length");
-        }
-    }
-    let mut body = vec![0; content_length];
-    reader.read_exact(&mut body).expect("read body");
-    body
-}
-
-fn write_json(stream: &mut TcpStream, content: &str) {
-    let response = serde_json::json!({
-        "id": "chatcmpl-translation",
-        "object": "chat.completion",
-        "model": "translation-model",
-        "choices": [{
-            "index": 0,
-            "message": {"role": "assistant", "content": content},
-            "finish_reason": "stop"
-        }]
-    })
-    .to_string();
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        response.len(),
-    );
-    let _ = stream.write_all(response.as_bytes());
-    let _ = stream.flush();
 }

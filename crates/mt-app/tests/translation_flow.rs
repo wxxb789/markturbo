@@ -1,42 +1,38 @@
 //! Translation must remain reachable, disclose its outbound scope, and apply
 //! only to the source revision it was prepared from, including during Quit.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc;
 use std::time::Duration;
+
+use mt_core::test_support::loopback::{CannedResponse, serve};
 
 mod support;
 
 #[test]
 fn translation_requires_consent_and_quit_saves_updates_received_during_its_dialog() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let (release_response, response_ready) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for (request, content) in ["[\"你好\"]", "[\"你好，再见\"]"].into_iter().enumerate()
-        {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
-            let _ = read_http_body(&mut stream);
-            if request == 1 {
-                response_ready
-                    .recv_timeout(Duration::from_secs(20))
-                    .expect("release response during Quit");
-            }
-            write_json(&mut stream, content);
-        }
+    let fixture = support::AppFixture::new();
+    let (release_response, response_ready) = mpsc::channel();
+    let provider = serve(2, move |index, _| {
+        let content = if index == 1 {
+            response_ready
+                .recv_timeout(Duration::from_secs(20))
+                .expect("release response during Quit");
+            "[\"你好，再见\"]"
+        } else {
+            "[\"你好\"]"
+        };
+        CannedResponse::json(translation_body(content))
     });
+    let base_url = provider.base_url();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     let other = dir.path().join("other.md");
     std::fs::write(&document, "# Hello\n").expect("write fixture");
     std::fs::write(&other, "# Other\n").expect("write other fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
@@ -137,10 +133,7 @@ fn translation_requires_consent_and_quit_saves_updates_received_during_its_dialo
 
     let draft_destination = dir.path().join("quit-draft.md");
     let save_gate = dir.path().join("release-save");
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_TEST_SAVE_GATE", &save_gate);
-    }
+    fixture.set_var("MARKTURBO_TEST_SAVE_GATE", &save_gate);
     app.on_pick_save_path(Some(draft_destination.clone()))
         .expect("register the draft's destination");
 
@@ -213,30 +206,12 @@ fn translation_requires_consent_and_quit_saves_updates_received_during_its_dialo
         "Quit saves the draft whose Save As was pending",
         Duration::from_secs(20),
     );
+    drop(app);
+    fixture.remove_var("MARKTURBO_TEST_SAVE_GATE");
 }
 
-fn read_http_body(stream: &mut TcpStream) -> Vec<u8> {
-    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-    let mut content_length = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read header");
-        if line == "\r\n" || line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().expect("content length");
-        }
-    }
-    let mut body = vec![0; content_length];
-    reader.read_exact(&mut body).expect("read body");
-    body
-}
-
-fn write_json(stream: &mut TcpStream, content: &str) {
-    let response = serde_json::json!({
+fn translation_body(content: &str) -> String {
+    serde_json::json!({
         "id": "chatcmpl-translation",
         "object": "chat.completion",
         "model": "translation-model",
@@ -246,12 +221,5 @@ fn write_json(stream: &mut TcpStream, content: &str) {
             "finish_reason": "stop"
         }]
     })
-    .to_string();
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        response.len(),
-    );
-    let _ = stream.write_all(response.as_bytes());
-    let _ = stream.flush();
+    .to_string()
 }

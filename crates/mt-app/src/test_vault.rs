@@ -209,6 +209,7 @@ struct PathGate {
     path: PathBuf,
     releases: Vec<PathBuf>,
     next: usize,
+    completed: usize,
 }
 
 static PATH_GATES: LazyLock<Mutex<Vec<PathGate>>> = LazyLock::new(|| Mutex::new(Vec::new()));
@@ -233,6 +234,7 @@ pub fn gate_reads(
             path: path.into(),
             releases: releases.into_iter().map(Into::into).collect(),
             next: 0,
+            completed: 0,
         });
 }
 
@@ -245,6 +247,17 @@ pub fn gate_reads_started(path: &Path) -> usize {
         .iter()
         .find(|gate| same_path(&gate.path, path))
         .map_or(0, |gate| gate.next)
+}
+
+/// How many blocking reads of `path` have passed their gate: each of them
+/// left the gate with its release seen, so the read itself has run.
+pub fn gate_reads_completed(path: &Path) -> usize {
+    PATH_GATES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .find(|gate| same_path(&gate.path, path))
+        .map_or(0, |gate| gate.completed)
 }
 
 static COMMIT_GATES: LazyLock<Mutex<Vec<PathGate>>> = LazyLock::new(|| Mutex::new(Vec::new()));
@@ -261,6 +274,7 @@ pub fn gate_commit(path: impl Into<PathBuf>, release: impl Into<PathBuf>) {
             path: path.into(),
             releases: vec![release.into()],
             next: 0,
+            completed: 0,
         });
 }
 
@@ -336,6 +350,19 @@ static PICKER_GATE_REACHED: AtomicBool = AtomicBool::new(false);
 
 pub fn picker_gate_reached() -> bool {
     PICKER_GATE_REACHED.load(Ordering::Acquire)
+}
+
+/// Clears the Save As and picker gates, so a wait for this test's own gate
+/// cannot pass on one a test before it in this process reached.
+pub fn reset_gates() {
+    SAVE_GATE_REACHED.store(false, Ordering::Release);
+    PICKER_GATE_REACHED.store(false, Ordering::Release);
+}
+
+/// Makes the next app's opted-in first-launch check run again
+/// ([`crate::state::reset_first_launch_check`]).
+pub fn reset_first_launch_check() {
+    crate::state::reset_first_launch_check();
 }
 
 pub(crate) fn wait_for_picker_gate() {
@@ -430,6 +457,7 @@ pub fn gate_manual_reloads(
             path: path.into(),
             releases: releases.into_iter().map(Into::into).collect(),
             next: 0,
+            completed: 0,
         });
 }
 
@@ -468,24 +496,80 @@ pub(crate) fn wait_for_manual_reload(path: &Path) {
     }
 }
 
-static MANUAL_RELOADS_ANSWERED: LazyLock<Mutex<Vec<PathBuf>>> =
+/// What decided a manual Reload's read: the answer kind a test waits on, so
+/// a failed read can never stand in for the applied or kept-conflict one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManualReloadAnswer {
+    /// The disk version was adopted.
+    Applied,
+    /// The revision moved while the disk was read: the buffer, its dirty
+    /// mark and the conflict stay.
+    KeptConflict,
+    /// A newer Reload took the tab's slot before this answer landed.
+    Superseded,
+    /// The disk read failed.
+    Failed,
+    /// The tab was gone by the time the answer landed.
+    Closed,
+    /// A disk event moved the tab on while the read was in flight.
+    DiskMoved,
+}
+
+static MANUAL_RELOAD_ANSWERS: LazyLock<Mutex<Vec<(PathBuf, ManualReloadAnswer)>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
-/// Whether a manual Reload of `path` has decided its read: applied it,
-/// refused it or failed it. A test waits on this instead of on the transport.
-pub fn manual_reload_answered(path: &Path) -> bool {
-    MANUAL_RELOADS_ANSWERED
+/// The answers the manual Reloads of `path` have decided, oldest first. A
+/// test waits on this instead of on the transport.
+pub fn manual_reload_answers(path: &Path) -> Vec<ManualReloadAnswer> {
+    MANUAL_RELOAD_ANSWERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
-        .any(|seen| same_path(seen, path))
+        .filter(|(seen, _)| same_path(seen, path))
+        .map(|(_, kind)| *kind)
+        .collect()
 }
 
-pub(crate) fn note_manual_reload_answered(path: &Path) {
-    MANUAL_RELOADS_ANSWERED
+pub(crate) fn note_manual_reload_answer(path: &Path, kind: ManualReloadAnswer) {
+    MANUAL_RELOAD_ANSWERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push(path.to_path_buf());
+        .push((path.to_path_buf(), kind));
+}
+
+static BLOCKED_DRAGS: AtomicUsize = AtomicUsize::new(0);
+static BLOCKED_DROPS: AtomicUsize = AtomicUsize::new(0);
+static DROPS_DECIDED: AtomicUsize = AtomicUsize::new(0);
+
+/// How many drags were refused because a card, Settings or another surface
+/// owned the interaction.
+pub fn blocked_drags() -> usize {
+    BLOCKED_DRAGS.load(Ordering::Acquire)
+}
+
+/// How many drops (or their commits) were refused because a card, Settings
+/// or another surface owned the interaction.
+pub fn blocked_drops() -> usize {
+    BLOCKED_DROPS.load(Ordering::Acquire)
+}
+
+pub(crate) fn note_blocked_drag() {
+    BLOCKED_DRAGS.fetch_add(1, Ordering::Release);
+}
+
+pub(crate) fn note_blocked_drop() {
+    BLOCKED_DROPS.fetch_add(1, Ordering::Release);
+}
+
+/// How many drops ran their task to its decision: every document was read or
+/// refused and every folder was committed or superseded, so a test asserting
+/// a notice's absence knows the drop can no longer publish one.
+pub fn drops_decided() -> usize {
+    DROPS_DECIDED.load(Ordering::Acquire)
+}
+
+pub(crate) fn note_drop_decided() {
+    DROPS_DECIDED.fetch_add(1, Ordering::Release);
 }
 
 /// Wait on this path's gate, if a test set one. Runs inside the blocking
@@ -509,6 +593,12 @@ pub(crate) fn wait_for_read(path: &Path) {
     if let Some(release) = release {
         while !release.exists() {
             std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut gates = PATH_GATES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(gate) = gates.iter_mut().find(|gate| same_path(&gate.path, path)) {
+            gate.completed += 1;
         }
     }
 }

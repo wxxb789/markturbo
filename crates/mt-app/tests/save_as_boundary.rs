@@ -3,9 +3,9 @@
 //! the saved copy under a new tab id, the source identity the in-flight work
 //! was bound to.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
+
+use mt_core::test_support::loopback::{CannedResponse, serve};
 
 mod support;
 
@@ -13,30 +13,35 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[test]
 fn a_translation_result_does_not_land_after_save_as() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let (request_arrived, arrived) = std::sync::mpsc::channel();
+    let fixture = support::AppFixture::new();
     let (release_response, response_ready) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let _ = read_http_body(&mut stream);
-        request_arrived.send(()).expect("report the request");
+    let provider = serve(1, move |_, _| {
         response_ready
             .recv_timeout(Duration::from_secs(30))
             .expect("release the response after Save As");
-        write_json(&mut stream, "[\"你好\"]");
+        CannedResponse::json(
+            serde_json::json!({
+                "id": "chatcmpl-translation",
+                "object": "chat.completion",
+                "model": "translation-model",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "[\"你好\"]"},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string(),
+        )
     });
+    let base_url = provider.base_url();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     let saved_as = dir.path().join("saved-as.md");
     std::fs::write(&document, "# Hello\n").expect("write fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
@@ -61,7 +66,7 @@ fn a_translation_result_does_not_land_after_save_as() {
     support::hold_send(&mut app);
 
     let deadline = Instant::now() + TIMEOUT;
-    while arrived.try_recv().is_err() {
+    while provider.requests().try_recv().is_err() {
         assert!(
             Instant::now() < deadline,
             "the translation request never left: {:?}",
@@ -104,45 +109,4 @@ fn a_translation_result_does_not_land_after_save_as() {
         std::fs::read_to_string(&saved_as).expect("read the saved file"),
         "# Hello\n"
     );
-}
-
-fn read_http_body(stream: &mut TcpStream) -> Vec<u8> {
-    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-    let mut content_length = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read header");
-        if line == "\r\n" || line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().expect("content length");
-        }
-    }
-    let mut body = vec![0; content_length];
-    reader.read_exact(&mut body).expect("read body");
-    body
-}
-
-fn write_json(stream: &mut TcpStream, content: &str) {
-    let response = serde_json::json!({
-        "id": "chatcmpl-translation",
-        "object": "chat.completion",
-        "model": "translation-model",
-        "choices": [{
-            "index": 0,
-            "message": {"role": "assistant", "content": content},
-            "finish_reason": "stop"
-        }]
-    })
-    .to_string();
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        response.len(),
-    );
-    let _ = stream.write_all(response.as_bytes());
-    let _ = stream.flush();
 }

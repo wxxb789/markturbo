@@ -7,10 +7,9 @@
 //!   whether its menu is open, the menu names its shortcuts, and the view
 //!   button names its current and next views.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
+use mt_core::test_support::loopback::{CannedResponse, LoopbackEndpoint, serve};
 use nsh_core::{
     EventKind, EventPayload, KeyEvent,
     element::{Idiom, Os, SharedString},
@@ -27,15 +26,19 @@ const EDITOR: &str = "label:Markdown source";
 /// at a loopback provider that answers with no findings, and the app runs on
 /// a manual clock under reduced motion, so the hold's charge runs only as far
 /// as the test moves it. The directories live as long as the returned guards.
-fn start(fixture: &support::AppFixture, provider: bool, os: Os) -> (Headless, tempfile::TempDir) {
+fn start(
+    fixture: &support::AppFixture,
+    provider: Option<&LoopbackEndpoint>,
+    os: Os,
+) -> (Headless, tempfile::TempDir) {
     let directory = tempfile::tempdir().expect("document dir");
     let document = directory.path().join("plan.md");
     std::fs::write(&document, SOURCE).expect("write document");
-    if provider {
-        let base_url = loopback_provider();
+    if let Some(provider) = provider {
+        let base_url = provider.base_url();
         let endpoint = mt_core::model::EndpointIdentity::parse(
             mt_core::model::Provider::OpenAiChat,
-            Some(&base_url),
+            Some(base_url),
         )
         .expect("endpoint");
         let identity = endpoint.credential_target();
@@ -53,7 +56,7 @@ fn start(fixture: &support::AppFixture, provider: bool, os: Os) -> (Headless, te
         .os(os)
         .idiom(Idiom::Desktop)
         .viewport(1440.0, 900.0);
-    if provider {
+    if provider.is_some() {
         start = start.manual_clock().reduce_motion();
     }
     let mut app = fixture.start_with(start.open(&document));
@@ -108,18 +111,19 @@ fn ctrl_enter() -> Modifiers {
 fn open_card_with_ctrl_enter(
     fixture: &support::AppFixture,
     os: Os,
-) -> (Headless, tempfile::TempDir) {
-    let (mut app, directory) = start(fixture, true, os);
+) -> (Headless, tempfile::TempDir, LoopbackEndpoint) {
+    let provider = loopback_provider();
+    let (mut app, directory) = start(fixture, Some(&provider), os);
     app.type_text(EDITOR, "").expect("focus the editor");
     app.press_key("ctrl+enter").expect("ctrl+enter");
     app.wait_for("id:consent-card").expect("the card opened");
-    (app, directory)
+    (app, directory, provider)
 }
 
 #[test]
 fn the_ctrl_enter_that_opens_the_card_never_sends_it() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = open_card_with_ctrl_enter(&fixture, Os::Linux);
+    let (mut app, _directory, _provider) = open_card_with_ctrl_enter(&fixture, Os::Linux);
 
     // The same key stays down for well past the charge a send needs. The
     // opening press reached the focus before the card existed; its
@@ -149,7 +153,7 @@ fn the_ctrl_enter_that_opens_the_card_never_sends_it() {
 #[test]
 fn a_fresh_hold_soon_after_the_opening_tap_sends() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = open_card_with_ctrl_enter(&fixture, Os::Linux);
+    let (mut app, _directory, _provider) = open_card_with_ctrl_enter(&fixture, Os::Linux);
 
     // The opening press was a tap; a deliberate hold follows well inside the
     // platform's slowest repeat delay, and needs no pause before it.
@@ -168,7 +172,8 @@ fn a_fresh_hold_soon_after_the_opening_tap_sends() {
 #[test]
 fn the_consent_card_reads_question_destination_boundary_and_key() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture, true, Os::Windows);
+    let provider = loopback_provider();
+    let (mut app, _directory) = start(&fixture, Some(&provider), Os::Windows);
     app.press("id:title-review").expect("Review");
     app.wait_for("id:consent-card").expect("the card opened");
 
@@ -233,10 +238,16 @@ fn the_consent_card_reads_question_destination_boundary_and_key() {
 #[test]
 fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = open_card_with_ctrl_enter(&fixture, Os::Linux);
+    let (mut app, _directory, _provider) = open_card_with_ctrl_enter(&fixture, Os::Linux);
 
     // `Ctrl+,` is inert too: Settings never opens under the card.
     app.press_key("ctrl+,").expect("the settings shortcut");
+    support::wait_for_marker(
+        &mut app,
+        "the card to hold the settings shortcut",
+        Duration::from_secs(5),
+        |screen| screen.matches("id:consent-card").unwrap_or(false),
+    );
     assert_eq!(
         app.screen().matches("id:settings-page"),
         Ok(false),
@@ -251,12 +262,24 @@ fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
     // The platform has file dialogs: a request would be recorded.
     app.on_pick_paths(Vec::new()).expect("file dialogs");
     app.press_key("ctrl+o").expect("the folder shortcut");
+    support::wait_for_marker(
+        &mut app,
+        "the card to hold the folder shortcut",
+        Duration::from_secs(5),
+        |screen| screen.matches("id:consent-card").unwrap_or(false),
+    );
     assert!(
         app.screen().file_requests().is_empty(),
         "the folder picker opened during the charge: {:?}",
         app.screen().file_requests()
     );
     app.press_key("ctrl+w").expect("the tab-close shortcut");
+    support::wait_for_marker(
+        &mut app,
+        "the card to hold the tab-close shortcut",
+        Duration::from_secs(5),
+        |screen| screen.matches("id:consent-card").unwrap_or(false),
+    );
     assert_eq!(
         app.screen().matches("id:title-file"),
         Ok(true),
@@ -283,7 +306,7 @@ fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
 #[test]
 fn ctrl_s_saves_from_the_focused_editor() {
     let fixture = support::AppFixture::new();
-    let (mut app, directory) = start(&fixture, false, Os::Windows);
+    let (mut app, directory) = start(&fixture, None, Os::Windows);
     let path = directory.path().join("plan.md");
     app.type_text(EDITOR, "Saved by key.")
         .expect("type into the editor");
@@ -309,7 +332,7 @@ fn ctrl_s_saves_from_the_focused_editor() {
 #[test]
 fn the_title_row_reads_review_settings_and_a_menu_of_shortcuts() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture, false, Os::Windows);
+    let (mut app, _directory) = start(&fixture, None, Os::Windows);
 
     // `Review` draws its own underline, in the medium face.
     let review = app
@@ -350,6 +373,7 @@ fn the_title_row_reads_review_settings_and_a_menu_of_shortcuts() {
         .expect("the panel dismounts after the exit");
 
     app.press("id:title-settings").expect("open the menu");
+    app.wait_for("id:title-menu").expect("the menu is open");
     assert_eq!(
         app.screen()
             .accessibility_state("id:title-settings")
@@ -410,87 +434,50 @@ fn the_title_row_reads_review_settings_and_a_menu_of_shortcuts() {
     app.press("id:title-file")
         .expect("open Context and return focus to the editor");
     app.press_key("z").expect("type into the editor");
-    assert!(
-        app.screen().texts().iter().any(|text| {
-            text.contains("Original") && (text.contains("zOriginal") || text.contains("Originalz"))
-        }),
-        "the editor received the character after the title-file press: {:?}",
-        app.screen().texts()
-    );
-}
-
-/// A provider on loopback that answers every Review with no findings; its
-/// base URL.
-fn loopback_provider() -> String {
-    let review = serde_json::json!({
-        "schema_version": "review-v1",
-        "scope": {"kind": "document"},
-        "understood_intent": {
-            "stated_goal": "keep the document intent",
-            "relevant_context": [],
-            "constraints": [],
-            "non_goals": [],
-            "expected_deliverable": "a reviewed document",
-            "success_evidence": [],
-            "inferred_assumptions": [],
-            "unresolved_decisions": []
+    support::wait_for_marker(
+        &mut app,
+        "the editor received the character after the title-file press",
+        Duration::from_secs(5),
+        |screen| {
+            screen.texts().iter().any(|text| {
+                text.contains("Original")
+                    && (text.contains("zOriginal") || text.contains("Originalz"))
+            })
         },
-        "findings": [],
-        "clarification_questions": []
-    })
-    .to_string();
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else {
-                return;
-            };
-            read_http_body(&mut stream);
-            write_review_json(&mut stream, &review);
-        }
-    });
-    base_url
-}
-
-fn read_http_body(stream: &mut TcpStream) {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("read timeout");
-    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-    let mut content_length = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read header");
-        if line == "\r\n" || line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().expect("content length");
-        }
-    }
-    let mut body = vec![0; content_length];
-    reader.read_exact(&mut body).expect("read body");
-}
-
-fn write_review_json(stream: &mut TcpStream, output: &str) {
-    let body = serde_json::json!({
-        "id": "chatcmpl-review",
-        "object": "chat.completion",
-        "model": "review-model",
-        "choices": [{
-            "index": 0,
-            "message": {"role": "assistant", "content": output},
-            "finish_reason": "stop"
-        }]
-    })
-    .to_string();
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len(),
     );
-    let _ = stream.flush();
+}
+
+fn loopback_provider() -> LoopbackEndpoint {
+    serve(1, |_, _| {
+        let review = serde_json::json!({
+            "schema_version": "review-v1",
+            "scope": {"kind": "document"},
+            "understood_intent": {
+                "stated_goal": "keep the document intent",
+                "relevant_context": [],
+                "constraints": [],
+                "non_goals": [],
+                "expected_deliverable": "a reviewed document",
+                "success_evidence": [],
+                "inferred_assumptions": [],
+                "unresolved_decisions": []
+            },
+            "findings": [],
+            "clarification_questions": []
+        })
+        .to_string();
+        CannedResponse::json(
+            serde_json::json!({
+                "id": "chatcmpl-review",
+                "object": "chat.completion",
+                "model": "review-model",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": review},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string(),
+        )
+    })
 }

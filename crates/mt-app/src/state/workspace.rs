@@ -68,6 +68,8 @@ impl AppState {
             return false;
         }
         if from_drop && state.drop_blocked() {
+            #[cfg(any(test, feature = "test-vault"))]
+            crate::test_vault::note_blocked_drop();
             state.clear_folder_open_notice(request);
             return false;
         }

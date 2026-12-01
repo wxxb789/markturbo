@@ -8,8 +8,6 @@ use nsh_core::prelude::*;
 use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-
 static CLOSED_REVIEW_UNAVAILABLE: Mutex<Option<(bool, bool, bool)>> = Mutex::new(None);
 
 #[component]
@@ -35,18 +33,15 @@ fn ClosedReviewUnavailableProbe() -> impl IntoElement {
 
 #[test]
 fn closing_a_tab_drops_its_review_unavailable_reason() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = mt_app::test_env::lock();
     let config = tempfile::tempdir().expect("config dir");
-    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
+    mt_app::test_env::remove_var("MARKTURBO_OPEN");
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
 
     let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
         ClosedReviewUnavailableProbe,
@@ -104,21 +99,18 @@ fn ClosedConflictDiskProbe() -> impl IntoElement {
 
 #[test]
 fn closing_a_tab_drops_its_conflict_disk_and_comparison() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let document = workspace.path().join("plan.md");
     std::fs::write(&document, "# Plan\n").expect("write the document");
-    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
+    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
+    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+    mt_app::test_env::set_var(
+        "MARKTURBO_TEST_LOCK_NAMESPACE",
+        std::process::id().to_string(),
+    );
 
     let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
         ClosedConflictDiskProbe,

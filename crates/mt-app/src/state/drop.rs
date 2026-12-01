@@ -178,6 +178,8 @@ impl AppState {
     /// interaction, so a drag behind it offers nothing.
     pub fn drop_hover(&self, uris: &[String], mime_types: &[String]) {
         if self.drop_blocked() {
+            #[cfg(any(test, feature = "test-vault"))]
+            crate::test_vault::note_blocked_drag();
             return;
         }
         self.drop_offer.set(Some(DropOffer::of(uris, mime_types)));
@@ -200,6 +202,8 @@ impl AppState {
     pub fn drop_files(&self, uris: &[String]) {
         self.drop_offer.set(None);
         if self.drop_blocked() {
+            #[cfg(any(test, feature = "test-vault"))]
+            crate::test_vault::note_blocked_drop();
             return;
         }
         let language = self.settings.get().language;
@@ -225,17 +229,21 @@ impl AppState {
             // superseded or blocked one publishes nothing, not even the
             // skipped count.
             let mut may_publish_skipped = plan.folder.is_none();
-            if let Some(folder) = plan.folder
-                && !state.drop_blocked()
-                && state.folder_request.accepts(folder_started_at)
-            {
-                let request = state.begin_folder_open();
-                notice_request = request.ticket;
-                may_publish_skipped = state.finish_folder_open(folder, request, true).await;
+            if let Some(folder) = plan.folder {
+                if state.drop_blocked() {
+                    #[cfg(any(test, feature = "test-vault"))]
+                    crate::test_vault::note_blocked_drop();
+                } else if state.folder_request.accepts(folder_started_at) {
+                    let request = state.begin_folder_open();
+                    notice_request = request.ticket;
+                    may_publish_skipped = state.finish_folder_open(folder, request, true).await;
+                }
             }
             if skipped > 0 && may_publish_skipped && state.folder_request.accepts(notice_request) {
                 state.notify_held(SharedString::from(copy::skipped_files(language, skipped)));
             }
+            #[cfg(any(test, feature = "test-vault"))]
+            crate::test_vault::note_drop_decided();
         });
     }
 
@@ -256,6 +264,8 @@ impl AppState {
         let mut skipped = 0;
         for path in paths {
             if self.drop_blocked() {
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::note_blocked_drop();
                 break;
             }
             if let Some(tab) = self.tab_showing(&path) {
@@ -305,6 +315,8 @@ impl AppState {
                 }
             };
             if self.drop_blocked() {
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::note_blocked_drop();
                 break;
             }
             let opened = loaded.path.clone();

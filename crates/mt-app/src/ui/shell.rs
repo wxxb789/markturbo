@@ -1558,14 +1558,16 @@ mod tests {
         let mut app = Headless::start(config).expect("start the probe");
         app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
             .expect("the probe's window");
-        app.wait_for("text:Original buffer").expect("file loaded");
+        app.wait_for_within("text:Original buffer", std::time::Duration::from_secs(20))
+            .expect("file loaded");
         app
     }
 
     fn conflict_probe() -> Headless {
         let mut app = file_probe();
         press_and_catch_up(&mut app, "id:probe-conflict");
-        app.wait_for("id:conflict-banner").expect("conflict banner");
+        app.wait_for_within("id:conflict-banner", std::time::Duration::from_secs(20))
+            .expect("conflict banner");
         app
     }
 
@@ -1574,9 +1576,13 @@ mod tests {
         use nsh_core::MountItem;
 
         let mut app = conflict_probe();
+        // The probe's own banner entry settles first: a reflow still in
+        // flight when the switch lands would read as the switch's.
+        app.settle();
         let batches = capture_batches(&mut app);
         for expected_open in [false, true] {
             press_and_catch_up(&mut app, "id:probe-switch-tab");
+            wait_for_banner_open(&mut app, expected_open);
             let height = node(&app, "conflict-banner-slot").bounds.size.height.0;
             assert_eq!(height > 0.0, expected_open, "banner must follow the tab");
             assert!(
@@ -1714,8 +1720,12 @@ mod tests {
         }
 
         let mut app = conflict_probe();
+        // The banner's entry settles before its controls are pressed: a
+        // remount still queued would leave the press on a stale node.
+        app.settle();
         press_and_catch_up(&mut app, "id:conflict-compare");
-        app.wait_for("id:conflict-previous").expect("comparison");
+        app.wait_for_within("id:conflict-previous", std::time::Duration::from_secs(20))
+            .expect("comparison");
         let before = app.screen().layout_nodes();
         let watched: Vec<_> = before
             .iter()
@@ -1729,17 +1739,25 @@ mod tests {
             .collect();
         assert_eq!(watched.len(), 3, "Compare controls, counter and disk text");
         press_and_catch_up(&mut app, "id:conflict-use-disk");
-        app.wait_for("id:guard-reload").expect("the reload guard");
+        app.wait_for_within("id:guard-reload", std::time::Duration::from_secs(20))
+            .expect("the reload guard");
         // Answer without Headless's settle step, which would finish the fade.
         press_and_catch_up(&mut app, "id:guard-reload");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // The answer comes from the reload's read thread: wait for its batch
+        // without moving the manual clock, so the exit fade stays where the
+        // answer left it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while !app
             .screen()
             .matches("id:source-editor >> text:Updated disk contents")
             .unwrap()
         {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            app.next_batch(remaining).expect("reload batch");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the disk version never landed: {:?}",
+                app.screen().texts()
+            );
+            let _ = app.next_batch(std::time::Duration::from_millis(25));
         }
         // Headless clips against the final zero-height frame, not the native
         // interpolated frame. Check the mounted nodes rather than visibility.
@@ -2115,6 +2133,31 @@ mod tests {
             let _ = send.send(batch.items.clone());
         });
         receive
+    }
+
+    /// Waits until the conflict banner slot's height follows the tab the
+    /// press switched to, applying the switch's own batches.
+    fn wait_for_banner_open(app: &mut Headless, expected_open: bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.catch_up();
+            let open = app
+                .screen()
+                .layout_nodes()
+                .iter()
+                .find(|node| node.test_id.as_deref() == Some("conflict-banner-slot"))
+                .is_some_and(|node| node.bounds.size.height.0 > 0.0);
+            if open == expected_open {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the conflict banner never followed the tab: {:?}",
+                app.screen().texts()
+            );
+            app.next_change(std::time::Duration::from_millis(25))
+                .expect("pump the switch");
+        }
     }
 
     /// A layer close returns the keyboard to the layer still open, else to
@@ -3409,15 +3452,12 @@ mod tests {
     #[test]
     fn save_as_returns_the_keyboard_after_the_picker_answers() {
         let _serial = crate::test_env::lock();
+        crate::test_vault::reset_gates();
         let gate = tempfile::tempdir().expect("a gate dir");
         let release = gate.path().join("release-save");
         let picker_release = gate.path().join("release-picker");
-        // SAFETY: nextest runs one test per process, and no other lib test asks
-        // for a Save As.
-        unsafe {
-            std::env::set_var("MARKTURBO_TEST_SAVE_GATE", &release);
-            std::env::set_var("MARKTURBO_TEST_PICKER_GATE", &picker_release);
-        }
+        crate::test_env::set_var("MARKTURBO_TEST_SAVE_GATE", &release);
+        crate::test_env::set_var("MARKTURBO_TEST_PICKER_GATE", &picker_release);
         let mut app = picker_focus_app();
         app.on_pick_save_path(None)
             .expect("answer the picker with Cancel");
@@ -3453,23 +3493,15 @@ mod tests {
             Some("x"),
             "the picker's answer left the keyboard dead"
         );
-        // SAFETY: same as the set above.
-        unsafe {
-            std::env::remove_var("MARKTURBO_TEST_SAVE_GATE");
-            std::env::remove_var("MARKTURBO_TEST_PICKER_GATE");
-        }
     }
 
     #[test]
     fn the_folder_picker_returns_the_keyboard_after_it_answers() {
         let _serial = crate::test_env::lock();
+        crate::test_vault::reset_gates();
         let gate = tempfile::tempdir().expect("a gate dir");
         let release = gate.path().join("release-folder");
-        // SAFETY: nextest runs one test per process, and no other lib test opens
-        // the folder picker.
-        unsafe {
-            std::env::set_var("MARKTURBO_TEST_PICKER_GATE", &release);
-        }
+        crate::test_env::set_var("MARKTURBO_TEST_PICKER_GATE", &release);
         let mut app = picker_focus_app();
         app.on_pick_paths(Vec::new())
             .expect("answer the picker with Cancel");
@@ -3483,22 +3515,15 @@ mod tests {
         wait_for_main_window_focus(&mut app);
         app.wait_for("text:focus: Editor")
             .expect("the editor takes the keyboard back");
-        // SAFETY: same as the set above.
-        unsafe {
-            std::env::remove_var("MARKTURBO_TEST_PICKER_GATE");
-        }
     }
 
     #[test]
     fn the_export_picker_returns_the_keyboard_after_it_answers() {
         let _serial = crate::test_env::lock();
+        crate::test_vault::reset_gates();
         let gate = tempfile::tempdir().expect("a gate dir");
         let release = gate.path().join("release-export");
-        // SAFETY: nextest runs one test per process, and no other lib test exports
-        // the usage counters.
-        unsafe {
-            std::env::set_var("MARKTURBO_TEST_PICKER_GATE", &release);
-        }
+        crate::test_env::set_var("MARKTURBO_TEST_PICKER_GATE", &release);
         let mut app = picker_focus_app();
         app.on_pick_save_path(None)
             .expect("answer the picker with Cancel");
@@ -3513,9 +3538,5 @@ mod tests {
         std::fs::write(&release, "go").expect("release the focus return");
         wait_for_picker_focus_returns(&mut app, before + 1, "the export picker to return");
         wait_for_main_window_focus(&mut app);
-        // SAFETY: same as the set above.
-        unsafe {
-            std::env::remove_var("MARKTURBO_TEST_PICKER_GATE");
-        }
     }
 }
