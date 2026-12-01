@@ -387,7 +387,8 @@ mod tests {
     use nsh_testing::Headless;
 
     use super::*;
-    use crate::ui::tokens;
+
+    const PROBE_LINE: f32 = 24.0;
 
     /// Renders what the watcher recorded, so a headless test can see the
     /// diagnostic the app deliberately keeps off its UI. The probe drives
@@ -517,9 +518,7 @@ mod tests {
                         let tab = tab.clone();
                         move || Some(tab.text.get())
                     })
-                    .font_family(tokens::FONT_SOURCE)
-                    .font_size(px(tokens::TYPE_SOURCE))
-                    .line_height(px(tokens::TYPE_SOURCE_LINE))
+                    .line_height(px(PROBE_LINE))
                     .soft_wrap(true)
                     .w(px(600.0))
                     .h(px(400.0)),
@@ -673,9 +672,7 @@ mod tests {
                         let tab = tab.clone();
                         move || Some(tab.text.get())
                     })
-                    .font_family(tokens::FONT_SOURCE)
-                    .font_size(px(tokens::TYPE_SOURCE))
-                    .line_height(px(tokens::TYPE_SOURCE_LINE))
+                    .line_height(px(PROBE_LINE))
                     .soft_wrap(true)
                     .w(px(600.0))
                     .h(px(400.0)),
@@ -798,9 +795,7 @@ mod tests {
                         let tab = tab.clone();
                         move || Some(tab.text.get())
                     })
-                    .font_family(tokens::FONT_SOURCE)
-                    .font_size(px(tokens::TYPE_SOURCE))
-                    .line_height(px(tokens::TYPE_SOURCE_LINE))
+                    .line_height(px(PROBE_LINE))
                     .soft_wrap(true)
                     .w(px(600.0))
                     .h(px(400.0)),
@@ -815,7 +810,7 @@ mod tests {
                                 0, 0,
                             ))]);
                             let mut offset = api.scroll_offset();
-                            offset.y = px(15.0 * tokens::TYPE_SOURCE_LINE);
+                            offset.y = px(15.0 * PROBE_LINE);
                             api.set_scroll_offset(offset);
                         }
                         std::fs::write(&path, wrapped_line('B')).unwrap();
@@ -918,9 +913,7 @@ mod tests {
                         let tab = tab.clone();
                         move || Some(tab.text.get())
                     })
-                    .font_family(tokens::FONT_SOURCE)
-                    .font_size(px(tokens::TYPE_SOURCE))
-                    .line_height(px(tokens::TYPE_SOURCE_LINE))
+                    .line_height(px(PROBE_LINE))
                     .soft_wrap(true)
                     .w(px(600.0))
                     .h(px(400.0)),
@@ -1021,9 +1014,7 @@ mod tests {
                         let tab = tab.clone();
                         move || Some(tab.text.get())
                     })
-                    .font_family(tokens::FONT_SOURCE)
-                    .font_size(px(tokens::TYPE_SOURCE))
-                    .line_height(px(tokens::TYPE_SOURCE_LINE))
+                    .line_height(px(PROBE_LINE))
                     .soft_wrap(true)
                     .w(px(600.0))
                     .h(px(400.0)),
@@ -1122,9 +1113,7 @@ mod tests {
                         let tab = tab.clone();
                         move || Some(tab.text.get())
                     })
-                    .font_family(tokens::FONT_SOURCE)
-                    .font_size(px(tokens::TYPE_SOURCE))
-                    .line_height(px(tokens::TYPE_SOURCE_LINE))
+                    .line_height(px(PROBE_LINE))
                     .soft_wrap(true)
                     .w(px(600.0))
                     .h(px(400.0)),

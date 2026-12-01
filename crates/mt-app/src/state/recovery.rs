@@ -8,15 +8,11 @@ impl AppState {
     /// short idle window instead of copying on every keystroke.
     pub fn note_edit(&self, id: u64) {
         self.observe_revision_edit(id);
-        let now = Instant::now();
         self.recovery_tracks
             .borrow_mut()
             .entry(id)
-            .and_modify(|track| track.last_edit = now)
-            .or_insert(RecoveryTrack {
-                last_edit: now,
-                last_checkpoint: None,
-            });
+            .or_default()
+            .mark_dirty(nsh_core::time::now());
         self.mark_review_stale(id);
     }
 
@@ -26,15 +22,7 @@ impl AppState {
     fn checkpoint_for_tab(tab: &Tab) -> RecoveryCheckpoint {
         let loaded = tab.loaded.borrow();
         let metadata = if tab.untitled {
-            RecoveryMetadata {
-                source_path: None,
-                encoding_name: loaded.encoding.name().to_owned(),
-                had_bom: loaded.had_bom,
-                newline: loaded.newline,
-                original_stamp: loaded.stamp.clone(),
-                source_identity: loaded.source_identity.clone(),
-                decode_had_errors: loaded.decode_had_errors,
-            }
+            RecoveryMetadata::for_untitled_buffer(&loaded)
         } else {
             RecoveryMetadata::from_loaded_file(&loaded)
         };
@@ -64,32 +52,31 @@ impl AppState {
         }
         let active_keys: HashSet<RecoveryKey> =
             tabs.iter().map(|tab| tab.recovery_key.clone()).collect();
-        let now = Instant::now();
+        // The engine's clock, so a manual-clock test advances the schedule.
+        let now = nsh_core::time::now();
         let mut failure = None;
         for tab in tabs {
-            let should_write = {
+            let dispatched = {
                 let mut tracks = self.recovery_tracks.borrow_mut();
-                let track = tracks.entry(tab.id).or_insert(RecoveryTrack {
-                    last_edit: now,
-                    last_checkpoint: None,
-                });
-                let idle = now.saturating_duration_since(track.last_edit) >= Duration::from_secs(2);
-                let due = track.last_checkpoint.is_none_or(|last| {
-                    now.saturating_duration_since(last) >= Duration::from_secs(10)
-                });
-                if idle || due {
-                    track.last_checkpoint = Some(now);
-                    true
-                } else {
-                    false
-                }
+                let schedule = tracks.entry(tab.id).or_default();
+                schedule
+                    .is_due(now)
+                    .then(|| schedule.checkpoint_dispatched(now))
+                    .flatten()
             };
-            if !should_write {
+            let Some(timing) = dispatched else {
                 continue;
-            }
+            };
             let checkpoint = Self::checkpoint_for_tab(&tab);
-            if let Err(error) = store.checkpoint(&checkpoint, &active_keys) {
-                failure = Some(error.to_string());
+            let outcome = store.checkpoint(&checkpoint, &active_keys);
+            let mut tracks = self.recovery_tracks.borrow_mut();
+            let schedule = tracks.entry(tab.id).or_default();
+            match outcome {
+                Ok(_) => schedule.checkpoint_written(timing),
+                Err(error) => {
+                    schedule.checkpoint_failed(timing, now);
+                    failure = Some(error.to_string());
+                }
             }
         }
         if let Some(error) = failure {
@@ -260,21 +247,13 @@ impl AppState {
     }
 }
 
+/// The display name an untitled recovered buffer comes back under: recovery
+/// never invents a file that was never saved, and the core round-trip takes
+/// the caller's own name.
+const RECOVERED_UNTITLED_PATH: &str = "recovered.md";
+
 fn recovered_loaded(record: &RecoveredRecord) -> LoadedFile {
-    let metadata = &record.record.metadata;
-    LoadedFile {
-        path: metadata
-            .source_path
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("recovered.md")),
-        text: record.record.text.clone(),
-        stamp: metadata.original_stamp.clone(),
-        skill_origin: None,
-        newline: metadata.newline,
-        had_bom: metadata.had_bom,
-        encoding: encoding_rs::Encoding::for_label(metadata.encoding_name.as_bytes())
-            .unwrap_or(encoding_rs::UTF_8),
-        decode_had_errors: metadata.decode_had_errors,
-        source_identity: metadata.source_identity.clone(),
-    }
+    record
+        .record
+        .to_loaded_file(Path::new(RECOVERED_UNTITLED_PATH))
 }

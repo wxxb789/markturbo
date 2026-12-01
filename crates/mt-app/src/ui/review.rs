@@ -40,22 +40,13 @@ use crate::{
     ui::{
         glow,
         motion::{EASE_IN_OUT, Heat, IGNITE_MS, LINEAR, REDUCED_CROSSFADE_MS, reduced_motion},
-        prims,
+        prims, room,
         tokens::{
             self, FOCUS_RING, FOCUS_RING_OFFSET, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5,
             SPACE_XL, TYPE_MODEL, TYPE_MODEL_LINE, TYPE_UI, TYPE_UI_LINE, WEIGHT_MODEL, with_alpha,
         },
     },
 };
-
-/// Whether the field is showing a review, or explaining why it cannot.
-pub fn is_open(state: &AppState) -> bool {
-    let belongs = state
-        .review_view
-        .get()
-        .is_none_or(|view| view.tab_id.is_none() || view.tab_id == state.active.get());
-    (state.review_open.get() && belongs) || state.review_unavailable.get().is_some()
-}
 
 /// The review field.
 pub fn field(state: AppState, language: Language) -> impl IntoElement {
@@ -206,7 +197,7 @@ pub(crate) fn cancel_active_revision(state: &AppState) {
     state.cancel_active_revision();
 }
 
-fn restore_showing_finding() {
+pub(super) fn restore_showing_finding() {
     session().update(|session| {
         if let Some(showing_finding) = session.showing_finding_before_revision.take() {
             session.showing_finding = showing_finding;
@@ -362,13 +353,7 @@ fn keys(state: &AppState, session: Signal<Session>) {
         {
             let state = state.clone();
             move |_| {
-                if state.escape_top_layer() {
-                    return;
-                }
-                if !state.consent_open() {
-                    state.close_review();
-                    state.focus_editor();
-                }
+                room::escape(&state);
             }
         },
     );
@@ -1816,6 +1801,9 @@ mod tests {
 
     use super::*;
     use crate::state::RequestKind;
+    use crate::test_vault::NoStore;
+    use mt_core::credentials::CredentialVault;
+    use std::sync::Arc;
 
     fn question(priority: ClarificationPriority, text: &str) -> ReviewQuestionView {
         ReviewQuestionView {
@@ -3720,5 +3708,137 @@ mod tests {
         app.press_key("q").expect("type into the focused editor");
         app.wait_for("text:typed")
             .expect("the source buffer receives the character");
+    }
+
+    const UNSET_SOURCE: &str = "# Plan\n\nKeep this text.\n";
+
+    /// The whole room over one clean document, on an endpoint no environment
+    /// key is allowed for and an empty credential store: no model is set up,
+    /// and nothing can reach the platform's secure store or the network.
+    /// Beside the room, the document's exact text and dirty flag.
+    fn not_set_up_room(language: Language) -> impl IntoElement {
+        let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+        state.settings.update(|settings| {
+            settings.language = language;
+            settings.model_provider = mt_core::model::Provider::OpenAiResponses.key().to_owned();
+            settings.model_base_url = "https://review.markturbo-test.invalid/v1/".to_owned();
+            settings.model_environment_key_identity = String::new();
+        });
+        state.new_document();
+        let tab = state.active_tab().expect("the new document");
+        tab.text.set(SharedString::from(UNSET_SOURCE));
+        let (source, dirty) = (tab.text, tab.dirty);
+        view()
+            .flex_1()
+            .w_full()
+            .h(relative(1.0))
+            .child(text(move || {
+                format!("Probe: {:?} dirty={}", source.get(), dirty.get())
+            }))
+            .child(crate::ui::shell::shell(
+                state,
+                language,
+                crate::ui::tokens::Layout::Wide,
+            ))
+    }
+
+    #[component]
+    fn NotSetUpProbe() -> impl IntoElement {
+        not_set_up_room(Language::English)
+    }
+
+    #[component]
+    fn NotSetUpChineseProbe() -> impl IntoElement {
+        not_set_up_room(Language::Chinese)
+    }
+
+    /// `Ctrl+Enter` from the focused source editor with no model set up:
+    /// the field says so, with the way to Settings, and the document's text
+    /// and dirty flag are as they were. Returns the app with the diagnostic
+    /// on screen.
+    fn review_says_not_set_up<P: Component>(
+        headline: &str,
+        open_settings: &str,
+    ) -> nsh_testing::Headless
+    where
+        P::Props: Default,
+    {
+        let mut engine = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<P>());
+        engine.environment.os = nsh_core::platform::Os::Windows;
+        engine.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        // The viewport before the window opens: the declared window sizes
+        // itself from it, so the probe lays out at this size.
+        engine.viewport =
+            nsh_core::Size::new(nsh_engine::Points(1440.0), nsh_engine::Points(900.0));
+        let mut app = nsh_testing::Headless::start(engine).expect("start the probe");
+        let probe = format!("Probe: {UNSET_SOURCE:?} dirty=false");
+        app.wait_for(&format!("text:{probe}"))
+            .expect("the clean document");
+        app.wait_for("label:Markdown source")
+            .expect("the source editor");
+        app.type_text("label:Markdown source", "")
+            .expect("focus the editor");
+        assert_eq!(
+            app.screen()
+                .count("id:review-unavailable")
+                .expect("the selector"),
+            0,
+            "nothing says so before Review is asked for"
+        );
+        app.press_key("ctrl+enter").expect("press Ctrl+Enter");
+        // Review prepares off the UI thread; under a loaded parallel suite
+        // that can outlast the default wait, as in the other Review tests.
+        app.wait_for_within("id:review-unavailable", std::time::Duration::from_secs(20))
+            .expect("Review says why it cannot run");
+        let screen = app.screen();
+        for (what, copy) in [("headline", headline), ("way forward", open_settings)] {
+            assert!(
+                screen
+                    .matches(&format!("id:review-unavailable >> text:{copy}"))
+                    .expect("the selector"),
+                "the {what} `{copy}`: {:?}",
+                screen.texts()
+            );
+        }
+        assert!(
+            app.shows(&probe),
+            "the text and dirty flag are unchanged: {:?}",
+            app.screen().texts()
+        );
+        app
+    }
+
+    #[test]
+    fn review_without_a_model_says_no_model_set_up() {
+        review_says_not_set_up::<NotSetUpProbe>("No model set up", "Open settings");
+    }
+
+    #[test]
+    fn review_without_a_model_says_so_in_chinese() {
+        review_says_not_set_up::<NotSetUpChineseProbe>("未配置模型", "打开设置");
+    }
+
+    /// With no model set up, the field's Close takes the diagnostic away,
+    /// and the title menu's Review row brings it back; neither touches the
+    /// document's text or dirty flag.
+    #[test]
+    fn review_without_a_model_closes_and_the_menu_row_shows_it_again() {
+        let mut app = review_says_not_set_up::<NotSetUpProbe>("No model set up", "Open settings");
+        let probe = format!("Probe: {UNSET_SOURCE:?} dirty=false");
+
+        app.press("id:review-close").expect("close the field");
+        app.wait_for_gone("id:review-unavailable", std::time::Duration::from_secs(5))
+            .expect("Close takes the diagnostic away");
+
+        app.press("id:title-settings").expect("open the title menu");
+        app.press("id:title-menu-review-selection")
+            .expect("the menu's Review row");
+        app.wait_for_within("id:review-unavailable", std::time::Duration::from_secs(20))
+            .expect("the menu row says why Review cannot run");
+        assert!(
+            app.shows(&probe),
+            "the text and dirty flag are unchanged: {:?}",
+            app.screen().texts()
+        );
     }
 }

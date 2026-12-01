@@ -21,7 +21,7 @@
 //! buttons, nothing focused — `Ctrl+Z` is this field's `Undo`. The `Undo`
 //! button is always this field's.
 //!
-//! Contract: [`is_open`] says the field belongs to the revision (it outranks
+//! Contract: [`AppState::revision_field_open`] says the field belongs to the revision (it outranks
 //! the review field, because a revision runs inside a review); [`field`] draws
 //! it. The other half — the removed words struck cold in the column — is
 //! [`column_decorations`], which `ui::document` merges into the editor's
@@ -42,19 +42,14 @@
 //! `Accept` cannot write hidden or mismatched text.
 //!
 //! The decision log and the reading position live in the tab's session
-//! ([`Session`]), kept with the tab's hunks and ledger by the state; a
-//! decision is recorded only once the state has written (or refused) its
-//! text, so a change's state signal is `true` exactly when the session's last
-//! decision on it is an accept. `Done` ([`AppState::finish_revision`]) writes
-//! nothing more: the accepted changes are already in, and the undecided ones
-//! are discarded — never written — with `n not applied`. Nothing in this file
-//! mutates the document except through the state.
-
-use std::{
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
-    time::Duration,
-};
+//! ([`RevisionDecisions`]), kept with the tab's hunks and ledger by the
+//! state; a decision is recorded only once the state has written (or
+//! refused) its text, so a change's state signal is `true` exactly when the
+//! session's last decision on it is an accept. `Done`
+//! ([`AppState::finish_revision`]) writes nothing more: the accepted changes
+//! are already in, and the undecided ones are discarded — never written —
+//! with `n not applied`. Nothing in this file mutates the document except
+//! through the state.
 
 use mt_core::settings::Language;
 use nsh_base::editor::EditorDecoration;
@@ -62,11 +57,11 @@ use nsh_core::{PropertyValue, StyleKey, TextDecoration, element::Style, keymap::
 
 use crate::{
     i18n::{self, Key},
-    state::{AppState, RevisionHunkView, Tab},
+    state::{AppState, RevisionDecisions, RevisionHunkView, Tab},
     ui::{
         glow,
         motion::{self, EASE_IN_OUT, Heat, LINEAR},
-        prims, review, titlebar,
+        prims, review, room, titlebar,
         tokens::{self, SPACE_1, SPACE_2, SPACE_3},
     },
 };
@@ -150,171 +145,6 @@ impl S {
     }
 }
 
-// ─── the field's session ──────────────────────────────────────────────────
-
-/// One decision, oldest first; the last record of a change id is what it is
-/// decided as, and `current_before` restores the reading position on `Undo`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Decision {
-    change_id: u32,
-    accepted: bool,
-    current_before: usize,
-}
-
-/// What the field remembers between rebuilds: which proposal the decisions
-/// belong to and which hunk holds the reading position. A proposal is its
-/// hunks' content, so a new or re-rolled one never inherits a decision.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Session {
-    proposal: u64,
-    current: usize,
-    decisions: Vec<Decision>,
-}
-
-impl Session {
-    /// This session, made for `hunks`: a reset one when they are not the
-    /// proposal it belongs to (a new run, whose outcome is the user's to
-    /// see).
-    fn synced(&self, hunks: &[RevisionHunkView]) -> Session {
-        if self.proposal == proposal_id(hunks) {
-            self.clone()
-        } else {
-            Session {
-                proposal: proposal_id(hunks),
-                ..Session::default()
-            }
-        }
-    }
-
-    /// The hunk in the reading position, clamped to the proposal.
-    fn current(&self, hunks: &[RevisionHunkView]) -> Option<usize> {
-        (!hunks.is_empty()).then(|| self.current.min(hunks.len() - 1))
-    }
-
-    /// What the change is decided as, if it is.
-    fn decision(&self, change_id: u32) -> Option<bool> {
-        self.decisions
-            .iter()
-            .rev()
-            .find(|decision| decision.change_id == change_id)
-            .map(|decision| decision.accepted)
-    }
-
-    /// Whether the hunk at `index` has a decided change.
-    fn decided(&self, hunks: &[RevisionHunkView], index: usize) -> bool {
-        hunks
-            .get(index)
-            .is_some_and(|hunk| self.decision(hunk.change_id).is_some())
-    }
-
-    /// The index of the hunk in the reading position: the field docks the
-    /// current hunk whether or not it is decided, so nothing is ever decided
-    /// without being on screen.
-    fn docked(&self, hunks: &[RevisionHunkView]) -> Option<usize> {
-        self.current(hunks)
-    }
-
-    /// Whether the docked hunk is one whose change is still to be judged —
-    /// the only thing that stays HOT.
-    fn undecided(&self, hunks: &[RevisionHunkView]) -> bool {
-        self.docked(hunks)
-            .is_some_and(|index| !self.decided(hunks, index))
-    }
-
-    /// Record a decision about the hunk at `index`, keeping the reading
-    /// position on it (the docked proposal extinguishes first; [`advance`]
-    /// then brings the next undecided hunk forward).
-    ///
-    /// [`advance`]: Session::advance
-    fn record(&mut self, hunks: &[RevisionHunkView], index: usize, accepted: bool) {
-        let Some(hunk) = hunks.get(index) else {
-            return;
-        };
-        self.decisions.push(Decision {
-            change_id: hunk.change_id,
-            accepted,
-            current_before: self.current,
-        });
-        self.current = index;
-    }
-
-    /// Move the reading position to the next undecided hunk after `from`
-    /// (wrapping, so hunks left undecided above are still reached), else keep
-    /// it on `from`.
-    fn advance(&mut self, hunks: &[RevisionHunkView], from: usize) {
-        let next = (from + 1..hunks.len())
-            .chain(0..from.min(hunks.len()))
-            .find(|&index| !self.decided(hunks, index));
-        match next {
-            Some(next) => self.current = next,
-            None if !hunks.is_empty() => self.current = from.min(hunks.len() - 1),
-            None => {}
-        }
-    }
-
-    /// Take the last decision back: the change returns to what it was decided
-    /// as before it, and the reading position to where it was.
-    fn undo(&mut self) -> Option<u32> {
-        let decision = self.decisions.pop()?;
-        self.current = decision.current_before;
-        Some(decision.change_id)
-    }
-
-    /// The decided hunk count and the hunk count.
-    fn counts(&self, hunks: &[RevisionHunkView]) -> (usize, usize) {
-        let decided = hunks
-            .iter()
-            .filter(|hunk| self.decision(hunk.change_id).is_some())
-            .count();
-        (decided, hunks.len())
-    }
-}
-
-/// The session signal: one per surface, made on first use, like the shell's
-/// width. It is the shown tab's copy; the per-tab store swaps it on a tab
-/// switch ([`crate::state::AppState`]).
-fn session() -> Signal<Session> {
-    global::<Session>()
-}
-
-// The shown session, for the state's per-tab store: the decision stack and
-// reading position of the tab on screen.
-pub(crate) fn shown_session() -> Session {
-    session().get_untracked()
-}
-
-// Put `value` on screen: a tab switch shows that tab's own decisions and
-// reading position, and a background answer never replaces them.
-pub(crate) fn show_session(value: Session) {
-    session().set(value);
-}
-
-/// The identity of a proposal: its hunks' content.
-fn proposal_id(hunks: &[RevisionHunkView]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    hunks.len().hash(&mut hasher);
-    for hunk in hunks {
-        hunk.ordinal.hash(&mut hasher);
-        hunk.change_id.hash(&mut hasher);
-        hunk.before.hash(&mut hasher);
-        hunk.after.hash(&mut hasher);
-        hunk.rationale.hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
-/// The decision on `change_id`, for a surface that draws the revision's other
-/// half — the column's cold strikes: `Some(true)` accepted, `Some(false)`
-/// rejected (the marks go), `None` still to be judged (the marks stand).
-/// Reading it subscribes; a proposal it does not belong to is undecided.
-///
-/// The state's own per-change signal says only "not accepted", which a
-/// rejected and an undecided change share, so the distinction lives here.
-pub fn decision(state: &AppState, change_id: u32) -> Option<bool> {
-    let hunks = state.revision_hunks.get();
-    session().with(|now| now.synced(&hunks).decision(change_id))
-}
-
 /// The column's marks for `tab`: every hunk still to be judged has its
 /// removed words struck cold — a 1px strike and underline in the palette's
 /// removed colour, the glyphs keeping their ink. An accepted hunk is plain
@@ -327,8 +157,8 @@ pub fn column_decorations(state: &AppState, tab: &Tab) -> Vec<EditorDecoration> 
     if hunks.is_empty() {
         return Vec::new();
     }
-    // Reading the session subscribes, as [`decision`] does.
-    let decided = session().with(|now| now.synced(&hunks));
+    // Reading the decisions subscribes, so the marks follow every decision.
+    let decided = state.revision_decisions.with(|now| now.synced(&hunks));
     let removed = removed_style();
     tab.text.with(|text| {
         hunks
@@ -371,35 +201,16 @@ fn removed_style() -> Style {
 
 // ─── the surface ──────────────────────────────────────────────────────────
 
-/// Whether the field is showing a revision.
-///
-/// An outcome with no hunks on screen — a failure before any proposal, or the
-/// confirmation after `Done` — holds the field until it is dismissed, and
-/// [`dismiss`] consumes it: the next outcome opens the field again, whether it
-/// reads the same as the dismissed one or not. Nothing here remembers a
-/// dismissal, so an outcome the state writes again (a second `Prepare
-/// revision` failing the same way does not pass through nothing) still shows.
-pub fn is_open(state: &AppState) -> bool {
-    state.revision_busy()
-        || state.revision_hunks.with(|hunks| !hunks.is_empty())
-        || state.revision_status.get().is_some()
-}
-
 /// The revision field.
 pub fn field(state: AppState, language: Language) -> impl IntoElement {
     let hunks = state.revision_hunks;
     let status = state.revision_status;
     let busy_state = state.clone();
-    let now = session();
+    let now = state.revision_decisions;
     let heat = Heat::cold();
 
-    // The session is the proposal on screen's; a mount that carries another
-    // proposal's hunks (a second revision) starts it over before anything
-    // reads it.
-    sync_session(&hunks.get_untracked(), now);
     bind_keys(&state, heat);
     bind_busy_escape(&state);
-    watch_proposal(hunks, now);
     watch_heat(hunks, now, heat);
 
     let stale_state = state.clone();
@@ -492,7 +303,7 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
         // The binding lives and dies with this region, which is out of the
         // flex flow.
         .child(when(
-            move || done_applies(&done_key_gate),
+            move || done_key_gate.revision_done_applies(),
             move || {
                 let state = done_key_state.clone();
                 effect(move || titlebar::bind_mod_enter(&state));
@@ -567,7 +378,7 @@ fn rows(
     state: AppState,
     language: Language,
     hunks: Signal<Vec<RevisionHunkView>>,
-    now: Signal<Session>,
+    now: Signal<RevisionDecisions>,
     heat: Heat,
 ) -> impl IntoElement {
     let list_state = state.clone();
@@ -648,7 +459,7 @@ fn docked_proposal(
     language: Language,
     hunk: ReadSignal<RevisionHunkView>,
     heat: Heat,
-    now: Signal<Session>,
+    now: Signal<RevisionDecisions>,
 ) -> impl IntoElement {
     let reason = move || hunk.with(|hunk| hunk.rationale.clone());
     let message_condition = {
@@ -823,7 +634,7 @@ fn one_line(
     state: AppState,
     language: Language,
     hunk: ReadSignal<RevisionHunkView>,
-    now: Signal<Session>,
+    now: Signal<RevisionDecisions>,
     index: ReadSignal<usize>,
 ) -> impl IntoElement {
     let word = move || hunk.with(|hunk| format!("{}", hunk.ordinal + 1));
@@ -848,7 +659,7 @@ fn one_line(
             .label(label)
             .focusable(true)
             .cursor_pointer()
-            .on_press(move || move_to(&state, index.get()))
+            .on_press(move || state.revision_move_to(index.get()))
             .w_full()
             .flex_row()
             .items_center()
@@ -883,7 +694,7 @@ fn decisions(
     state: AppState,
     language: Language,
     hunks: Signal<Vec<RevisionHunkView>>,
-    now: Signal<Session>,
+    now: Signal<RevisionDecisions>,
 ) -> impl IntoElement {
     let undo_state = state.clone();
     let copy_state = state.clone();
@@ -929,11 +740,11 @@ fn decisions(
                     S::Decided(decided, all).text(language)
                 })))
                 .child(when(
-                    move || now.with(|now| !now.decisions.is_empty()),
+                    move || now.with(|now| now.has_decisions()),
                     move || {
                         let state = undo_state.clone();
                         prims::quiet_action("revision-undo", S::Undo.text(language), move || {
-                            undo_decision(&state)
+                            state.revision_undo()
                         })
                     },
                 ))
@@ -982,7 +793,7 @@ fn done_action(
     state: AppState,
     language: Language,
     hunks: Signal<Vec<RevisionHunkView>>,
-    now: Signal<Session>,
+    now: Signal<RevisionDecisions>,
 ) -> impl IntoElement {
     let fresh = state.clone();
     let all_decided = move || {
@@ -1007,13 +818,13 @@ fn done_action(
                 when(all_decided, move || {
                     let state = primary_state.clone();
                     prims::primary_action("revision-done", S::Done.text(language), move || {
-                        done(&state)
+                        state.revision_done()
                     })
                 })
                 .otherwise(move || {
                     let state = quiet_state.clone();
                     prims::quiet_action("revision-done", S::Done.text(language), move || {
-                        done(&state)
+                        state.revision_done()
                     })
                 }),
             )
@@ -1022,7 +833,10 @@ fn done_action(
 }
 
 /// The decided hunk count and the total, without cloning the proposal.
-fn counts(hunks: &Signal<Vec<RevisionHunkView>>, now: &Signal<Session>) -> (usize, usize) {
+fn counts(
+    hunks: &Signal<Vec<RevisionHunkView>>,
+    now: &Signal<RevisionDecisions>,
+) -> (usize, usize) {
     hunks.with(|hunks| now.with(|now| now.counts(hunks)))
 }
 
@@ -1067,11 +881,11 @@ fn bind_keys(state: &AppState, heat: Heat) {
         let keys = state.clone();
         on_key("r", move |_| decide(&keys, heat, false));
         let keys = state.clone();
-        on_key("j", move |_| move_by(&keys, 1));
+        on_key("j", move |_| keys.revision_move_by(1));
         let keys = state.clone();
-        on_key("k", move |_| move_by(&keys, -1));
+        on_key("k", move |_| keys.revision_move_by(-1));
         let keys = state.clone();
-        on_key("ctrl+z", move |_| undo_decision(&keys));
+        on_key("ctrl+z", move |_| keys.revision_undo());
     });
 }
 
@@ -1090,112 +904,21 @@ fn bind_busy_escape(state: &AppState) {
                 ..KeyOptions::default()
             },
             move |_| {
-                keys.escape_top_layer();
+                room::escape(&keys);
             },
         );
     });
 }
 
-/// Whether `Ctrl+Enter` is `Done` (else it is `Review`,
-/// [`titlebar::bind_mod_enter`]): only while a proposal is on screen and
-/// fresh, so the shortcut keeps starting a Review from every other state.
-pub(crate) fn done_applies(state: &AppState) -> bool {
-    !state.revision_hunks.with(|hunks| hunks.is_empty()) && !state.revision_is_stale()
-}
-
 // ─── actions ──────────────────────────────────────────────────────────────
 
-/// Make the current hunk's decision: record it, light its pip, and — after
-/// the docked proposal's extinguish — bring the next undecided hunk into the
-/// reading position.
+/// Make the current hunk's decision — the state records it and writes its
+/// text; the docked proposal extinguishes while the state brings the next
+/// undecided hunk into the reading position.
 fn decide(state: &AppState, heat: Heat, accepted: bool) {
-    let hunks = state.revision_hunks.get();
-    let signal = session();
-    let mut next = signal.with(|now| now.synced(&hunks));
-    let Some(index) = next.current(&hunks) else {
-        return;
-    };
-    // The disabled Accept and the ledger both refuse a hunk whose part
-    // changed, including an edit between render and press.
-    if accepted && (state.revision_is_stale() || cannot_apply(state, &hunks[index])) {
-        return;
+    if state.revision_decide(accepted) {
+        heat.extinguish();
     }
-    let change_id = hunks[index].change_id;
-    if next.decision(change_id) == Some(accepted) {
-        // The same decision again: nothing to record; step on.
-        next.advance(&hunks, index);
-        signal.set(next);
-        return;
-    }
-    // The text first: a decision whose text the state refuses is not made
-    // (the refusal is on the status line).
-    if !state.set_revision_change_applied(change_id, accepted) {
-        return;
-    }
-    next.record(&hunks, index, accepted);
-    let proposal = next.proposal;
-    signal.set(next);
-    heat.extinguish();
-    let state = state.clone();
-    set_timeout(
-        Duration::from_millis(motion::EXTINGUISH_MS as u64),
-        move || advance_after(&state, proposal, index),
-    );
-}
-
-/// Bring the next undecided hunk forward once the decided one has
-/// extinguished — unless the reading position has moved since (a `J`, another
-/// decision, `Done`): then what moved it stands.
-fn advance_after(state: &AppState, proposal: u64, decided: usize) {
-    let hunks = state.revision_hunks.get();
-    let signal = session();
-    signal.update(|now| {
-        if now.proposal != proposal || now.current != decided {
-            return;
-        }
-        let mut synced = now.synced(&hunks);
-        synced.advance(&hunks, decided);
-        *now = synced;
-    });
-}
-
-/// Move the reading position by `step` hunks (`J` / `K`).
-fn move_by(state: &AppState, step: isize) {
-    let hunks = state.revision_hunks.get();
-    let signal = session();
-    signal.update(|now| {
-        let mut synced = now.synced(&hunks);
-        let Some(current) = synced.current(&hunks) else {
-            return;
-        };
-        let last = hunks.len() as isize - 1;
-        synced.current = (current as isize + step).clamp(0, last) as usize;
-        *now = synced;
-    });
-}
-
-/// Take the last decision back together with its text: the change returns
-/// to what it was decided as before it (its reviewed bytes, unless an earlier
-/// decision accepted it). When the state refuses — the accepted text was
-/// edited since — the decision stays and the status line says why.
-fn undo_decision(state: &AppState) {
-    let hunks = state.revision_hunks.get();
-    let signal = session();
-    let mut taken_back = signal.with(|now| now.synced(&hunks));
-    let Some(change_id) = taken_back.undo() else {
-        return;
-    };
-    let applied = taken_back.decision(change_id) == Some(true);
-    if state.set_revision_change_applied(change_id, applied) {
-        signal.set(taken_back);
-    }
-}
-
-/// `Done`, with the hunks still undecided counted as discarded.
-pub(crate) fn done(state: &AppState) {
-    let hunks = state.revision_hunks.get();
-    let (decided, all) = session().with(|now| now.synced(&hunks).counts(&hunks));
-    state.finish_revision(all - decided);
 }
 
 /// `Copy`: the approved result on the clipboard. Nothing else changes — not
@@ -1219,44 +942,6 @@ fn dismiss(state: &AppState) {
     state.revision_not_applied.set(0);
 }
 
-/// The reading position to hunk `index` (a pressed row).
-fn move_to(state: &AppState, index: usize) {
-    let hunks = state.revision_hunks.get();
-    let signal = session();
-    signal.update(|now| {
-        let mut synced = now.synced(&hunks);
-        let Some(current) = synced.current(&hunks) else {
-            return;
-        };
-        synced.current = index.min(hunks.len() - 1);
-        if synced.current == current {
-            return;
-        }
-        *now = synced;
-    });
-}
-
-/// Bind the session to the proposal `hunks` hold: a reset one when they are
-/// not the proposal it belongs to.
-fn sync_session(hunks: &[RevisionHunkView], now: Signal<Session>) {
-    now.update(|session| {
-        let synced = session.synced(hunks);
-        if synced != *session {
-            *session = synced;
-        }
-    });
-}
-
-/// Keep the session the one the proposal on screen's: a proposal that
-/// arrives without the field remounting (which the shell's routing does, but
-/// nothing here may assume) still starts the decisions over.
-fn watch_proposal(hunks: Signal<Vec<RevisionHunkView>>, now: Signal<Session>) {
-    effect(move || {
-        let current = hunks.get();
-        sync_session(&current, now);
-    });
-}
-
 // ─── heat ─────────────────────────────────────────────────────────────────
 
 /// The docked proposal ignites and stays hot: the ignition's rise without its
@@ -1276,7 +961,7 @@ fn ignite_hot(heat: Heat) {
 /// undecided hunk comes into the reading position (`J` / `K`, a row press, or
 /// the advance after a decision), extinguish the moment it is decided — the
 /// settled docked block then reads through ember to plain ink.
-fn watch_heat(hunks: Signal<Vec<RevisionHunkView>>, now: Signal<Session>, heat: Heat) {
+fn watch_heat(hunks: Signal<Vec<RevisionHunkView>>, now: Signal<RevisionDecisions>, heat: Heat) {
     let last = std::rc::Rc::new(std::cell::Cell::new((usize::MAX, usize::MAX)));
     effect(move || {
         let key = hunks.with(|hunks| {
@@ -1334,38 +1019,10 @@ fn digest(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
     use nsh_engine::EngineConfig;
     use nsh_testing::Headless;
-
-    fn hunk(
-        ordinal: usize,
-        change_id: u32,
-        rationale: &str,
-        before: &str,
-        after: &str,
-    ) -> RevisionHunkView {
-        RevisionHunkView {
-            ordinal,
-            change_id,
-            rationale: rationale.to_owned(),
-            before: before.to_owned(),
-            after: after.to_owned(),
-            accepted: signal(false),
-        }
-    }
-
-    fn two_hunks() -> Vec<RevisionHunkView> {
-        vec![
-            hunk(
-                0,
-                0,
-                "Tighten the promise.",
-                "compiles but",
-                "compiles, but",
-            ),
-            hunk(1, 1, "Name the check.", "no check", "one check"),
-        ]
-    }
 
     /// The probe document every two-change proposal reads.
     const PROBE_TEXT: &str = "compiles but no check\n";
@@ -1378,7 +1035,7 @@ mod tests {
         ("Name the state.", "unchecked", "checked"),
     ];
 
-    /// `two_hunks` as a proposal over `PROBE_TEXT`: (reason, old, new).
+    /// The two-change proposal over `PROBE_TEXT`: (reason, old, new).
     const TWO_CHANGES: &[(&str, &str, &str)] = &[
         ("Tighten the promise.", "compiles but", "compiles, but"),
         ("Name the check.", "no check", "one check"),
@@ -1488,66 +1145,6 @@ mod tests {
             "the rationale lays out at least two lines: {:?}",
             node.bounds
         );
-    }
-
-    #[test]
-    fn decisions_advance_undo_and_reset_with_the_proposal() {
-        // The hunks carry signals; the model below never reads them, but
-        // making them needs a reactive runtime (what a component runs in).
-        let runtime = nsh_core::element::Runtime::default();
-        let _entered = runtime.enter();
-        let hunks = two_hunks();
-        let mut session = Session::default().synced(&hunks);
-        assert_eq!(session.proposal, proposal_id(&hunks));
-        assert_eq!(session.docked(&hunks), Some(0));
-        assert_eq!(session.counts(&hunks), (0, 2));
-
-        session.record(&hunks, 0, true);
-        assert_eq!(session.decision(0), Some(true));
-        assert_eq!(session.counts(&hunks), (1, 2));
-        assert_eq!(
-            session.docked(&hunks),
-            Some(0),
-            "a decided hunk stays in the reading position until the next one"
-        );
-        assert!(!session.undecided(&hunks), "it is not what stays HOT");
-        session.advance(&hunks, 0);
-        assert_eq!(session.docked(&hunks), Some(1));
-        assert!(session.undecided(&hunks));
-        assert_eq!(session.current, 1);
-
-        session.record(&hunks, 1, false);
-        session.advance(&hunks, 1);
-        assert_eq!(session.counts(&hunks), (2, 2));
-        assert_eq!(
-            session.docked(&hunks),
-            Some(1),
-            "with nothing undecided left, the last one stays docked"
-        );
-        assert!(!session.undecided(&hunks));
-
-        assert_eq!(session.undo(), Some(1));
-        assert_eq!(session.current, 1, "undo restores the reading position");
-        assert_eq!(session.docked(&hunks), Some(1));
-        assert!(session.undecided(&hunks));
-
-        // A re-decision overrides; the last record of a change id wins.
-        session.record(&hunks, 1, true);
-        assert_eq!(session.decision(1), Some(true));
-        assert_eq!(session.counts(&hunks), (2, 2));
-
-        // Another proposal never inherits a decision.
-        let other = vec![hunk(
-            0,
-            0,
-            "Another take.",
-            "compiles but",
-            "compiles cleanly",
-        )];
-        let fresh = session.synced(&other);
-        assert_eq!(fresh.counts(&other), (0, 1));
-        assert_eq!(fresh.docked(&other), Some(0));
-        assert_ne!(fresh.proposal, session.proposal);
     }
 
     /// The two-change proposal, then an edit inside the first change's old
@@ -2002,7 +1599,7 @@ mod tests {
         let open_state = state.clone();
         view()
             .child(when(
-                move || is_open(&open_state),
+                move || open_state.revision_field_open(),
                 move || field(state.clone(), Language::English),
             ))
             .child(text("probe-tail"))
@@ -2055,7 +1652,7 @@ mod tests {
                     .child(prims::rest("Open A")),
             )
             .child(when(
-                move || is_open(&open_state),
+                move || open_state.revision_field_open(),
                 move || field(state.clone(), Language::English),
             ))
     }
@@ -2088,7 +1685,7 @@ mod tests {
         let fail_state = state.clone();
         view()
             .child(when(
-                move || is_open(&show_state),
+                move || show_state.revision_field_open(),
                 move || field(state.clone(), Language::English),
             ))
             .child(

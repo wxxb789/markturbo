@@ -242,9 +242,7 @@ impl AppState {
     /// Whether a card, Settings, or another surface that replaces the
     /// workspace is up: a drag must neither offer nor commit behind it.
     pub(crate) fn drop_blocked(&self) -> bool {
-        crate::ui::consent::is_open(self)
-            || crate::ui::notices::guard_is_open(self)
-            || crate::ui::settings::is_open(self)
+        self.consent_open() || self.guard.get().is_some() || self.settings_open.get()
     }
 
     // One task in order, so the last path ends up active; the tab lookup is

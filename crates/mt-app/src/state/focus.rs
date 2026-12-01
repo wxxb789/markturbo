@@ -121,7 +121,7 @@ impl AppState {
         if self.settings_open.get() {
             return true;
         }
-        if crate::ui::notices::compare_is_open(self) {
+        if self.compare_is_open() {
             if let Some(view) = self.compare_view.get() {
                 view.focus();
                 #[cfg(test)]
@@ -139,7 +139,7 @@ impl AppState {
     }
 
     fn retry_document_focus(&self, active: u64, frames_left: u8) {
-        let reading = crate::ui::shell::shows_full_preview(self);
+        let reading = self.shows_full_preview();
         let focused = if reading {
             self.focus_mounted_document(active, &self.reading_view)
         } else {

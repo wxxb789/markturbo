@@ -126,7 +126,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     drop(app);
 
     let (url, requests) = serve(FONT, true, Some(2));
-    mt_app::ui::fonts::serve_companion_from(&url, FONT);
+    mt_app::companion::serve_companion_from(&url, FONT);
 
     fs::write(&installed, INVALID_FONT).expect("corrupt font");
     #[cfg(windows)]
@@ -345,7 +345,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
 
     // Registration failures are reported after a verified file reaches nsh.
     let (invalid_url, invalid_requests) = serve(INVALID_FONT, false, None);
-    mt_app::ui::fonts::serve_companion_from(&invalid_url, INVALID_FONT);
+    mt_app::companion::serve_companion_from(&invalid_url, INVALID_FONT);
     let (mut app, _) = start(&fixture);
     app.wait_for("id:settings-cjk-font-download")
         .expect("download offered once restore finds no valid copy");

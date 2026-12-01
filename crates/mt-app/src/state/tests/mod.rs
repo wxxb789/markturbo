@@ -9,25 +9,7 @@ use mt_core::{
 };
 
 use super::*;
-
-/// A credential store with nothing in it: the test never reaches the
-/// platform's secure store.
-struct NoStore;
-
-impl SecureCredentialStore for NoStore {
-    fn is_supported(&self) -> bool {
-        false
-    }
-    fn read(&self, _: &str) -> Result<Option<Secret>, CredentialError> {
-        Ok(None)
-    }
-    fn write(&self, _: &str, _: &Secret) -> Result<(), CredentialError> {
-        Ok(())
-    }
-    fn delete(&self, _: &str) -> Result<(), CredentialError> {
-        Ok(())
-    }
-}
+pub(crate) use crate::test_vault::NoStore;
 
 const SOURCE: &str = "compiles but no check\n";
 
@@ -95,49 +77,6 @@ impl SecureCredentialStore for FailingReadStore {
     }
 }
 
-#[derive(Default)]
-struct FailingDeleteStore {
-    values: std::sync::Mutex<std::collections::HashMap<String, Secret>>,
-    fail_delete: std::sync::atomic::AtomicBool,
-}
-
-impl SecureCredentialStore for FailingDeleteStore {
-    fn is_supported(&self) -> bool {
-        true
-    }
-    fn read(&self, target: &str) -> Result<Option<Secret>, CredentialError> {
-        Ok(self
-            .values
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(target)
-            .cloned())
-    }
-    fn read_versioned(
-        &self,
-        target: &str,
-    ) -> Result<Option<(Secret, Option<u64>)>, CredentialError> {
-        Ok(self.read(target)?.map(|secret| (secret, Some(1))))
-    }
-    fn write(&self, target: &str, secret: &Secret) -> Result<(), CredentialError> {
-        self.values
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(target.to_owned(), secret.clone());
-        Ok(())
-    }
-    fn delete(&self, target: &str) -> Result<(), CredentialError> {
-        if self.fail_delete.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(Secret::new("").expect_err("an empty secret is refused"));
-        }
-        self.values
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(target);
-        Ok(())
-    }
-}
-
 fn configure_endpoint(state: &AppState) {
     state.settings.update(|settings| {
         settings.model_provider = "openai-chat".to_owned();
@@ -147,6 +86,7 @@ fn configure_endpoint(state: &AppState) {
 
 mod copy;
 mod focus;
+mod layer;
 mod manifest;
 mod notices;
 mod request;

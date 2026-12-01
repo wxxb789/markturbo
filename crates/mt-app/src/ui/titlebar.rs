@@ -18,9 +18,10 @@ use nsh_core::{
 use crate::{
     app_paths,
     i18n::{self, Key},
+    keys::shortcut,
     state::{AppState, View as DocumentView, flow_copy},
     ui::{
-        consent, motion, notices, prims, revision, shell,
+        consent, motion, notices, prims, room, shell,
         tokens::{
             self, COLUMN_GAP, HAIRLINE, RAIL_W, SPACE_1, SPACE_2, SPACE_3, TITLE_ROW_H, TYPE_UI,
             TYPE_UI_LINE,
@@ -172,46 +173,14 @@ pub fn title_row(state: AppState, language: Language) -> impl IntoElement {
                 ..KeyOptions::default()
             },
             move |_| {
-                keys_state.escape_top_layer();
+                room::escape(&keys_state);
             },
         );
     });
 
-    // The menu's document commands, reachable without it. While a consent
-    // card is open it is modal: these shortcuts do nothing (the keymap still
-    // consumes the key, so the card's own keys are the only ones that act).
-    let open_state = state.clone();
-    on_key("mod+o", move |_: &str| {
-        if !consent::is_open(&open_state) {
-            welcome::choose_folder(open_state.clone());
-        }
-    });
-    let new_state = state.clone();
-    on_key("mod+n", move |_: &str| {
-        if !consent::is_open(&new_state) {
-            new_state.new_document();
-        }
-    });
-    // Save; an untitled document goes to Save As. The source editor binds no
-    // `mod+s`, so the default `when` fires it from the editor too.
-    let save_state = state.clone();
-    on_key("mod+s", move |_: &str| {
-        if !consent::is_open(&save_state) {
-            save_state.save_active();
-        }
-    });
-    let save_as_state = state.clone();
-    on_key("shift+mod+s", move |_: &str| {
-        if save_as_state.active.get().is_some() && !consent::is_open(&save_as_state) {
-            save_as_state.save_as_active();
-        }
-    });
-    let settings_state = state.clone();
-    on_key("mod+,", move |_: &str| {
-        if !consent::is_open(&settings_state) {
-            settings_state.toggle_settings();
-        }
-    });
+    // The menu's document commands (Ctrl+O, Ctrl+N, Ctrl+S, Ctrl+Shift+S and
+    // Ctrl+,) are the room's own shortcuts: one table behind one consent
+    // gate ([`room::bind_room_keys`]).
     // Every Escape binding runs the same fixed-order decision, so the
     // newest one cannot pick a layer the contract puts lower.
     let escape_state = state.clone();
@@ -223,7 +192,7 @@ pub fn title_row(state: AppState, language: Language) -> impl IntoElement {
             ..KeyOptions::default()
         },
         move |_: &str| {
-            escape_state.escape_top_layer();
+            room::escape(&escape_state);
         },
     );
 
@@ -317,8 +286,8 @@ fn mod_enter(state: &AppState) {
     if consent::is_open(state) {
         return;
     }
-    if revision::done_applies(state) {
-        revision::done(state);
+    if state.revision_done_applies() {
+        state.revision_done();
         return;
     }
     // A revision on screen is a decision waiting: reviewing over it would
@@ -922,17 +891,6 @@ fn web_row(state: &AppState, language: Language, menu: MenuMotion, web: Signal<b
     )
 }
 
-/// A shortcut as the menu names it: `Ctrl+S`, `Ctrl+Shift+S`; `⌘S`, `⇧⌘S`
-/// where `mod` is Command.
-pub(crate) fn shortcut(shift: bool, key: &str) -> SharedString {
-    SharedString::from(match (apple_keys(), shift) {
-        (true, false) => format!("\u{2318}{key}"),
-        (true, true) => format!("\u{21E7}\u{2318}{key}"),
-        (false, false) => format!("Ctrl+{key}"),
-        (false, true) => format!("Ctrl+Shift+{key}"),
-    })
-}
-
 /// The click-catcher under the menu: a press anywhere else closes it through
 /// [`AppState::close_title_menu`], so the keyboard returns to the document.
 /// It is the row's first child, so what the row holds stays pressable above
@@ -1154,6 +1112,7 @@ fn review_blocked_label(language: Language) -> &'static str {
 mod tests {
     use super::*;
     use crate::state::Pane;
+    use crate::ui::test_support::press_without_settling;
     use std::sync::mpsc::{self, Receiver, Sender};
 
     use nsh_engine::{EngineConfig, Points, Root};
@@ -1250,23 +1209,6 @@ mod tests {
         app.set_viewport(nsh_core::Size::new(Points(600.0), Points(400.0)))
             .expect("set the viewport");
         app
-    }
-
-    // Headless::press settles animations. Dispatch its press event directly so
-    // this test can choose exactly when to advance the manual clock.
-    fn press_without_settling(app: &Headless, selector: &str) {
-        let id = app.screen().press_target(selector).unwrap().unwrap();
-        let engine = app.engine().control();
-        engine.dispatch_event(
-            id,
-            nsh_core::EventKind::Press,
-            nsh_core::EventPayload::Press(Default::default()),
-        );
-        let (sent, received) = mpsc::channel();
-        engine.flush(move |_| {
-            let _ = sent.send(());
-        });
-        received.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     fn menu_values(app: &mut Headless, samples: &Receiver<(f32, f32)>) -> (f32, f32) {

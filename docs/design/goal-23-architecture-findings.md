@@ -357,6 +357,50 @@ Size:
 - **Why:** #53, #57, #58 and #63 fixed scope bugs in the tokenizer.
 - **Fix:** evaluate html5ever's tokenizer.
 - **Invariant risk:** High. The CSP, the sandbox and Web Preview Isolation must not weaken.
+- **Outcome (2026-12-01, wave 3 lane U):** the candidate leaves scope, recorded here with its evidence: the replacement
+  cannot keep the goal's "behaviour unchanged".
+  - Positions: html5ever 0.27.0 (the version this workspace pins) exposes tokens to a sink only as
+    `TokenSink::process_token(&mut self, token: Token, line_number: u64)` — a line number, never a byte offset — and
+    `markup5ever_rcdom` 0.3 stores no source location. The renderer's edits are source-preserving:
+    `neutralize_document_links` rewrites the `<link ...>` run in place, `build_html_raw` splices the policy meta at a
+    byte offset in the authored head, and the markdown/MDX path protects the authored range of each script (a multiline
+    script is projected out of its Markdown container before protection, and the rendered placeholder is restored with
+    that source text), so positions are its interface.
+  - Bytes: the tokens are lossy. In the probe, the authored `HREF="a&amp;b"` arrives as `local: 'href'`,
+    `value: "a&b"` — lowercased and entity-decoded — the script body arrives as several `CharacterTokens`, and
+    `</script>` and `</script >` both arrive as one `EndTag`, while the app's `script_close_ends_block` keeps them
+    distinct. The sink must also ask for raw text itself (`TokenSinkResult::RawData(ScriptData)`, as the tree builder
+    does); one that returns `Continue` gets the body tokenized as data. Nothing in the token stream carries the
+    authored spelling or an offset back.
+  - The tree-builder path rewrites the document: in the probe's round trip the doctype loses `PUBLIC "x" "y"`,
+    `<link rel=stylesheet HREF="a&amp;b">` becomes `<link rel="stylesheet" href="a&amp;b">`,
+    `<SCRIPT>…</scriPt >` becomes `<script>…</script>`, `<link\u{e9}>` gains an end tag, and `html`/`body` are implied
+    around the authored `<head>`. The authored bytes those rewrites lose are the ones
+    `makes_document_links_inert_without_editing_other_markup` and
+    `html_preserves_doctype_variants_and_inserts_csp_into_attributed_heads` pin. This does not by itself refute that an
+    adapted tree-based implementation could reproduce the CSP/prelude order
+    `installs_the_frame_prelude_after_csp_and_before_authored_scripts` checks over already-canonical bytes; the
+    evaluation's conclusion is the narrower one the probe and the registry API establish: the stock tokens carry no
+    source spans and the stock parse/serialize loses authored bytes a direct replacement would have to reproduce.
+  - Probe run: `cargo test --locked --profile ci -p mt-app --lib -- --nocapture a26_evaluation_probe` (2026-12-01; the
+    probe was removed after the run):
+    ```
+    the pinned bytes: "<!DOCTYPE html PUBLIC \"x\" \"y\"><head><link rel=stylesheet HREF=\"a&amp;b\"><SCRIPT>if (a < b) x</scriPt ><linké>"
+    tokens (line, payload):
+      1: DoctypeToken(Doctype { name: Some(Tendril<UTF8>(inline: "html")), public_id: Some(Tendril<UTF8>(inline: "x")), system_id: Some(Tendril<UTF8>(inline: "y")), force_quirks: false })
+      1: TagToken(Tag { kind: StartTag, name: Atom('head' type=inline), self_closing: false, attrs: [] })
+      1: TagToken(Tag { kind: StartTag, name: Atom('link' type=inline), self_closing: false, attrs: [Attribute { name: QualName { prefix: None, ns: Atom('' type=static), local: Atom('rel' type=inline) }, value: Tendril<UTF8>(owned: "stylesheet") }, Attribute { name: QualName { prefix: None, ns: Atom('' type=static), local: Atom('href' type=inline) }, value: Tendril<UTF8>(inline: "a&b") }] })
+      1: TagToken(Tag { kind: StartTag, name: Atom('script' type=inline), self_closing: false, attrs: [] })
+      1: CharacterTokens(Tendril<UTF8>(inline: "if (a "))
+      1: CharacterTokens(Tendril<UTF8>(inline: "<"))
+      1: CharacterTokens(Tendril<UTF8>(inline: " "))
+      1: CharacterTokens(Tendril<UTF8>(inline: "b) x"))
+      1: TagToken(Tag { kind: EndTag, name: Atom('script' type=inline), self_closing: false, attrs: [] })
+      1: TagToken(Tag { kind: StartTag, name: Atom('linké' type=inline), self_closing: false, attrs: [] })
+      1: EOFToken
+    round trip: "<!DOCTYPE html><html><head><link rel=\"stylesheet\" href=\"a&amp;b\"><script>if (a < b) x</script></head><body><linké></linké></body></html>"
+    test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out
+    ```
 
 ## A27. Parse preview HTML and SVG in tests
 
@@ -515,12 +559,21 @@ Size:
 
 - **Category:** 5. **Harm:** Low. **Size:** S.
 - **Fix:** a `syn` visit, or strip comments before scanning.
+- **Outcome (2026-12-01, wave 3 lane U):** the `syn` visit: `Expr::MethodCall` for a `duration` whose first argument
+  leads with a number (through parentheses, a minus, a cast or a leftmost operand) and `Expr::Call` on the
+  `Easing::Bezier` path; a macro payload that parses as a comma-separated expression list is visited too. Comments,
+  formatting and string literals no longer decide the result. Out of the visit: a `macro_rules!` body, an attribute's
+  token stream and a macro DSL that does not parse as expressions. The text scan this replaces did flag such text, so
+  that class is where the guard is narrower; a token-tree scan or `syn::Macro::parse_body_with` is the next step if one
+  of them ever carries a duration.
 
 ## Checked and rejected
 
 - Splitting the recovery store, retirement and transaction code: it would expose the lock order.
 - One epoch type for recovery's internal counters.
 - Splitting mt-core `review.rs`.
+- Replacing `web.rs`'s hand-written HTML tokenizer with html5ever (A26): the pinned tokenizer reports no source
+  positions and its tokens are lossy, and the tree-builder round trip rewrites authored bytes; see A26's outcome.
 - A core consent state machine: `ConsentState` already is one.
 - Building production JSON from strings: none found.
 - Duplicated CSP: none found.
