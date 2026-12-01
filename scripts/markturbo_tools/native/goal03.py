@@ -42,8 +42,11 @@ sharing `workspace-home-file`. Save As runs from Ctrl+Shift+S through the
 native IFileSaveDialog, whose own overwrite confirmation is the only overwrite
 decision: Yes replaces the existing file. nsh 0.7.2 owns that dialog by the
 hidden window its surface draws into, so the harness finds it among the
-process's task dialogs, not by main-window ownership. The app writes the file
-before it swaps the tab, so the harness waits for the title row's file name
+process's task dialogs, not by main-window ownership. After each picker
+closes, the harness waits for the app's own return of the keyboard to the
+visible window, without activating, and records `picker_focus_return_ms`. The
+app writes the file before it swaps the tab, so the harness waits for the
+title row's file name
 (`title-file`, a Button labeled `Show agent context for <name>` since Goal 20)
 before it edits the swapped tab. Each open tab has one mounted close control
 (`rail-close`) on its row in the expanded sidebar panel (`ensure_sidebar_open`
@@ -79,6 +82,7 @@ from .runtime import (
     NativeRunPlan,
     RunningApp,
     fingerprint_text,
+    finite_nonnegative,
     key_input,
     load_pywinauto,
     main_native_acceptance,
@@ -170,7 +174,7 @@ COUNT_OBSERVATION_KEYS = frozenset(
 REQUIRED_OBSERVATIONS = {
     CASE_FIRST_USE: FINGERPRINT_OBSERVATION_KEYS
     | COUNT_OBSERVATION_KEYS
-    | frozenset({"sample_version", "process_contexts"}),
+    | frozenset({"sample_version", "process_contexts", "picker_focus_return_ms"}),
 }
 
 
@@ -257,6 +261,8 @@ def validate_passed_case(case_id: str, observations: dict[str, Any]) -> None:
         raise ValueError("the welcome must list exactly five recent rows")
     if count["recents_disabled_rows"] != 1:
         raise ValueError("exactly the stale recent row must be disabled")
+    if not finite_nonnegative(observations.get("picker_focus_return_ms")):
+        raise ValueError("invalid picker_focus_return_ms")
 
 
 CONTRACT = evidence.EvidenceContract(
@@ -540,16 +546,35 @@ class Goal03Harness(BaseNativeHarness):
         self.win32.send_key(hwnd, VK_RETURN)
         return hwnd
 
-    def wait_file_dialog_closed(self, app: Any, hwnd: int, code: str) -> None:
+    def wait_picker_focus_return(self, app: Any) -> float:
+        """Wait for the app's own return of the keyboard to the main window
+        and report how many milliseconds it took. Activating here would hide
+        the behaviour under test."""
+        started = self.clock()
+
+        def returned() -> bool:
+            return self.win32.foreground_window() == app.hwnd
+
+        wait_until(
+            returned,
+            self.ui_timeout,
+            "PICKER_FOCUS_NOT_RETURNED",
+            interval=0.025,
+            clock=self.clock,
+            sleep=self.sleep,
+        )
+        return (self.clock() - started) * 1000.0
+
+    def wait_file_dialog_closed(self, app: Any, hwnd: int, code: str) -> float:
         wait_until(
             lambda: hwnd not in self.win32.task_dialogs(app.process.pid),
             self.ui_timeout,
             code,
             interval=0.05,
         )
-        self.win32.require_foreground(app.hwnd, self.ui_timeout)
+        return self.wait_picker_focus_return(app)
 
-    def select_existing_save_path(self, app: Any, path: Path, *, replace: bool) -> None:
+    def select_existing_save_path(self, app: Any, path: Path, *, replace: bool) -> float:
         """Save As onto an existing file: answer the native overwrite prompt."""
         hwnd = self.type_save_path(app, path)
         choice = "Yes" if replace else "No"
@@ -560,7 +585,7 @@ class Goal03Harness(BaseNativeHarness):
             # one picker-cancel proof (the app sees no path either way).
             self.common_file_dialog(app)
             self.win32.send_key(hwnd, VK_ESCAPE)
-        self.wait_file_dialog_closed(app, hwnd, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT")
+        return self.wait_file_dialog_closed(app, hwnd, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT")
 
     def wait_title_file(self, app: Any, name: str) -> None:
         """Wait until the title row names `name` as the active tab's file."""
@@ -658,6 +683,7 @@ class Goal03Harness(BaseNativeHarness):
         replaced = (workspace / "replace.md").resolve()
         write_durable(replaced, EXISTING_DESTINATION)
         observed: dict[str, Any] = {}
+        picker_focus_return_ms = 0.0
 
         with phase("WELCOME"):
             # New file stays proven here as an enabled Button; its press and
@@ -692,7 +718,7 @@ class Goal03Harness(BaseNativeHarness):
             replaced_before = sha256_file(replaced)
             observed["overwrite_no_destination_before"] = replaced_before.evidence()
             self.request_save_as_shortcut(app)
-            self.select_existing_save_path(app, replaced, replace=False)
+            picker_focus_return_ms = self.select_existing_save_path(app, replaced, replace=False)
             self.require_source_editor_focus(app, "FOCUS_NOT_RESTORED")
             replaced_after = sha256_file(replaced)
             observed["overwrite_no_destination_after"] = replaced_after.evidence()
@@ -700,7 +726,10 @@ class Goal03Harness(BaseNativeHarness):
 
         with phase("OVERWRITE_YES"):
             self.request_save_as_shortcut(app)
-            self.select_existing_save_path(app, replaced, replace=True)
+            picker_focus_return_ms = max(
+                picker_focus_return_ms,
+                self.select_existing_save_path(app, replaced, replace=True),
+            )
             overwritten = self.wait_file(replaced, pasted, "DESTINATION_TIMEOUT")
             observed["overwrite_yes_destination"] = overwritten.evidence()
             # The file is written before the tab is swapped for it.
@@ -734,6 +763,7 @@ class Goal03Harness(BaseNativeHarness):
             observed["sample_home_rows"] = len(self.wait_workspace_home(app))
             observed.update(materialized_sample_inventory(data))
             self.close_app(app)
+        observed["picker_focus_return_ms"] = picker_focus_return_ms
         return observed
 
     # Launch 2: the saved file on the command line.

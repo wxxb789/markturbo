@@ -60,6 +60,7 @@ def observations(case_id: str) -> dict:
         overwrite_no_destination_before=original,
         overwrite_no_destination_after=original,
         overwrite_yes_destination=pasted,
+        picker_focus_return_ms=420.0,
         subsequent_save_destination=resaved,
         saved_close_recent_rows=1,
         reopen_editor=resaved,
@@ -118,6 +119,9 @@ class EvidenceSchemaTests(unittest.TestCase):
             ("recents_rows", 10, "exactly five"),
             ("recents_disabled_rows", 0, "stale recent row"),
             ("recents_rows", True, "invalid recents_rows"),
+            ("picker_focus_return_ms", -1.0, "picker_focus_return_ms"),
+            ("picker_focus_return_ms", True, "picker_focus_return_ms"),
+            ("picker_focus_return_ms", float("nan"), "picker_focus_return_ms"),
             ("process_contexts", [process_context()], "one process context per launch"),
         ):
             with self.subTest(key=key, value=value):
@@ -330,6 +334,7 @@ def fake_session_harness() -> mock.Mock:
     harness.wait_workspace_home.return_value = [mock.Mock()]
     harness.welcome_absent.return_value = True
     harness.open_tab_count.return_value = 1
+    harness.select_existing_save_path.return_value = 1.5
     return harness
 
 
@@ -407,6 +412,7 @@ class FirstUseScenarioTests(unittest.TestCase):
         self.assertEqual(observed["paste_editor"], observed["paste_clipboard"])
         self.assertEqual(observed["overwrite_yes_destination"], observed["paste_editor"])
         self.assertEqual(observed["saved_close_recent_rows"], 1)
+        self.assertEqual(observed["picker_focus_return_ms"], 1.5)
         steps = [
             (call[0], call[1][1:] if call[0] == "select_existing_save_path" else ())
             for call in harness.mock_calls
@@ -462,9 +468,12 @@ class FirstUseScenarioTests(unittest.TestCase):
 
         def overwrite_kept_other_text(harness):
             # Cancelling changed the buffer: Yes then writes the wrong bytes.
-            harness.select_existing_save_path.side_effect = (
-                lambda *_args, replace: replace or harness.state.update(editor="other")
-            )
+            def pick(*_args: Any, replace: bool) -> float:
+                if not replace:
+                    harness.state.update(editor="other")
+                return 420.0
+
+            harness.select_existing_save_path.side_effect = pick
 
         def save_dropped_the_edit(harness):
             harness.replace_editor.side_effect = lambda _app, value: HARNESS.fingerprint_text(value)
@@ -481,6 +490,9 @@ class FirstUseScenarioTests(unittest.TestCase):
             ("OVERWRITE_NO_FOCUS_NOT_RESTORED",
              lambda h: setattr(h.require_source_editor_focus, "side_effect",
                                HARNESS_FAILURE("FOCUS_NOT_RESTORED"))),
+            ("OVERWRITE_NO_PICKER_FOCUS_NOT_RETURNED",
+             lambda h: setattr(h.select_existing_save_path, "side_effect",
+                               HARNESS_FAILURE("PICKER_FOCUS_NOT_RETURNED"))),
             ("OVERWRITE_NO_NATIVE_OVERWRITE_DIALOG_TIMEOUT",
              lambda h: setattr(h.select_existing_save_path, "side_effect",
                                HARNESS_FAILURE("NATIVE_OVERWRITE_DIALOG_TIMEOUT"))),
@@ -789,24 +801,42 @@ class SaveAsPickerTests(unittest.TestCase):
         combo.descendants.return_value = [cls.edit()]
         return combo
 
-    @staticmethod
+    @classmethod
     def harness(
+        cls,
         *,
         process_dialogs: list[int],
         nested: dict[int, list[int]],
         combos: dict[int, mock.Mock | None],
         buttons: dict[tuple[int, str], mock.Mock] | None = None,
+        foreground: int | None = None,
     ) -> tuple[HARNESS.Goal03Harness, list[tuple[int, int | None]]]:
         harness = object.__new__(HARNESS.Goal03Harness)
         harness.ui_timeout = 0.05
         calls: list[tuple[int, int | None]] = []
+        expected_foreground = cls.MAIN if foreground is None else foreground
 
         class Win32:
+            def __init__(self) -> None:
+                self.activations: list[int] = []
+                self.foreground_requests: list[int] = []
+
             def task_dialogs(self, process_id: int, owner_hwnd: int | None = None) -> list[int]:
                 calls.append((process_id, owner_hwnd))
                 if owner_hwnd is None:
                     return list(process_dialogs)
                 return list(nested.get(owner_hwnd, []))
+
+            def foreground_window(self) -> int:
+                return expected_foreground
+
+            def require_foreground(self, hwnd: int, timeout: float) -> None:
+                self.foreground_requests.append(hwnd)
+                if expected_foreground != hwnd:
+                    self._activate(hwnd, timeout)
+
+            def _activate(self, hwnd: int, _timeout: float) -> None:
+                self.activations.append(hwnd)
 
         harness.win32 = Win32()
         served = buttons or {}
@@ -884,18 +914,89 @@ class SaveAsPickerTests(unittest.TestCase):
             harness.native_overwrite_confirmation(self.app(), self.PICKER)
         self.assertEqual(raised.exception.code, "NATIVE_OVERWRITE_CONFIRMATION_MISSING")
 
-    def test_wait_file_dialog_closed_watches_the_process_task_dialogs(self) -> None:
+    def test_wait_file_dialog_closed_waits_for_the_apps_own_focus_return(self) -> None:
         harness, calls = self.harness(process_dialogs=[], nested={}, combos={})
-        harness.win32.require_foreground = mock.Mock()
+        now = {"value": 5.0}
+        harness.clock = lambda: now["value"]
 
-        harness.wait_file_dialog_closed(
+        def sleep(seconds: float) -> None:
+            now["value"] += seconds
+
+        harness.sleep = sleep
+
+        returned_ms = harness.wait_file_dialog_closed(
             self.app(), self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
         )
 
         self.assertIn((4242, None), calls)
-        harness.win32.require_foreground.assert_called_once_with(
-            self.MAIN, harness.ui_timeout
+        self.assertEqual(returned_ms, 0.0)
+        self.assertEqual(harness.win32.activations, [])
+        self.assertEqual(harness.win32.foreground_requests, [])
+
+    def test_a_focus_that_never_returns_fails_without_activating(self) -> None:
+        harness, _calls = self.harness(
+            process_dialogs=[], nested={}, combos={}, foreground=self.PICKER
         )
+        with self.assertRaises(HARNESS_FAILURE) as raised:
+            harness.wait_file_dialog_closed(
+                self.app(), self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
+            )
+
+        self.assertEqual(raised.exception.code, "PICKER_FOCUS_NOT_RETURNED")
+        self.assertEqual(harness.win32.activations, [])
+        self.assertEqual(harness.win32.foreground_requests, [])
+
+    def test_the_shortcut_is_sent_only_after_the_foreground_returns(self) -> None:
+        events: list[tuple[object, ...]] = []
+        clock = {"now": 0.0}
+        main = self.MAIN
+        picker = self.PICKER
+
+        class Win32:
+            def __init__(self) -> None:
+                self.activations: list[int] = []
+
+            def task_dialogs(self, _process_id: int, _owner_hwnd: int | None = None) -> list[int]:
+                return []
+
+            def foreground_window(self) -> int:
+                return main if clock["now"] >= 0.4 else picker
+
+            def require_foreground(self, hwnd: int, timeout: float) -> None:
+                events.append(("foreground", clock["now"], hwnd))
+                if self.foreground_window() != hwnd:
+                    self._activate(hwnd, timeout)
+
+            def _activate(self, hwnd: int, _timeout: float) -> None:
+                self.activations.append(hwnd)
+
+            def send_inputs(self, inputs: list[object]) -> None:
+                events.append(("shortcut", clock["now"], len(inputs)))
+
+        harness = object.__new__(HARNESS.Goal03Harness)
+        harness.ui_timeout = 2.0
+        harness.win32 = Win32()
+        harness.clock = lambda: clock["now"]
+
+        def sleep(seconds: float) -> None:
+            clock["now"] += seconds
+
+        harness.sleep = sleep
+        harness.require_source_editor_focus = lambda _app, _code: events.append(
+            ("focus", clock["now"])
+        )
+        app = self.app()
+
+        returned_ms = harness.wait_file_dialog_closed(
+            app, self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
+        )
+        harness.request_save_as_shortcut(app)
+
+        shortcut_at = next(event[1] for event in events if event[0] == "shortcut")
+        self.assertEqual([event[0] for event in events], ["focus", "foreground", "shortcut"])
+        self.assertGreaterEqual(shortcut_at, 0.4)
+        self.assertGreaterEqual(returned_ms, 400.0)
+        self.assertEqual(harness.win32.activations, [])
 
 
 class RestartRecentsTests(unittest.TestCase):

@@ -294,8 +294,10 @@ the app only where the behaviour itself needs a restart.
   (the four entry points, New file among them, each one enabled Button, and
   no recent row, in one UIA query on a clean profile), `PASTE`
   (CF_UNICODETEXT with CJK and a surrogate-pair emoji), `OVERWRITE_NO` (the
-  native dialog's No, then the picker's Escape: the cancel proof; focus and
-  the destination unchanged), `OVERWRITE_YES` (Yes writes the pasted bytes,
+  native dialog's No, then the picker's Escape: the cancel proof; after each
+  picker close the app's own return of the keyboard to the main window is
+  waited for without activating and recorded as `picker_focus_return_ms`, and
+  the destination stays unchanged), `OVERWRITE_YES` (Yes writes the pasted bytes,
   then the `title-file` Button reads `Show agent context for <name>`),
   `SUBSEQUENT_SAVE` (a typed edit
   saved to the new path), `SAVED_CLOSE` (one recent row), `SAMPLE`
