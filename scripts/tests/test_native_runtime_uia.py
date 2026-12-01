@@ -13,329 +13,28 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.markturbo_tools.native import app as native_app, goal02 as HARNESS, lifecycle as native_lifecycle, selectors, win32 as native_win32
-from scripts.markturbo_tools.native import app as native_app, lifecycle as native_lifecycle, runtime, win32 as native_win32
+from scripts.markturbo_tools.native import (
+    app as native_app,
+    goal02 as HARNESS,
+    lifecycle as native_lifecycle,
+    runtime,
+    selectors,
+    win32 as native_win32,
+)
 
-from ._native_support import HASH
-
-SAME_AS_RAW = object()
-
-
-class FakeControl:
-    def __init__(
-        self,
-        automation_id: str,
-        control_type: str,
-        *,
-        name: str = "",
-        class_name: str = "",
-        visible: bool = True,
-        enabled: bool = True,
-        property_error: BaseException | None = None,
-        wrapper_automation_id: object = SAME_AS_RAW,
-        wrapper_control_type: object = SAME_AS_RAW,
-        value: object = "",
-        value_results: list[object] | None = None,
-        value_pattern_missing: bool = False,
-        click_error: BaseException | None = None,
-        bounds: tuple[int, int, int, int] = (0, 0, 10, 10),
-    ) -> None:
-        self.automation_id = automation_id
-        self.control_type = control_type
-        self.name = name
-        self.class_name = class_name
-        self.visible = visible
-        self.enabled = enabled
-        self.property_error = property_error
-        self.wrapper_automation_id = wrapper_automation_id
-        self.wrapper_control_type = wrapper_control_type
-        self.value = value
-        self.value_results = value_results
-        self.value_pattern_missing = value_pattern_missing
-        self.click_error = click_error
-        self.bounds = bounds
-        self.click_count = 0
-        self.invoke_count = 0
-        self.focus_count = 0
-        self.keyboard_focus = False
-        self.value_pattern_count = 0
-
-    def _property(self, value: str) -> str:
-        if self.property_error is not None:
-            raise self.property_error
-        return value
-
-    @property
-    def CurrentAutomationId(self) -> str:
-        return self._property(self.automation_id)
-
-    @property
-    def CurrentControlType(self) -> str:
-        return self._property(self.control_type)
-
-    @property
-    def CurrentName(self) -> str:
-        return self._property(self.name)
-
-    @property
-    def CurrentClassName(self) -> str:
-        return self._property(self.class_name)
-
-
-class FakeElementArray:
-    def __init__(self, elements: list[FakeControl], get_error: BaseException | None = None) -> None:
-        self.elements = elements
-        self.get_error = get_error
-        self.get_calls: list[int] = []
-
-    @property
-    def Length(self) -> int:
-        return len(self.elements)
-
-    def GetElement(self, index: int) -> FakeControl:
-        self.get_calls.append(index)
-        if self.get_error is not None:
-            raise self.get_error
-        return self.elements[index]
-
-
-class FakeRoot:
-    def __init__(
-        self,
-        controls: list[FakeControl] | None = None,
-        find_error: BaseException | None = None,
-        get_error: BaseException | None = None,
-    ) -> None:
-        self.controls = controls or []
-        self.find_error = find_error
-        self.get_error = get_error
-        self.find_calls: list[tuple[str, tuple[str, str]]] = []
-        self.arrays: list[FakeElementArray] = []
-
-    def FindAll(self, scope: str, condition: tuple[str, str]) -> FakeElementArray:
-        self.find_calls.append((scope, condition))
-        if self.find_error is not None:
-            raise self.find_error
-        attribute = {"automation-id": "automation_id", "name": "name"}[condition[0]]
-        elements = [
-            control for control in self.controls if getattr(control, attribute) == condition[1]
-        ]
-        array = FakeElementArray(elements, self.get_error)
-        self.arrays.append(array)
-        return array
-
-    def descendants(self, **_query: str) -> list[FakeControl]:
-        raise AssertionError("legacy descendants selector must not be used")
-
-
-class FakeElementInfo:
-    def __init__(self, element: FakeControl | FakeRoot) -> None:
-        self.element = element
-        if isinstance(element, FakeRoot):
-            self.automation_id = ""
-            self.control_type = "Window"
-            return
-        automation_id = getattr(element, "wrapper_automation_id", SAME_AS_RAW)
-        control_type = getattr(element, "wrapper_control_type", SAME_AS_RAW)
-        self.automation_id = (
-            element.automation_id if automation_id is SAME_AS_RAW else automation_id
-        )
-        self.control_type = element.control_type if control_type is SAME_AS_RAW else control_type
-
-    @property
-    def name(self) -> str:
-        return self.element.CurrentName
-
-
-class FakeNoPatternError(Exception):
-    pass
-
-
-class FakeValuePattern:
-    def __init__(self, control: FakeControl) -> None:
-        self.control = control
-
-    @property
-    def CurrentValue(self) -> object:
-        if self.control.value_results:
-            value = self.control.value_results.pop(0)
-        else:
-            value = self.control.value
-        if isinstance(value, BaseException):
-            raise value
-        return value
-
-
-class FakeUIAWrapper:
-    def __init__(self, element_info: FakeElementInfo) -> None:
-        self.element_info = element_info
-        self.control = element_info.element
-
-    def is_visible(self) -> bool:
-        return self.control.visible
-
-    def is_enabled(self) -> bool:
-        return self.control.enabled
-
-    def click_input(self) -> None:
-        self.control.click_count += 1
-        if self.control.click_error is not None:
-            raise self.control.click_error
-
-    def invoke(self) -> None:
-        self.control.invoke_count += 1
-        if self.control.click_error is not None:
-            raise self.control.click_error
-
-    def set_focus(self) -> None:
-        self.control.focus_count += 1
-        self.control.keyboard_focus = True
-
-    def has_keyboard_focus(self) -> bool:
-        return self.control.keyboard_focus
-
-    def rectangle(self) -> object:
-        left, top, right, bottom = self.control.bounds
-        return type("Rect", (), {"left": left, "top": top, "right": right, "bottom": bottom})()
-
-    @property
-    def iface_value(self) -> FakeValuePattern:
-        self.control.value_pattern_count += 1
-        if self.control.value_pattern_missing:
-            raise FakeNoPatternError()
-        return FakeValuePattern(self.control)
-
-    @property
-    def iface_toggle(self) -> object:
-        return self.control.toggle_pattern
-
-
-class FakeIUIA:
-    def __init__(self) -> None:
-        self.UIA_dll = type(
-            "UIADll",
-            (),
-            {"UIA_AutomationIdPropertyId": "automation-id", "UIA_NamePropertyId": "name"},
-        )()
-        self.iuia = self
-        self.tree_scope = {"descendants": "descendants"}
-        self.known_control_types = {
-            name: name for name in ("Button", "Edit", "Group", "TabItem", "Text")
-        }
-        self.conditions: list[tuple[str, str]] = []
-
-    def CreatePropertyCondition(self, property_id: str, value: str) -> tuple[str, str]:
-        condition = (property_id, value)
-        self.conditions.append(condition)
-        return condition
-
-
-class FreshRootFactory:
-    def __init__(self, roots: list[FakeRoot], roots_by_handle: dict[int, FakeRoot] | None = None) -> None:
-        self.roots = roots
-        self.roots_by_handle = roots_by_handle or {}
-        self.calls = 0
-        self.handles: list[int] = []
-        self.uia = FakeIUIA()
-        self.wrappers: list[FakeUIAWrapper] = []
-
-    def element_info(self, handle_or_element: int | FakeControl) -> FakeElementInfo:
-        if not isinstance(handle_or_element, int):
-            return FakeElementInfo(handle_or_element)
-        self.calls += 1
-        self.handles.append(handle_or_element)
-        root = self.roots_by_handle.get(handle_or_element)
-        if root is None:
-            root = self.roots[min(self.calls - 1, len(self.roots) - 1)]
-        return FakeElementInfo(root)
-
-    def wrapper(self, element_info: FakeElementInfo) -> FakeUIAWrapper:
-        wrapper = FakeUIAWrapper(element_info)
-        self.wrappers.append(wrapper)
-        return wrapper
-
-
-def native_harness(factory: FreshRootFactory, timeout: float = 0.1) -> object:
-    harness = object.__new__(HARNESS.Goal02Harness)
-    harness.uia_element_info_class = factory.element_info
-    harness.uia_wrapper_class = factory.wrapper
-    harness.iuia_class = lambda: factory.uia
-    harness.no_pattern_error_class = FakeNoPatternError
-    harness.ui_timeout = timeout
-    return harness
-
-
-def running_app(hwnd: int = 73, exited: bool = False) -> object:
-    process = type("Process", (), {"pid": 91, "poll": lambda self: 0 if exited else None})()
-    return type("Running", (), {"hwnd": hwnd, "process": process})()
-
-
-def editor_control() -> FakeControl:
-    return FakeControl("", "Edit", name=selectors.EDITOR_NAME)
-
-
-class FakeEditorWin32:
-    """The editor's document behind its own keyboard: Ctrl+A, Ctrl+C, typing."""
-
-    def __init__(self, document: str = "", copies: list[str | None] | None = None) -> None:
-        self.document = document
-        self.copies = copies
-        self.clipboard: str | None = "user clipboard"
-        # The clipboard's change count (GetClipboardSequenceNumber).
-        self.sequence = 7
-        self.shortcuts: list[tuple[int, int]] = []
-        self.keys: list[tuple[int, int]] = []
-        self.unicode_writes: list[tuple[int, str]] = []
-        self.foreground: list[int] = []
-        self.frames_waited: list[int] = []
-        self.pending_copy = False
-
-    def require_foreground(self, hwnd: int, _timeout: float = 2.0) -> None:
-        self.foreground.append(hwnd)
-
-    def wait_frames(self, frames: int = native_win32.FOCUS_SETTLE_FRAMES) -> None:
-        self.frames_waited.append(frames)
-
-    def send_shortcut(self, hwnd: int, key: int) -> None:
-        self.shortcuts.append((hwnd, key))
-        if key == native_win32.VK_C:
-            self.pending_copy = True
-
-    def send_shortcuts(self, hwnd: int, keys: tuple[int, ...]) -> None:
-        for key in keys:
-            self.send_shortcut(hwnd, key)
-
-    def read_clipboard(self, timeout: float | None = None) -> str | None:
-        if self.pending_copy:
-            self.pending_copy = False
-            # nsh-base 0.7.2 copies an empty selection line-wise, so an empty
-            # document copies as its one empty line (`editor/commands.rs` `copy`).
-            copied = self.copies.pop(0) if self.copies else (self.document or "\n")
-            if copied is not None:
-                self.clipboard = copied
-                self.sequence += 1
-        return self.clipboard
-
-    def send_unicode(self, hwnd: int, value: str) -> None:
-        self.unicode_writes.append((hwnd, value))
-        self.document = value
-
-    def send_key(self, hwnd: int, key: int) -> None:
-        self.keys.append((hwnd, key))
-        if key == native_win32.VK_BACK:
-            self.document = ""
-
-
-def editor_harness(
-    win32: FakeEditorWin32, controls: list[FakeControl] | None = None, timeout: float = 0.1
-) -> tuple[object, FakeControl]:
-    editor = editor_control()
-    harness = native_harness(FreshRootFactory([FakeRoot([editor, *(controls or [])])]), timeout)
-    harness.win32 = win32
-    harness.read_text_clipboard = win32.read_clipboard
-    harness.clipboard_sequence_number = lambda: win32.sequence
-    harness.write_text_clipboard = lambda value: setattr(win32, "clipboard", value)
-    return harness, editor
+from ._native_support import (
+    HASH,
+    FakeControl,
+    FakeElementInfo,
+    FakeEditorWin32,
+    FakeRoot,
+    FakeUIAWrapper,
+    FreshRootFactory,
+    editor_control,
+    editor_harness,
+    native_harness,
+    running_app,
+)
 
 
 class SessionIntegrityAndOutcomeTests(unittest.TestCase):
@@ -391,8 +90,8 @@ class SessionIntegrityAndOutcomeTests(unittest.TestCase):
                 args, HARNESS.native_run_plan()
             )
 
-        self.assertEqual((fail_code, fail_evidence["status"]), (1, "FAIL"))
-        self.assertEqual((block_code, block_evidence["status"]), (2, "BLOCKED"))
+        self.assertEqual((fail_code, fail_evidence["status"]), (runtime.RunOutcome.FAIL, "FAIL"))
+        self.assertEqual((block_code, block_evidence["status"]), (runtime.RunOutcome.BLOCKED, "BLOCKED"))
         self.assertEqual(fail_reason, "WINDOWS_11_REQUIRED")
         HARNESS.validate_evidence(fail_evidence)
         HARNESS.validate_evidence(block_evidence)

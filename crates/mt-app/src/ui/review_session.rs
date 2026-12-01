@@ -116,7 +116,7 @@ pub(crate) fn cancel_active_revision(state: &AppState) {
     state.cancel_active_revision();
 }
 
-fn restore_showing_finding() {
+pub(crate) fn restore_showing_finding() {
     session().update(|session| {
         if let Some(showing_finding) = session.showing_finding_before_revision.take() {
             session.showing_finding = showing_finding;
@@ -272,13 +272,7 @@ pub(super) fn keys(state: &AppState, session: Signal<Session>) {
         {
             let state = state.clone();
             move |_| {
-                if state.escape_top_layer() {
-                    return;
-                }
-                if !state.consent_open() {
-                    state.close_review();
-                    state.focus_editor();
-                }
+                room::escape(&state);
             }
         },
     );

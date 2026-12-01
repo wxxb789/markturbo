@@ -17,7 +17,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.markturbo_tools.native import evidence, goal03, goal06, goal07, lifecycle as native_lifecycle, lifecycle as native_lifecycle, runtime, win32 as native_win32, win32 as native_win32
+from scripts.markturbo_tools.native import (
+    evidence,
+    goal03,
+    goal06,
+    goal07,
+    lifecycle as native_lifecycle,
+    runtime,
+    win32 as native_win32,
+)
 from scripts.markturbo_tools.native import goal02 as HARNESS
 
 from ._native_support import HASH
@@ -69,7 +77,7 @@ class PhaseTests(unittest.TestCase):
             with mock.patch.object(time, "perf_counter", lambda: next(clock)):
                 code, value, reason = native_lifecycle.run_native_acceptance(synthetic_args(exe), plan)
 
-        self.assertEqual((code, reason), (1, "CLOSE_GUARD_CARD_UIA_TIMEOUT"))
+        self.assertEqual((code, reason), (runtime.RunOutcome.FAIL, "CLOSE_GUARD_CARD_UIA_TIMEOUT"))
         metrics = value["metrics"]
         self.assertEqual(
             [timing["phase"] for timing in metrics["phase_timings"]],
@@ -254,7 +262,7 @@ class PrivacyAndCliTests(unittest.TestCase):
                     args, HARNESS.native_run_plan()
                 )
 
-        self.assertEqual((returncode, evidence["status"], code), (1, "FAIL", "PARTIAL_CASE_RUN"))
+        self.assertEqual((returncode, evidence["status"], code), (runtime.RunOutcome.FAIL, "FAIL", "PARTIAL_CASE_RUN"))
         self.assertEqual(evidence["cases"][0]["status"], "PASS")
         self.assertTrue(all(case["status"] == "NOT_RUN" for case in evidence["cases"][1:]))
 
@@ -340,7 +348,7 @@ class PrivacyAndCliTests(unittest.TestCase):
                     args, HARNESS.native_run_plan()
                 )
 
-            self.assertEqual((returncode, code), (1, "TEST_CASE_FAILURE"))
+            self.assertEqual((returncode, code), (runtime.RunOutcome.FAIL, "TEST_CASE_FAILURE"))
             self.assertIsNotNone(args.debug_workdir)
             self.assertTrue(args.debug_workdir.exists())
             shutil.rmtree(args.debug_workdir)
@@ -373,7 +381,7 @@ class PrivacyAndCliTests(unittest.TestCase):
                     args, HARNESS.native_run_plan()
                 )
 
-            self.assertEqual((returncode, evidence["status"], code), (1, "FAIL", "ISOLATION_COPY_FAILED"))
+            self.assertEqual((returncode, evidence["status"], code), (runtime.RunOutcome.FAIL, "FAIL", "ISOLATION_COPY_FAILED"))
             self.assertTrue(all(case["status"] == "NOT_RUN" for case in evidence["cases"]))
             self.assertIsNotNone(args.debug_workdir)
             self.assertTrue(args.debug_workdir.exists())
@@ -475,7 +483,9 @@ def synthetic_args(exe: Path, evidence_path: Path | None = None, **extra: object
 
 
 class KeepGoingTests(unittest.TestCase):
-    def run_cases(self, outcomes: tuple[object, ...], keep_going: bool) -> tuple[int, dict, str]:
+    def run_cases(
+        self, outcomes: tuple[object, ...], keep_going: bool
+    ) -> tuple[runtime.RunOutcome, dict, str]:
         with tempfile.TemporaryDirectory() as temporary:
             exe = Path(temporary) / "markturbo.exe"
             exe.write_bytes(b"test executable")
@@ -491,7 +501,7 @@ class KeepGoingTests(unittest.TestCase):
             (runtime.HarnessFailure("FIRST_FAILED"), {}, {}), keep_going=False
         )
 
-        self.assertEqual((code, value["status"], reason), (1, "FAIL", "FIRST_FAILED"))
+        self.assertEqual((code, value["status"], reason), (runtime.RunOutcome.FAIL, "FAIL", "FIRST_FAILED"))
         self.assertEqual(
             self.statuses(value),
             [
@@ -507,7 +517,7 @@ class KeepGoingTests(unittest.TestCase):
             keep_going=True,
         )
 
-        self.assertEqual((code, value["status"], reason), (1, "FAIL", "FIRST_FAILED"))
+        self.assertEqual((code, value["status"], reason), (runtime.RunOutcome.FAIL, "FAIL", "FIRST_FAILED"))
         self.assertEqual(
             self.statuses(value),
             [("FAIL", "FIRST_FAILED"), ("PASS", None), ("FAIL", "INTERNAL_FAILURE")],
@@ -519,7 +529,7 @@ class KeepGoingTests(unittest.TestCase):
             keep_going=True,
         )
 
-        self.assertEqual((code, value["status"], reason), (1, "FAIL", "FIRST_FAILED"))
+        self.assertEqual((code, value["status"], reason), (runtime.RunOutcome.FAIL, "FAIL", "FIRST_FAILED"))
         self.assertEqual(
             self.statuses(value),
             [
@@ -532,12 +542,23 @@ class KeepGoingTests(unittest.TestCase):
     def test_keep_going_passes_only_when_every_case_passes(self) -> None:
         code, value, reason = self.run_cases(({}, {}, {}), keep_going=True)
 
-        self.assertEqual((code, value["status"], reason), (0, "PASS", "ALL_REQUIRED_CASES"))
+        self.assertEqual((code, value["status"], reason), (runtime.RunOutcome.PASS, "PASS", "ALL_REQUIRED_CASES"))
 
     def test_fail_outranks_blocked_and_pass(self) -> None:
-        self.assertEqual(native_lifecycle.worst_returncode(0, 2), 2)
-        self.assertEqual(native_lifecycle.worst_returncode(2, 1, 0), 1)
-        self.assertEqual(native_lifecycle.worst_returncode(0, 0), 0)
+        self.assertEqual(
+            runtime.RunOutcome.worst(runtime.RunOutcome.PASS, runtime.RunOutcome.BLOCKED),
+            runtime.RunOutcome.BLOCKED,
+        )
+        self.assertEqual(
+            runtime.RunOutcome.worst(
+                runtime.RunOutcome.BLOCKED, runtime.RunOutcome.FAIL, runtime.RunOutcome.PASS
+            ),
+            runtime.RunOutcome.FAIL,
+        )
+        self.assertEqual(
+            runtime.RunOutcome.worst(runtime.RunOutcome.PASS, runtime.RunOutcome.PASS),
+            runtime.RunOutcome.PASS,
+        )
 
 
 class SessionFake:
@@ -620,7 +641,7 @@ class NativeSessionTests(unittest.TestCase):
             exe.write_bytes(b"test executable")
             code, value, reason = native_lifecycle.run_native_acceptance(synthetic_args(exe), plan)
 
-        self.assertEqual((code, reason), (0, "ALL_REQUIRED_CASES"))
+        self.assertEqual((code, reason), (runtime.RunOutcome.PASS, "ALL_REQUIRED_CASES"))
         self.assertEqual(observed[0], ["preflight", "awake", "save-clipboard"])
         self.assertEqual(
             fake.events,
@@ -638,7 +659,7 @@ class NativeSessionTests(unittest.TestCase):
                 synthetic_args(exe), synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight)
             )
 
-        self.assertEqual((code, value["status"], reason), (1, "FAIL", "CLIPBOARD_RESTORE_FAILED"))
+        self.assertEqual((code, value["status"], reason), (runtime.RunOutcome.FAIL, "FAIL", "CLIPBOARD_RESTORE_FAILED"))
         self.assertEqual(value["cases"][-1]["reason_code"], "CLIPBOARD_RESTORE_FAILED")
         self.assertIn("sleep", fake.events)
 
@@ -663,7 +684,7 @@ class NativeSessionTests(unittest.TestCase):
                 synthetic_args(exe), synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight)
             )
 
-        self.assertEqual((code, value["status"], reason), (1, "FAIL", "CLIPBOARD_RESTORE_FAILED"))
+        self.assertEqual((code, value["status"], reason), (runtime.RunOutcome.FAIL, "FAIL", "CLIPBOARD_RESTORE_FAILED"))
         self.assertEqual(value["cases"][-1]["reason_code"], "CLIPBOARD_RESTORE_FAILED")
 
     def test_a_relay_that_replaces_the_restore_once_is_rewritten(self) -> None:
@@ -686,7 +707,7 @@ class NativeSessionTests(unittest.TestCase):
                 synthetic_args(exe), synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight)
             )
 
-        self.assertEqual((code, value["status"], reason), (0, "PASS", "ALL_REQUIRED_CASES"))
+        self.assertEqual((code, value["status"], reason), (runtime.RunOutcome.PASS, "PASS", "ALL_REQUIRED_CASES"))
         self.assertEqual(fake.clipboard, "user clipboard")
         self.assertEqual(
             [event for event in fake.events if isinstance(event, tuple)],
@@ -715,7 +736,7 @@ class NativeSessionTests(unittest.TestCase):
                     synthetic_args(exe), synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight)
                 )
 
-        self.assertEqual((code, value["status"], reason), (2, "BLOCKED", "CLIPBOARD_CONTAINS_NON_TEXT"))
+        self.assertEqual((code, value["status"], reason), (runtime.RunOutcome.BLOCKED, "BLOCKED", "CLIPBOARD_CONTAINS_NON_TEXT"))
         # Nothing was saved, so nothing is written back; the display is released.
         self.assertEqual(fake.events, ["preflight", "awake", "sleep"])
 
@@ -738,7 +759,7 @@ class NativeSessionTests(unittest.TestCase):
                     synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight),
                 )
 
-        self.assertEqual((code, reason), (0, "ALL_REQUIRED_CASES"))
+        self.assertEqual((code, reason), (runtime.RunOutcome.PASS, "ALL_REQUIRED_CASES"))
         self.assertEqual(fake.events.count("save-clipboard"), 2)
         self.assertIn(("restore-clipboard", "user clipboard"), fake.events)
 
@@ -764,7 +785,7 @@ class NativeSessionTests(unittest.TestCase):
                 )
 
         self.assertEqual(
-            (code, value["status"], reason), (2, "BLOCKED", "CLIPBOARD_SNAPSHOT_UNKNOWN")
+            (code, value["status"], reason), (runtime.RunOutcome.BLOCKED, "BLOCKED", "CLIPBOARD_SNAPSHOT_UNKNOWN")
         )
         self.assertEqual(value["cases"][0]["reason_code"], "CLIPBOARD_SNAPSHOT_UNKNOWN")
         self.assertEqual(fake.events, ["preflight", "awake", "sleep"])
@@ -804,7 +825,7 @@ class NativeSessionTests(unittest.TestCase):
                 )
 
         self.assertEqual(
-            (code, value["status"], reason), (2, "BLOCKED", "CLIPBOARD_SNAPSHOT_UNKNOWN")
+            (code, value["status"], reason), (runtime.RunOutcome.BLOCKED, "BLOCKED", "CLIPBOARD_SNAPSHOT_UNKNOWN")
         )
         self.assertEqual(value["cases"][0]["reason_code"], "CLIPBOARD_SNAPSHOT_UNKNOWN")
         self.assertEqual(fake.events, ["preflight", "awake", "save-clipboard", "sleep"])
@@ -907,4 +928,128 @@ class NativeSessionTests(unittest.TestCase):
         self.assertEqual((code, first["status"], second["status"]), (2, "BLOCKED", "BLOCKED"))
         self.assertEqual(
             {case["reason_code"] for case in second["cases"]}, {"SKIPPED_AFTER_BLOCKED"}
+        )
+
+    def test_a_suite_folds_a_skipped_goals_evidence_write_failure_into_the_outcome(self) -> None:
+        # A write failure while a stopped goal still persists its evidence is a
+        # behavioural FAIL, so it decides the exit status like any other goal.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            exe = root / "markturbo.exe"
+            exe.write_bytes(b"test executable")
+            runs = [
+                (
+                    "goal-a",
+                    synthetic_args(exe, root / "a.json"),
+                    synthetic_plan((runtime.HarnessBlocked("SESSION_NOT_ACTIVE"), {}, {})),
+                ),
+                ("goal-b", synthetic_args(exe, root / "b.json"), synthetic_plan(({}, {}, {}))),
+            ]
+            write_evidence = native_lifecycle.write_evidence
+
+            def refuse_the_skipped_evidence(path, *args, **kwargs):
+                if Path(path) == root / "b.json":
+                    raise OSError("denied")
+                return write_evidence(path, *args, **kwargs)
+
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(native_lifecycle, "write_evidence", refuse_the_skipped_evidence),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(stderr),
+            ):
+                code = native_lifecycle.main_native_acceptance_suite(runs, keep_going=False)
+
+            first = json.loads((root / "a.json").read_text("utf-8"))
+            self.assertFalse((root / "b.json").exists())
+
+        self.assertEqual(code, 1)
+        self.assertEqual(first["status"], "BLOCKED")
+        self.assertIn("FAIL: EVIDENCE_WRITE_FAILED", stderr.getvalue())
+        self.assertIn("overall: FAIL", stderr.getvalue())
+
+    def test_the_suite_combines_goal_outcomes_worst_first(self) -> None:
+        def statuses_and_reasons(root: Path, names: tuple[str, ...]) -> list[tuple[str, str]]:
+            recorded = [
+                json.loads((root / f"{name}.json").read_text("utf-8")) for name in names
+            ]
+            return [
+                (value["status"], value["cases"][0]["reason_code"]) for value in recorded
+            ]
+
+        # PASS then FAIL then PASS: the running order is worst-first, so the
+        # middle goal's FAIL decides even though the last goal ran and passed.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            exe = root / "markturbo.exe"
+            exe.write_bytes(b"test executable")
+            runs = [
+                ("goal-a", synthetic_args(exe, root / "a.json"), synthetic_plan(({}, {}, {}))),
+                (
+                    "goal-b",
+                    synthetic_args(exe, root / "b.json"),
+                    synthetic_plan((runtime.HarnessFailure("FIRST_FAILED"), {}, {})),
+                ),
+                (
+                    "goal-c",
+                    synthetic_args(exe, root / "c.json"),
+                    synthetic_plan(({}, {}, {})),
+                ),
+            ]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                code = native_lifecycle.main_native_acceptance_suite(runs, keep_going=True)
+            observed = statuses_and_reasons(root, ("a", "b", "c"))
+
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            observed,
+            [("PASS", None), ("FAIL", "FIRST_FAILED"), ("PASS", None)],
+        )
+
+        # FAIL then PASS without keep_going: the later goal never runs, so its
+        # evidence carries SKIPPED_AFTER_FAILURE.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            exe = root / "markturbo.exe"
+            exe.write_bytes(b"test executable")
+            runs = [
+                (
+                    "goal-a",
+                    synthetic_args(exe, root / "a.json"),
+                    synthetic_plan((runtime.HarnessFailure("FIRST_FAILED"), {}, {})),
+                ),
+                ("goal-b", synthetic_args(exe, root / "b.json"), synthetic_plan(({}, {}, {}))),
+            ]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                code = native_lifecycle.main_native_acceptance_suite(runs, keep_going=False)
+            observed = statuses_and_reasons(root, ("a", "b"))
+
+        self.assertEqual(code, 1)
+        self.assertEqual(observed, [("FAIL", "FIRST_FAILED"), ("FAIL", "SKIPPED_AFTER_FAILURE")])
+
+        # BLOCKED then PASS with keep_going: a goal block stops the later
+        # goals, so the stop's BLOCKED decides the run.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            exe = root / "markturbo.exe"
+            exe.write_bytes(b"test executable")
+            runs = [
+                (
+                    "goal-a",
+                    synthetic_args(exe, root / "a.json"),
+                    synthetic_plan((runtime.HarnessBlocked("SESSION_NOT_ACTIVE"), {}, {})),
+                ),
+                ("goal-b", synthetic_args(exe, root / "b.json"), synthetic_plan(({}, {}, {}))),
+            ]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                code = native_lifecycle.main_native_acceptance_suite(runs, keep_going=True)
+            observed = statuses_and_reasons(root, ("a", "b"))
+
+        self.assertEqual(code, 2)
+        self.assertEqual(
+            observed,
+            [
+                ("BLOCKED", "SESSION_NOT_ACTIVE"),
+                ("BLOCKED", "SKIPPED_AFTER_BLOCKED"),
+            ],
         )

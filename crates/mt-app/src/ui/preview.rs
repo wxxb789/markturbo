@@ -4,8 +4,9 @@
 //! Web compatibility renderer.
 //!
 //! Contract: [`column`] and [`field`] draw the rendered document — the shell
-//! places whichever the pane asks for; [`is_open`] tells the shell whether the
-//! field is showing a preview at all. [`web`] is the compatibility pane.
+//! places whichever the pane asks for; [`AppState::preview_open`] tells the
+//! shell whether the field is showing a preview at all. [`web`] is the
+//! compatibility pane.
 //!
 //! The preview body uses [`tokens::FONT_UI`], which leads with the Regular
 //! instance's legacy family so DirectWrite finds the registered face.
@@ -36,13 +37,6 @@ use crate::{
     },
     web,
 };
-
-/// Whether the selected view has a reading pane.
-pub fn is_open(state: &AppState) -> bool {
-    state
-        .active_tab()
-        .is_some_and(|tab| tab.pane.get().view() != DocumentView::Edit)
-}
 
 /// The rendered document, in the column.
 pub fn column(state: AppState, language: Language) -> impl IntoElement {

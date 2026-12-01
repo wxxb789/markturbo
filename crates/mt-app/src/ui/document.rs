@@ -32,7 +32,7 @@ use nsh_core::{
 
 use crate::{
     state::{AppState, Tab},
-    ui::{glow, motion, notices, review, revision, shell, titlebar, tokens},
+    ui::{glow, motion, notices, revision, titlebar, tokens},
 };
 
 /// How far the new text arrives from on a clean reload ("about 6 px", Goal 22
@@ -61,7 +61,7 @@ fn source_document(state: AppState, tab: Tab) -> impl IntoElement {
     let reported_focus = state.clone();
     view()
         .test_id("document")
-        .focusable(move || !shell::shows_full_preview(&focus_state))
+        .focusable(move || !focus_state.shows_full_preview())
         .element_ref(&reference)
         .on_focus(move || {
             #[cfg(test)]
@@ -120,7 +120,7 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
             return;
         }
         let instant = mounted || !focus.animated;
-        if focus.tab != camera_tab.id || !docked_surfaces(&camera_state) {
+        if focus.tab != camera_tab.id || !camera_state.docked_surfaces() {
             return;
         }
         let glide = camera_glide.clone();
@@ -157,7 +157,7 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
                 // source's ink is the room's, at the body level.
                 .text_color(tokens::palette().ink),
         )));
-        let reading = docked_surfaces(&numbers_state);
+        let reading = numbers_state.docked_surfaces();
         styles.gutter = Some(PartStyle::from(gutter_style(reading)));
         styles.line_number = Some(PartStyle::from(line_number_style(reading)));
         styles
@@ -437,18 +437,10 @@ pub fn has_document(state: &AppState) -> bool {
     state.active_tab().is_some()
 }
 
-/// Whether a surface that levels lines with its docked reading position is in
-/// the field (the review, a revision, a conflict comparison). The column shows
-/// the editor's line numbers — a reading pass's gutter — only then; the context
-/// reads a document of its own and never moves this one.
-fn docked_surfaces(state: &AppState) -> bool {
-    review::is_open(state) || revision::is_open(state) || notices::compare_is_open(state)
-}
-
 // The editor clamps scroll at zero, so centering an early line needs space
 // above the first row. Opening a field without a camera request adds no inset.
 fn inset(state: &AppState, tab: u64, visible: f32) -> f32 {
-    if visible > 0.0 && docked_surfaces(state) && state.document_focus.get().tab == tab {
+    if visible > 0.0 && state.docked_surfaces() && state.document_focus.get().tab == tab {
         visible / 2.0
     } else {
         0.0
@@ -569,7 +561,7 @@ fn line_number_style(reading: bool) -> Style {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
 
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -577,7 +569,9 @@ mod tests {
     use super::*;
     use crate::state::AppState;
     use crate::state::Pane;
+    use crate::test_vault::NoStore;
     use crate::ui::test_support::probe_file;
+    use mt_core::credentials::CredentialVault;
 
     /// The fixture the probes open; the dir travels with it so it outlives the
     /// app. Sixty lines with a sentinel near the top, a heading and inline code
@@ -1580,6 +1574,58 @@ mod tests {
             stepped.contains(&heading.color),
             "the heading's words are {:?}, not 92% ink",
             heading.color
+        );
+    }
+
+    #[component]
+    fn LateEditorFocusProbe() -> impl IntoElement {
+        let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+        // new_document requests focus before its source view can mount.
+        state.new_document();
+        let mounted = signal(false);
+        view()
+            .flex_col()
+            .w(px(500.0))
+            .h(px(400.0))
+            .child(
+                view()
+                    .test_id("mount-late-editor")
+                    .h(px(40.0))
+                    .w_full()
+                    .focusable(false)
+                    .on_press(move || mounted.set(true)),
+            )
+            .child(when(move || mounted.get(), move || column(state.clone())))
+    }
+
+    #[test]
+    fn a_source_editor_that_mounts_after_the_retry_budget_takes_requested_focus() {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LateEditorFocusProbe>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        config.environment.os = nsh_core::platform::Os::Windows;
+        let mut app = nsh_testing::Headless::start(config).expect("start the late-mount probe");
+        app.wait_for("id:mount-late-editor")
+            .expect("the editor is still gated");
+        app.run_for(Duration::from_millis(
+            32 * (u64::from(AppState::FOCUS_RETRY_FRAMES) + 2),
+        ))
+        .expect("let the frame retries expire before the mount");
+        assert!(!app.screen().matches("id:source-editor").unwrap());
+
+        app.press("id:mount-late-editor")
+            .expect("release the mount, without focusing a control");
+        let editor = "label:Markdown source";
+        app.wait_for(editor).expect("the editor is mounted");
+        app.press_key("x")
+            .expect("type without clicking the editor");
+        assert_eq!(
+            app.screen()
+                .input_text(editor)
+                .expect("read the mounted editor")
+                .as_deref(),
+            Some("x"),
+            "the late mount must take the keyboard after frame retries expire"
         );
     }
 }

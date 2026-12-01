@@ -545,6 +545,17 @@ Size:
 ## A46. Shared helpers between the evaluation tools (Speculative)
 
 - **Category:** 4. **Harm:** Low. **Size:** S.
+- **Outcome (2026-12-01, wave 3 lane P):** `_is_within` has one owner now: `revision_evaluation.py` calls
+  `evaluation._is_within` (the two bodies were AST-identical, and the module already imports `evaluation`),
+  so the corpus-containment rule cannot drift between the two tools. The rest of the overlap deletes no
+  code. `_created_at` reads its own module's `_safe_timestamp` and its own fault type, so sharing that body
+  alone would change which error the revision tool raises for a bad timestamp; every other same-named
+  helper (`_safe_timestamp`, `validate_evidence`, `write_evidence`, `parser`, `main`, `scaffold_evidence`,
+  `load_owner_inputs`, `evidence_from_owner_inputs`) has a different body and signature per module, and
+  `_print_json` differs (`ensure_ascii=True` in the revision tool), so a shared owner would add parameters
+  and a new module instead of deleting code. The constants already come from `evaluation` (`REPO`,
+  `CORPUS_RELATIVE`, `EXPECTED_ARTIFACT_COUNT`), and the two schemas and their validators stay per module
+  by design.
 
 ## A47. Guard choices as an enum
 

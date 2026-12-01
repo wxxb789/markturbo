@@ -77,7 +77,7 @@ use crate::{
     state::{
         AppState, OutboundConsent, OutboundItem, OutboundOrigin, RequestKind, ReviewScopeChoice,
     },
-    ui::{motion, prims, review, tokens},
+    ui::{motion, prims, review, room, tokens},
 };
 #[path = "consent_hold.rs"]
 mod consent_hold;
@@ -1059,7 +1059,7 @@ fn keyboard(state: AppState) {
         on_key_with("escape", KeyOptions::default(), {
             let state = state.clone();
             move |_| {
-                state.escape_top_layer();
+                room::escape(&state);
             }
         });
     });

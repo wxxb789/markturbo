@@ -489,7 +489,9 @@ impl AppState {
                     state.search_results.set(hits);
                     state.search_truncated.set(results.truncated);
                 }
-                Err(error) => state.notify_error(format!("Search failed: {error}")),
+                Err(error) => {
+                    state.notify_error(copy::search_failed(state.settings.get().language, &error))
+                }
             }
         });
     }

@@ -44,13 +44,10 @@ use nsh_core::{
 
 use crate::{
     i18n::{self, Key},
-    state::{
-        AppState, GUARD_CANCEL_CHOICE, GUARD_DISCARD_CHOICE, GUARD_SAVE_CHOICE, GuardKind,
-        GuardRequest, Tab,
-    },
+    state::{AppState, GuardChoice, GuardKind, GuardRequest, Tab},
     ui::{
         motion::{self, reduced_motion},
-        prims, shell,
+        prims, room, shell,
         tokens::{self, HAIRLINE, SPACE_2, SPACE_3, SPACE_4, SPACE_5},
     },
 };
@@ -393,7 +390,7 @@ fn guard_card(
                 "guard-save",
                 save_label,
                 false,
-                move || choice.get() == GUARD_SAVE_CHOICE,
+                move || choice.get() == GuardChoice::Save,
                 disabled.clone(),
                 None,
                 move || {
@@ -407,7 +404,7 @@ fn guard_card(
                 "guard-dont-save",
                 s(S::DontSave, language),
                 true,
-                move || choice.get() == GUARD_DISCARD_CHOICE,
+                move || choice.get() == GuardChoice::Discard,
                 disabled.clone(),
                 None,
                 move || {
@@ -421,7 +418,7 @@ fn guard_card(
                 "guard-cancel",
                 s(S::Cancel, language),
                 false,
-                move || choice.get() == GUARD_CANCEL_CHOICE,
+                move || choice.get() == GuardChoice::Cancel,
                 disabled.clone(),
                 Some(&cancel_ref),
                 move || {
@@ -437,7 +434,7 @@ fn guard_card(
                 "guard-reload",
                 s(S::ReloadAction, language),
                 false,
-                move || choice.get() == 0,
+                move || choice.get() == GuardChoice::Confirm,
                 disabled.clone(),
                 None,
                 move || reload_state.guard_reload(id),
@@ -447,7 +444,7 @@ fn guard_card(
                 "guard-cancel",
                 s(S::Cancel, language),
                 false,
-                move || choice.get() == 1,
+                move || choice.get() == GuardChoice::Cancel,
                 disabled.clone(),
                 Some(&cancel_ref),
                 move || cancel_state.guard_cancel(),
@@ -459,7 +456,7 @@ fn guard_card(
                 "guard-overwrite",
                 s(S::OverwriteAction, language),
                 true,
-                move || choice.get() == 0,
+                move || choice.get() == GuardChoice::Confirm,
                 disabled.clone(),
                 None,
                 move || overwrite_state.guard_overwrite(id),
@@ -469,7 +466,7 @@ fn guard_card(
                 "guard-cancel",
                 s(S::Cancel, language),
                 false,
-                move || choice.get() == 1,
+                move || choice.get() == GuardChoice::Cancel,
                 disabled.clone(),
                 Some(&cancel_ref),
                 move || cancel_state.guard_cancel(),
@@ -536,7 +533,7 @@ fn bind_guard_keys(state: &AppState) {
             ..KeyOptions::default()
         },
         move |_| {
-            escape.escape_top_layer();
+            room::escape(&escape);
         },
     );
     for (key, activate) in [

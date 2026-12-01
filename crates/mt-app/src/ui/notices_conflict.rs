@@ -179,13 +179,6 @@ fn compare_open(state: &AppState) -> Option<Tab> {
     (asked && disk_text(state, &tab).is_some()).then_some(tab)
 }
 
-/// Whether a conflict comparison is on screen — the column's lines are being
-/// levelled against the disk version, so `ui::document` treats it as a docked
-/// reading surface (its camera, its inset, its line numbers).
-pub fn compare_is_open(state: &AppState) -> bool {
-    compare_open(state).is_some()
-}
-
 fn compare_action(
     state: &AppState,
     language: Language,
@@ -242,7 +235,7 @@ fn toggle_compare(state: &AppState) {
     // again the marker may still name this tab (from the conflict before), and
     // pressing Compare must open the comparison, not close nothing.
     if compare_open(state).is_some() {
-        close_compare(state);
+        state.close_compare();
         return;
     }
     if let Err(error) = state.refresh_conflict_disk(&tab) {
@@ -273,11 +266,6 @@ fn disk_text(state: &AppState, tab: &Tab) -> Option<String> {
         .into_iter()
         .find(|(id, ..)| *id == tab.id)
         .map(|(_, text, _)| text)
-}
-
-pub(crate) fn close_compare(state: &AppState) {
-    state.conflict_compare.set(None);
-    state.focus_editor();
 }
 
 /// Walk to the next (`delta` +1) or previous (−1) difference, wrapping.
@@ -566,7 +554,7 @@ fn bind_compare_keys(state: &AppState) {
             ..KeyOptions::default()
         },
         move |_| {
-            escape.escape_top_layer();
+            room::escape(&escape);
         },
     );
 }

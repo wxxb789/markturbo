@@ -2,7 +2,107 @@
 
 use super::*;
 
+/// Which surface the field is showing. Exactly one at a time; the order below
+/// is the order of precedence, and a revision outranks the review that
+/// produced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldSurface {
+    /// Nothing: the room is calm and the field is open space.
+    None,
+    /// A proposal to accept or reject (revision).
+    Revision,
+    /// A review: loading, questions, findings, stale, diagnostics.
+    Review,
+    /// The Effective Agent Context.
+    Context,
+    /// The rendered document, in Split or Preview.
+    Preview,
+}
+
 impl AppState {
+    /// Whether the Revision field is showing anything: a request in flight,
+    /// a proposal, or an outcome line.
+    pub fn revision_field_open(&self) -> bool {
+        self.revision_busy()
+            || self.revision_hunks.with(|hunks| !hunks.is_empty())
+            || self.revision_status.get().is_some()
+    }
+
+    /// Whether the Review field is showing: its result belongs to the tab on
+    /// screen (or has no tab), or its preparation failed and the field
+    /// explains it.
+    pub(crate) fn review_field_open(&self) -> bool {
+        let belongs = self
+            .review_view
+            .get()
+            .is_none_or(|view| view.tab_id.is_none() || view.tab_id == self.active.get());
+        (self.review_open.get() && belongs) || self.review_unavailable.get().is_some()
+    }
+
+    /// Whether the Effective Agent Context field is open.
+    pub(crate) fn context_field_open(&self) -> bool {
+        self.context_open.get()
+    }
+
+    /// Whether the active tab shows a reading pane.
+    pub(crate) fn preview_open(&self) -> bool {
+        self.active_tab()
+            .is_some_and(|tab| tab.pane.get().view() != View::Edit)
+    }
+
+    /// Whether a conflict comparison is on screen: the comparison was asked
+    /// for *and* its disk text is there to show. The text is read when the
+    /// comparison opens and dropped when a new conflict is noticed, so an old
+    /// read can never reopen, or be shown as, this conflict's disk version.
+    pub(crate) fn compare_is_open(&self) -> bool {
+        let Some(tab) = self.active_tab() else {
+            return false;
+        };
+        if !tab.conflict.get() || self.conflict_compare.get() != Some(tab.id) {
+            return false;
+        }
+        self.conflict_disks
+            .get()
+            .into_iter()
+            .any(|(id, ..)| id == tab.id)
+    }
+
+    /// What the field shows for this state.
+    pub(crate) fn surface(&self) -> FieldSurface {
+        if self.revision_field_open() {
+            FieldSurface::Revision
+        } else if self.review_field_open() {
+            FieldSurface::Review
+        } else if self.context_field_open() {
+            FieldSurface::Context
+        } else if self.preview_open() {
+            FieldSurface::Preview
+        } else {
+            FieldSurface::None
+        }
+    }
+
+    /// Whether the full-preview screen owns the document area.
+    pub(crate) fn shows_full_preview(&self) -> bool {
+        self.surface() == FieldSurface::Preview && self.active_view() == View::Preview
+    }
+
+    /// Whether a surface that levels lines with its docked reading position
+    /// is in the field (the review, a revision, a conflict comparison). The
+    /// column shows the editor's line numbers — a reading pass's gutter —
+    /// only then; the context reads a document of its own and never moves
+    /// this one.
+    pub(crate) fn docked_surfaces(&self) -> bool {
+        self.review_field_open() || self.revision_field_open() || self.compare_is_open()
+    }
+
+    /// Close the conflict comparison and hand the keyboard back to the
+    /// editor.
+    pub(crate) fn close_compare(&self) {
+        self.conflict_compare.set(None);
+        self.focus_editor();
+    }
+
     pub fn set_pane(&self, id: u64, pane: Pane) {
         if let Some(tab) = self
             .tabs
@@ -46,8 +146,8 @@ impl AppState {
         let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
     }
 
-    pub(crate) fn toggle_sidebar(&self, layout: Layout) {
-        if layout.field_overlays() {
+    pub(crate) fn toggle_sidebar(&self, field_overlays: bool) {
+        if field_overlays {
             self.sidebar_overlay.update(|open| *open = !*open);
         } else {
             self.sidebar_overlay.set(false);
