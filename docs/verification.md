@@ -181,9 +181,22 @@ How nsh 0.7.1 exposes views to UIA, and so how the harnesses select them:
   clipboard and accepts only text that differs from it, so a dropped copy
   leaves a value the read rejects even when the Remote Desktop clipboard relay
   moves the change count without copying, and a copy still missing after
-  300 ms is asked for once more. The run saves the user's text clipboard once
-  and restores it once at its end. Selection and Review use the editor's own
-  keys (Ctrl+A, Ctrl+Enter).
+  300 ms is asked for once more. Every clipboard write is read back only after
+  the change count has been still for 150 ms (capped at 2 s), and a count that
+  is unsettled before the read, moves across it, or has passed the deadline is
+  a failed attempt, never the value a relay had exposed mid-round; a read that
+  transiently fails with `CLIPBOARD_TEXT_READ_FAILED` (advertised text, briefly
+  no data) is one too; a write the relay replaces or empties is rewritten, at
+  most four attempts within one 5 s deadline that also caps every clipboard
+  open, before the read blocks as `CLIPBOARD_TEXT_READ_FAILED`; the rewrites
+  are counted as `clipboard_retries`. The run saves the user's text clipboard
+  once, accepting a read only when the change count held still across it before
+  the deadline, retrying an empty read the same way, and restores it once at
+  its end through the same verified write; a restore the relay replaces reports
+  `CLIPBOARD_RESTORE_FAILED`. A snapshot the run could not read under those
+  rules blocks it before any case as `CLIPBOARD_SNAPSHOT_UNKNOWN` and writes
+  nothing to the clipboard. Selection and Review use the editor's own keys
+  (Ctrl+A, Ctrl+Enter).
 - UIA Invoke is one tap. The consent card's `consent-send` sends only after a
   held press, so the harnesses hold the real pointer past the control's 900 ms
   threshold; an Invoke is never consent.
@@ -385,7 +398,8 @@ bounded by the outer deadline and at most 2 s; an editor-text duration ends
 when the matching copy was requested, not after the harness's clipboard
 retries. Each goal's evidence `metrics` records every phase's wall time
 (`phase_timings`) and the content-free counters `editor_reads`,
-`copy_resends`, `foreground_recoveries` and `uia_queries`. Goal thresholds (the 10 000 ms recovery checkpoint, the consent hold,
+`copy_resends`, `clipboard_retries`, `foreground_recoveries` and
+`uia_queries`. Goal thresholds (the 10 000 ms recovery checkpoint, the consent hold,
 the 15 s default UI timeout, exact bytes) are unchanged.
 
 Goal 09's release-build screenshot matrix is produced by:
