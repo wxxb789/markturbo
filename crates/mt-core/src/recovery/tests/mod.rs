@@ -402,6 +402,22 @@ fn rewrite_record_json(
     fs::write(store.record_path(key), ciphertext).unwrap();
 }
 
+/// Whether any object in `value` carries a key satisfying `predicate`, however
+/// deep. Record checks walk the parsed document instead of scanning its
+/// serialized text, so user text that spells a field name cannot decide the
+/// answer.
+fn contains_key_where(value: &serde_json::Value, predicate: &impl Fn(&str) -> bool) -> bool {
+    match value {
+        serde_json::Value::Object(object) => object
+            .iter()
+            .any(|(key, value)| predicate(key) || contains_key_where(value, predicate)),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .any(|value| contains_key_where(value, predicate)),
+        _ => false,
+    }
+}
+
 fn write_record_at(store: &RecoveryStore, checkpoint: &RecoveryCheckpoint, at: SystemTime) {
     let disk = DiskRecord::from_checkpoint(checkpoint, at).unwrap();
     let plaintext = serde_json::to_vec(&disk).unwrap();
