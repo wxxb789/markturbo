@@ -549,15 +549,15 @@ class Goal03Harness(BaseNativeHarness):
         """Wait for the app's own return of the keyboard to the main window
         and report how many milliseconds it took. Activating here would hide
         the behaviour under test. A desktop with no foreground window at all
-        (a minimized Remote Desktop client) cannot return the keyboard; the
-        run asks the operator once and blocks instead of failing the app."""
+        (a minimized Remote Desktop client) cannot prove the app's return, so
+        the run blocks at the loss instead of counting a window restored by
+        the operator, or one that returns later, as the app's own work."""
         started = self.clock()
 
         def returned() -> bool:
             foreground = self.win32.foreground_window()
             if foreground == 0:
-                self.win32.wait_foreground_recovery()
-                return False
+                raise HarnessBlocked("FOREGROUND_PERMISSION_DENIED")
             return foreground == app.hwnd
 
         wait_until(

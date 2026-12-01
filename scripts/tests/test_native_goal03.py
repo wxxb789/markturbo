@@ -766,7 +766,6 @@ class SaveAsPickerTests(unittest.TestCase):
         combos: dict[int, mock.Mock | None],
         buttons: dict[tuple[int, str], mock.Mock] | None = None,
         foreground: int | None = None,
-        recovery: bool = False,
     ) -> tuple[HARNESS.Goal03Harness, list[tuple[int, int | None]]]:
         harness = object.__new__(HARNESS.Goal03Harness)
         harness.ui_timeout = 0.05
@@ -790,10 +789,6 @@ class SaveAsPickerTests(unittest.TestCase):
 
             def wait_foreground_recovery(self) -> None:
                 self.recovery_requests += 1
-                if not recovery:
-                    raise runtime.HarnessBlocked("FOREGROUND_PERMISSION_DENIED")
-                nonlocal expected_foreground
-                expected_foreground = cls.MAIN
 
             def require_foreground(self, hwnd: int, timeout: float) -> None:
                 self.foreground_requests.append(hwnd)
@@ -921,15 +916,33 @@ class SaveAsPickerTests(unittest.TestCase):
             )
 
         self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
-        self.assertEqual(harness.win32.recovery_requests, 1)
+        self.assertEqual(harness.win32.recovery_requests, 0)
         self.assertEqual(harness.win32.activations, [])
         self.assertEqual(harness.win32.foreground_requests, [])
 
-    def test_a_recovered_desktop_still_waits_for_the_apps_focus_return(self) -> None:
-        harness, _calls = self.harness(
-            process_dialogs=[], nested={}, combos={}, foreground=0, recovery=True
-        )
+    def test_a_desktop_restored_at_one_second_still_blocks(self) -> None:
         now = {"value": 0.0}
+        main = self.MAIN
+
+        class Win32:
+            def __init__(self) -> None:
+                self.recovery_requests = 0
+
+            def task_dialogs(
+                self, _process_id: int, _owner_hwnd: int | None = None
+            ) -> list[int]:
+                return []
+
+            def foreground_window(self) -> int:
+                return main if now["value"] >= 1.0 else 0
+
+            def wait_foreground_recovery(self) -> None:
+                self.recovery_requests += 1
+                now["value"] = max(now["value"], 1.0)
+
+        harness = object.__new__(HARNESS.Goal03Harness)
+        harness.ui_timeout = 15.0
+        harness.win32 = Win32()
         harness.clock = lambda: now["value"]
 
         def sleep(seconds: float) -> None:
@@ -937,14 +950,53 @@ class SaveAsPickerTests(unittest.TestCase):
 
         harness.sleep = sleep
 
-        returned_ms = harness.wait_file_dialog_closed(
-            self.app(), self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
-        )
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            harness.wait_file_dialog_closed(
+                self.app(), self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
+            )
 
-        self.assertEqual(returned_ms, 25.0)
-        self.assertEqual(harness.win32.recovery_requests, 1)
-        self.assertEqual(harness.win32.activations, [])
-        self.assertEqual(harness.win32.foreground_requests, [])
+        self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
+        self.assertEqual(now["value"], 0.0)
+        self.assertEqual(harness.win32.recovery_requests, 0)
+
+    def test_a_desktop_lost_past_the_wait_blocks_without_the_focus_timeout(self) -> None:
+        now = {"value": 0.0}
+        main = self.MAIN
+
+        class Win32:
+            def __init__(self) -> None:
+                self.recovery_requests = 0
+
+            def task_dialogs(
+                self, _process_id: int, _owner_hwnd: int | None = None
+            ) -> list[int]:
+                return []
+
+            def foreground_window(self) -> int:
+                return main if now["value"] >= 20.0 else 0
+
+            def wait_foreground_recovery(self) -> None:
+                self.recovery_requests += 1
+                now["value"] = max(now["value"], 20.0)
+
+        harness = object.__new__(HARNESS.Goal03Harness)
+        harness.ui_timeout = 15.0
+        harness.win32 = Win32()
+        harness.clock = lambda: now["value"]
+
+        def sleep(seconds: float) -> None:
+            now["value"] += seconds
+
+        harness.sleep = sleep
+
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            harness.wait_file_dialog_closed(
+                self.app(), self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
+            )
+
+        self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
+        self.assertEqual(now["value"], 0.0)
+        self.assertEqual(harness.win32.recovery_requests, 0)
 
     def test_the_shortcut_is_sent_only_after_the_foreground_returns(self) -> None:
         events: list[tuple[object, ...]] = []

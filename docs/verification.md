@@ -296,7 +296,8 @@ the app only where the behaviour itself needs a restart.
   (CF_UNICODETEXT with CJK and a surrogate-pair emoji), `OVERWRITE_NO` (the
   native dialog's No, then the picker's Escape: the cancel proof; after each
   picker close the app's own return of the keyboard to the main window is
-  waited for without activating and recorded as `picker_focus_return_ms`, and
+  waited for without activating and recorded as `picker_focus_return_ms`; a
+  desktop that loses its foreground during that wait BLOCKs at once, and
   the destination stays unchanged), `OVERWRITE_YES` (Yes writes the pasted bytes,
   then the `title-file` Button reads `Show agent context for <name>`),
   `SUBSEQUENT_SAVE` (a typed edit
