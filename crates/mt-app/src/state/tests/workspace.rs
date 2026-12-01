@@ -7,7 +7,7 @@ fn OpenFolderProbe() -> impl IntoElement {
     let directory = tempfile::tempdir().expect("the folder fixture");
     std::fs::write(directory.path().join("plan.md"), "# Plan\n").expect("write the file");
     let path = directory.keep();
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     state.open_folder(path);
     let opening = state.status.get_untracked().text.to_string();
     let watched = state.clone();

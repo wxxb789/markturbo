@@ -1695,11 +1695,17 @@ mod tests {
         app.wait_for("text:selected:1")
             .expect("the selection recorded");
 
-        // Refresh re-resolves the same chain: the included source still
-        // resolves, so the choice survives instead of being wiped.
+        // Refresh re-resolves the chain after the root instructions changed
+        // on disk: the included source still resolves, so the choice
+        // survives instead of being wiped.
+        std::fs::write(
+            fixture.root.join("AGENTS.md"),
+            "Project rules.\nMore rules.\n",
+        )
+        .expect("the root instructions change");
         app.press("label:Refresh").expect("refresh the chain");
-        app.wait(Duration::from_millis(300))
-            .expect("let the resolution land");
+        app.wait_for("text:Applies from the repository root · 27 B")
+            .expect("the refreshed chain resolved the new bytes");
         assert!(
             app.shows("selected:1"),
             "the inclusion survives a Refresh: {:?}",

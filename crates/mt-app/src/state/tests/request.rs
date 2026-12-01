@@ -7,7 +7,7 @@ static REQUEST_OUTCOMES: std::sync::Mutex<Option<Vec<bool>>> = std::sync::Mutex:
 
 #[component]
 fn RequestSlotProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     let mut out = Vec::new();
 
     // A ticket is superseded by the next mint, and nothing else.

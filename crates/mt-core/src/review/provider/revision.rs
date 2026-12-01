@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::model::{
-    AgentSkillRequest, ConsentCapability, ConsentError, ModelOperation, ModelRequestDisclosure,
-    OutboundScope, Provider, RequestAuthorization, RevisionDisclosureDetails,
-    RevisionRequestBinding,
+    AgentSkillRequest, ConsentCapability, ConsentError, ModelCallError, ModelCallFailure,
+    ModelFailureKind, ModelOperation, ModelRequestDisclosure, OutboundScope, Provider,
+    RequestAuthorization, RevisionDisclosureDetails, RevisionRequestBinding,
 };
 use crate::review as doc_review;
 use crate::review::ByteRange;
@@ -192,15 +192,20 @@ impl RevisionError {
             Self::ConsentRejected => "consent_rejected",
             Self::ConsentConsumed => "consent_consumed",
             Self::ConsentMismatch => "consent_mismatch",
-            Self::Cancelled => "cancelled",
-            Self::Timeout => "timeout",
-            Self::TransportUnavailable => "transport_unavailable",
-            Self::RequestFailed { .. } => "request_failed",
-            Self::MissingResponseText => "missing_response_text",
+            Self::Call(error) => error.code(),
             Self::RequestTooLarge => "request_too_large",
-            Self::ResponseTooLarge => "response_too_large",
             Self::MalformedResponse => "malformed_response",
             Self::ProposalRejected => "proposal_rejected",
+        }
+    }
+}
+
+impl ModelCallFailure for RevisionError {
+    fn failure_kind(&self) -> Option<ModelFailureKind> {
+        match self {
+            Self::MalformedResponse => Some(ModelFailureKind::Provider),
+            Self::Call(error) => error.failure_kind(),
+            _ => None,
         }
     }
 }
@@ -218,15 +223,21 @@ impl fmt::Display for RevisionError {
             Self::ConsentRejected => "Revision consent was rejected",
             Self::ConsentConsumed => "Revision consent was already consumed",
             Self::ConsentMismatch => "Revision consent does not match the current disclosure",
-            Self::Cancelled => "Revision request was cancelled",
-            Self::Timeout => "Revision request timed out",
-            Self::TransportUnavailable => "Revision transport could not start",
-            Self::RequestFailed { hint } => {
-                return write!(formatter, "Revision provider request failed; {hint}");
-            }
-            Self::MissingResponseText => "Revision provider returned no response text",
+            Self::Call(error) => match error {
+                ModelCallError::Cancelled => "Revision request was cancelled",
+                ModelCallError::Timeout => "Revision request timed out",
+                ModelCallError::TransportUnavailable => "Revision transport could not start",
+                ModelCallError::RequestFailed { hint } => {
+                    return write!(formatter, "Revision provider request failed; {hint}");
+                }
+                ModelCallError::MissingResponseText => {
+                    "Revision provider returned no response text"
+                }
+                ModelCallError::ResponseTooLarge { .. } => {
+                    "Revision provider response exceeded its bound"
+                }
+            },
             Self::RequestTooLarge => "Revision request exceeded its bound",
-            Self::ResponseTooLarge => "Revision provider response exceeded its bound",
             Self::MalformedResponse => "Revision provider response did not match revision-v1",
             Self::ProposalRejected => "Revision proposal was rejected by local validation",
         };
@@ -537,7 +548,7 @@ impl PreparedRevisionRequest {
         }
         if cancelled.load(Ordering::Acquire) {
             return Err(RevisionExecutionError::new(
-                RevisionError::Cancelled,
+                RevisionError::Call(ModelCallError::Cancelled),
                 answers,
             ));
         }
@@ -552,7 +563,7 @@ impl PreparedRevisionRequest {
                 timeout,
             );
             return Err(RevisionExecutionError::with_payload(
-                RevisionError::TransportUnavailable,
+                RevisionError::Call(ModelCallError::TransportUnavailable),
                 answers,
                 payload,
             ));
@@ -561,7 +572,7 @@ impl PreparedRevisionRequest {
         {
             let model = prepared.into_model().map_err(|_| {
                 RevisionExecutionError::with_payload(
-                    RevisionError::TransportUnavailable,
+                    RevisionError::Call(ModelCallError::TransportUnavailable),
                     answers.clone(),
                     payload.clone(),
                 )
@@ -1274,12 +1285,20 @@ struct RecordedRevisionTransport {
 #[cfg(feature = "model-transport")]
 fn revision_exchange_error(error: ExchangeError) -> RevisionError {
     match error {
-        ExchangeError::Cancelled => RevisionError::Cancelled,
-        ExchangeError::Timeout => RevisionError::Timeout,
-        ExchangeError::TransportUnavailable => RevisionError::TransportUnavailable,
-        ExchangeError::RequestFailed { hint } => RevisionError::RequestFailed { hint },
-        ExchangeError::MissingResponseText => RevisionError::MissingResponseText,
-        ExchangeError::ResponseTooLarge { .. } => RevisionError::ResponseTooLarge,
+        ExchangeError::Cancelled => RevisionError::Call(ModelCallError::Cancelled),
+        ExchangeError::Timeout => RevisionError::Call(ModelCallError::Timeout),
+        ExchangeError::TransportUnavailable => {
+            RevisionError::Call(ModelCallError::TransportUnavailable)
+        }
+        ExchangeError::RequestFailed { hint } => {
+            RevisionError::Call(ModelCallError::RequestFailed { hint })
+        }
+        ExchangeError::MissingResponseText => {
+            RevisionError::Call(ModelCallError::MissingResponseText)
+        }
+        ExchangeError::ResponseTooLarge { byte_size, limit } => {
+            RevisionError::Call(ModelCallError::ResponseTooLarge { byte_size, limit })
+        }
         ExchangeError::MalformedResponse => RevisionError::MalformedResponse,
     }
 }
@@ -1298,7 +1317,7 @@ fn execute_revision(
 ) -> Result<RecordedRevisionTransport, RevisionExecutionError> {
     if cancelled.load(Ordering::Acquire) {
         return Err(RevisionExecutionError::with_payload(
-            RevisionError::Cancelled,
+            RevisionError::Call(ModelCallError::Cancelled),
             answers.clone(),
             user_payload.to_owned(),
         ));
@@ -1326,7 +1345,10 @@ fn execute_revision(
         )
         .map_err(|error| {
             let revision_error = revision_exchange_error(error);
-            if revision_error == RevisionError::ResponseTooLarge {
+            if matches!(
+                revision_error,
+                RevisionError::Call(ModelCallError::ResponseTooLarge { .. })
+            ) {
                 RevisionExecutionError::new(revision_error, answers.clone())
             } else {
                 RevisionExecutionError::with_payload(
@@ -1338,7 +1360,7 @@ fn execute_revision(
         })?;
     if cancelled.load(Ordering::Acquire) {
         return Err(RevisionExecutionError::with_payload(
-            RevisionError::Cancelled,
+            RevisionError::Call(ModelCallError::Cancelled),
             answers.clone(),
             user_payload.to_owned(),
         ));
@@ -2017,7 +2039,13 @@ mod tests {
             )
             .unwrap_err();
 
-        assert_eq!(error.error(), RevisionError::ResponseTooLarge);
+        assert_eq!(
+            error.error(),
+            RevisionError::Call(ModelCallError::ResponseTooLarge {
+                byte_size: REVISION_MAX_DECODED_RESPONSE_BYTES + 1,
+                limit: REVISION_MAX_DECODED_RESPONSE_BYTES,
+            })
+        );
         assert_eq!(error.answers(), &answers);
         assert!(error.user_payload().is_none());
         assert!(error.raw_model_response().is_none());
@@ -2050,7 +2078,7 @@ mod tests {
                 )
                 .unwrap_err();
 
-            let RevisionError::RequestFailed { hint } = error.error() else {
+            let RevisionError::Call(ModelCallError::RequestFailed { hint }) = error.error() else {
                 panic!("{status}: expected RequestFailed, got {:?}", error.error());
             };
             assert!(hint.contains(expected), "{status}: {hint}");
@@ -2476,5 +2504,59 @@ mod tests {
         );
         assert!(schema["properties"].get("groups").is_none());
         assert!(schema["properties"].get("question_coverage").is_none());
+    }
+
+    #[test]
+    fn every_shared_delivery_kind_keeps_its_revision_copy_and_code() {
+        for (error, code, expected) in [
+            (
+                ModelCallError::Cancelled,
+                "cancelled",
+                "Revision request was cancelled",
+            ),
+            (
+                ModelCallError::Timeout,
+                "timeout",
+                "Revision request timed out",
+            ),
+            (
+                ModelCallError::TransportUnavailable,
+                "transport_unavailable",
+                "Revision transport could not start",
+            ),
+            (
+                ModelCallError::RequestFailed {
+                    hint: "the endpoint rejected the request",
+                },
+                "request_failed",
+                "Revision provider request failed; the endpoint rejected the request",
+            ),
+            (
+                ModelCallError::MissingResponseText,
+                "missing_response_text",
+                "Revision provider returned no response text",
+            ),
+            (
+                ModelCallError::ResponseTooLarge {
+                    byte_size: 10,
+                    limit: 4,
+                },
+                "response_too_large",
+                "Revision provider response exceeded its bound",
+            ),
+        ] {
+            let error = RevisionError::Call(error);
+            assert_eq!(error.to_string(), expected);
+            assert_eq!(error.code(), code);
+        }
+        assert_eq!(RevisionError::RequestTooLarge.code(), "request_too_large");
+        assert_eq!(
+            RevisionError::MalformedResponse.code(),
+            "malformed_response"
+        );
+        assert_eq!(
+            RevisionError::MalformedResponse.to_string(),
+            "Revision provider response did not match revision-v1"
+        );
     }
 }

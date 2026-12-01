@@ -3,6 +3,17 @@
 
 use super::*;
 
+/// One classifier for every model-call failure the app records: the kind
+/// comes from the error itself, so Review, Revision and Translation cannot
+/// drift apart here.
+pub(super) fn model_failure_event(error: &(impl ModelCallFailure + ?Sized)) -> Option<UsageEvent> {
+    match error.failure_kind() {
+        Some(ModelFailureKind::Credential) => Some(UsageEvent::CredentialFailure),
+        Some(ModelFailureKind::Provider) => Some(UsageEvent::ProviderFailure),
+        None => None,
+    }
+}
+
 impl AppState {
     pub(super) fn record_first_launch(&self) {
         if !self.usage.borrow().enabled() || FIRST_LAUNCH_CHECKED.swap(true, Ordering::Relaxed) {
@@ -377,45 +388,9 @@ impl AppState {
         });
     }
 
-    pub(super) fn record_review_failure(&self, error: &ReviewError) {
-        match error {
-            ReviewError::CredentialAccess { .. }
-            | ReviewError::MissingCredential { .. }
-            | ReviewError::NoAvailableCredential => {
-                self.record_usage(UsageEvent::CredentialFailure)
-            }
-            ReviewError::UnsupportedConfiguredProvider
-            | ReviewError::InvalidEndpoint { .. }
-            | ReviewError::Timeout { .. }
-            | ReviewError::TransportUnavailable { .. }
-            | ReviewError::RequestFailed { .. }
-            | ReviewError::MissingResponseText { .. }
-            | ReviewError::ResponseTooLarge { .. }
-            | ReviewError::MalformedResponse { .. } => {
-                self.record_usage(UsageEvent::ProviderFailure)
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn record_translation_failure(&self, error: &TranslationError) {
-        match error {
-            TranslationError::CredentialAccess { .. }
-            | TranslationError::MissingCredential { .. }
-            | TranslationError::NoAvailableCredential => {
-                self.record_usage(UsageEvent::CredentialFailure)
-            }
-            TranslationError::UnsupportedConfiguredProvider
-            | TranslationError::InvalidEndpoint { .. }
-            | TranslationError::Timeout { .. }
-            | TranslationError::ResponseTooLarge { .. }
-            | TranslationError::TransportUnavailable { .. }
-            | TranslationError::RequestFailed { .. }
-            | TranslationError::MissingResponseText { .. }
-            | TranslationError::InvalidTranslationResponse { .. } => {
-                self.record_usage(UsageEvent::ProviderFailure)
-            }
-            _ => {}
+    pub(super) fn record_model_failure(&self, error: &(impl ModelCallFailure + ?Sized)) {
+        if let Some(event) = model_failure_event(error) {
+            self.record_usage(event);
         }
     }
 }

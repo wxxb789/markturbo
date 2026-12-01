@@ -121,7 +121,7 @@ static USAGE_CAPTURE_FAILURE: std::sync::Mutex<Option<(bool, String, bool)>> =
 
 #[component]
 fn UsageCaptureFailureProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     let directory = tempfile::tempdir().expect("a temp dir");
     let data = directory.path().join("data");
     // A directory named `usage.json`: every read of the store fails.

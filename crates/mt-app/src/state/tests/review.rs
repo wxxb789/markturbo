@@ -6,7 +6,7 @@ static REVIEW_PRESERVATION: std::sync::Mutex<Option<(bool, bool)>> = std::sync::
 
 #[component]
 fn ReviewPreservationProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     state.new_document();
     let kept = ReviewView {
         status: "kept".to_owned(),
@@ -55,7 +55,7 @@ static SESSION_PRESERVATION: std::sync::Mutex<Option<SessionOutcome>> = std::syn
 
 #[component]
 fn ReviewSessionProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     state.new_document();
     let tab = state.active_tab().expect("the tab");
     tab.text.set(SharedString::from(SOURCE));
@@ -206,7 +206,7 @@ static PREPARE_SNAPSHOT: std::sync::Mutex<Option<(bool, bool)>> = std::sync::Mut
 
 #[component]
 fn PrepareSnapshotProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    let state = state_with_test_vault();
     configure_endpoint(&state);
     state
         .store_session_credential("probe-key")
