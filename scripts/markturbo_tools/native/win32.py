@@ -1287,9 +1287,9 @@ def read_clipboard_text_settled(
     show an empty clipboard, so an empty read is retried the same way, and a
     clipboard that truly holds no text is not an error. An unsettled change
     count is a failed attempt that reads nothing, so the snapshot never keeps
-    the relay's intermediate text; None answers only when the final attempt
-    settled and read no text, and any other end of the loop is
-    `CLIPBOARD_SNAPSHOT_UNKNOWN`, never an empty clipboard.
+    the relay's intermediate text; None answers only when a settled read
+    landed before the deadline and found no text, and any other end of the
+    loop is `CLIPBOARD_SNAPSHOT_UNKNOWN`, never an empty clipboard.
     """
     deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
     snapshot: str | None | ClipboardSnapshotUnknown = CLIPBOARD_SNAPSHOT_UNKNOWN
@@ -1306,6 +1306,7 @@ def read_clipboard_text_settled(
         if snapshot is not None:
             return snapshot
         if clock() >= deadline:
+            snapshot = CLIPBOARD_SNAPSHOT_UNKNOWN
             break
     return snapshot
 

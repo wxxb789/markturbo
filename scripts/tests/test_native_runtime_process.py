@@ -1065,6 +1065,21 @@ class ClipboardSettlementTests(unittest.TestCase):
         self.assertIs(value, native_win32.CLIPBOARD_SNAPSHOT_UNKNOWN)
         self.assertEqual(len(reads), 1)
 
+    def test_a_transiently_empty_read_at_the_deadline_reads_as_unknown(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        reads: list[object] = []
+
+        def read(timeout: float | None = None) -> None:
+            reads.append(timeout)
+            now[0] = native_win32.CLIPBOARD_VERIFY_TIMEOUT_SECONDS + 0.02
+
+        value = native_win32.read_clipboard_text_settled(
+            read, sequence=lambda: 5, clock=clock, sleep=sleep
+        )
+
+        self.assertIs(value, native_win32.CLIPBOARD_SNAPSHOT_UNKNOWN)
+        self.assertEqual(len(reads), 1)
+
     def test_a_snapshot_that_never_settles_reads_as_unknown_not_empty(self) -> None:
         now = [0.0]
         sequence = [0]
