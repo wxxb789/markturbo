@@ -134,6 +134,15 @@
   app-side, content-free write-cause marker in test builds naming which action
   wrote the bytes.
 
+- [ ] **Native editor read-back residual (PR #101 review)** — Editor read-back
+  trusts any non-sentinel clipboard text. A Remote Desktop clipboard relay
+  that replays an earlier value after the sentinel can pass the exact-bytes
+  check when the Ctrl+C did not land. Fix direction: read the editor text
+  through an app-side, content-free test hook instead of the clipboard. The
+  editor read-back can also send its Ctrl+C after the outer deadline, or
+  report a match after it, because the sentinel write and the final read do
+  not take the remaining budget.
+
 - [ ] **nextest gate follow-ups (PR #75 review, P3)**:
   - `.config/nextest.toml` is not in the PR workflow's `rust` path filter, so a PR that changes only the nextest
     config skips the jobs that use it.
@@ -258,6 +267,14 @@
 
 ## Goal 23 residuals (owner accepted 2026-11-29)
 
+- [ ] **A non-streaming provider body is capped only after genai parses it** — Review and Translation call
+  `PreparedModel::exchange_once`, whose `response_byte_limit` is checked after genai 0.6.5's
+  `WebResponse::from_reqwest_response` has buffered `res.text()` and parsed the whole JSON; only the Revision
+  streaming path rejects an over-cap chunk as it arrives. A compatible endpoint that answers one huge non-streaming
+  JSON can therefore consume memory up to the body size before `ResponseTooLarge`. genai 0.6.5 exposes no
+  bounded-read hook (`WebClient` is a concrete struct and `AdapterDispatcher` is `pub(crate)`), so the fix needs an
+  upstream option, a fork, or a project-owned non-streaming reader that enforces the cap on the raw body read
+  before parsing.
 - [ ] `settings.toml` is still written in place, so a crash mid-write can leave a torn file. An atomic replace lost the
   file's ACL, POSIX ACL, symlink and backup semantics, and its staged copy carried the legacy plaintext key. The fix
   path: first migrate the legacy plaintext key out of `settings.toml` and stop writing it, then replace atomically

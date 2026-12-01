@@ -37,9 +37,9 @@ impl AppState {
 
     /// Escape closes at most one layer, in the contract's fixed order — the
     /// title menu, the guard or consent card, the palette, sidebar, Settings, a
-    /// request in flight, the disk comparison. Every Escape binding runs
-    /// this, so which layer closes never depends on which binding the
-    /// keymap offered the key to. Returns whether one closed.
+    /// request in flight, the disk comparison, the Agent Context field. Every
+    /// Escape binding runs this, so which layer closes never depends on which
+    /// binding the keymap offered the key to. Returns whether one closed.
     pub fn escape_top_layer(&self) -> bool {
         if self.title_menu_open.get() {
             self.close_title_menu();
@@ -88,12 +88,16 @@ impl AppState {
             self.focus_editor();
             return true;
         }
-        if self.translation_busy() {
-            self.cancel_translation_in_flight();
+        if self.translation_busy() && self.cancel_translation_in_flight() {
             return true;
         }
         if crate::ui::notices::compare_is_open(self) {
             crate::ui::notices::close_compare(self);
+            return true;
+        }
+        if self.context_open.get() {
+            self.close_context();
+            self.focus_editor();
             return true;
         }
         false

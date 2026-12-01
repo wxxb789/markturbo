@@ -1999,7 +1999,8 @@ mod tests {
         )
         .unwrap();
         let request = ReviewRequest::agent_skill(package, SourceSnapshot::default()).unwrap();
-        let expected_binding_digest: [u8; 32] = Sha256::digest(request.outbound_bytes()).into();
+        let expected_binding_digest: [u8; 32] =
+            Sha256::digest(request.outbound_bytes().expect("frame the package")).into();
         let output = review_output(ReviewScope::AgentSkillPackage);
         let answers = RevisionAnswers::empty();
         let response = revision_response(json!([

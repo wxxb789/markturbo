@@ -406,6 +406,8 @@ impl AppState {
             }
             TranslationError::UnsupportedConfiguredProvider
             | TranslationError::InvalidEndpoint { .. }
+            | TranslationError::Timeout { .. }
+            | TranslationError::ResponseTooLarge { .. }
             | TranslationError::TransportUnavailable { .. }
             | TranslationError::RequestFailed { .. }
             | TranslationError::MissingResponseText { .. }

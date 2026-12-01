@@ -187,9 +187,11 @@ pub enum OutboundScopeKind {
 
 /// Maximum source bytes accepted from one Agent Skill package file.
 ///
-/// These limits apply to source bytes before provider framing. They are kept
-/// here, next to the immutable outbound package model, so callers cannot
-/// accidentally implement a second, weaker limit in a UI or transport layer.
+/// These limits are the single owner for every 512 KiB / 4 MiB source bound:
+/// the document-domain package in [`crate::review`] and the Review provider
+/// envelope alias them instead of restating the numbers. They apply to source
+/// bytes before provider framing, so callers cannot accidentally implement a
+/// second, weaker limit in a UI or transport layer.
 pub const AGENT_SKILL_MAX_FILE_BYTES: usize = 512 * 1024;
 pub const AGENT_SKILL_MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
@@ -905,16 +907,8 @@ impl AgentSkillRequest {
         .framed_payload()
     }
 
-    pub fn metadata_only_entries(&self) -> impl Iterator<Item = &AgentSkillRequestEntry> {
-        self.entries.iter().filter(|entry| entry.is_metadata_only())
-    }
-
     pub fn inventory_payload_matches(&self) -> bool {
         self.inventory().matches_payload(&self.entries)
-    }
-
-    pub fn payload_matches_inventory(&self) -> bool {
-        self.inventory_payload_matches()
     }
 
     pub fn verify_inventory_payload(&self) -> Result<(), AgentSkillInventoryError> {
@@ -947,10 +941,6 @@ impl AgentSkillRequest {
             framed_payload_bytes,
             exact: self.inventory_payload_matches(),
         }
-    }
-
-    pub fn exact_inventory_payload_proof(&self) -> AgentSkillPayloadProof {
-        self.payload_proof()
     }
 
     pub fn disclosure(
@@ -1012,7 +1002,12 @@ impl fmt::Debug for AgentSkillRequest {
     }
 }
 
-fn normalize_relative_path(raw: &str) -> Result<String, AgentSkillInventoryError> {
+/// The single Agent Skill relative-path normalizer.
+///
+/// `review.rs` reuses it for anchor paths so the document-domain package and
+/// the outbound inventory cannot drift apart. The caller maps the error onto
+/// its own taxonomy.
+pub(crate) fn normalize_relative_path(raw: &str) -> Result<String, AgentSkillInventoryError> {
     if raw.is_empty() || raw.contains('\0') {
         return Err(AgentSkillInventoryError::InvalidRelativePath);
     }

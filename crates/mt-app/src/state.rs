@@ -51,7 +51,7 @@ use mt_core::{
     },
     settings::{Language, RecentTarget, RecentTargetKind, SettingsData, ThemePreference},
     translate::{
-        Scope, TranslationRequest,
+        Scope, TRANSLATION_REQUEST_TIMEOUT, TranslationRequest,
         provider::{PreparedTranslation, PreparedTranslationRequest, TranslationError},
     },
     usage::{ReviewDurationBucket, UsageAggregate, UsageEvent, UsageEventKind, UsageStore},

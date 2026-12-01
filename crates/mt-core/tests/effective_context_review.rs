@@ -166,7 +166,10 @@ fn selected_context_is_frozen_without_changing_document_identity() {
     assert_eq!(request.source, original.source);
     assert_eq!(request.scope, original.scope);
     assert_eq!(request.snapshot, original.snapshot);
-    assert_eq!(request.outbound_bytes(), original.outbound_bytes());
+    assert_eq!(
+        request.outbound_bytes().expect("frame the request"),
+        original.outbound_bytes().expect("frame the request")
+    );
     let selected = request.effective_agent_context.as_ref().unwrap();
     assert_eq!(
         selected.input().target,
@@ -267,7 +270,7 @@ fn disclosure_names_exact_selected_sources_and_canonical_digest() {
     let repeated = context_request(&context, &[0, 2]);
     assert_eq!(inspection, inspect_document_request(&repeated).unwrap());
     let mut canonical = b"markturbo-effective-context-review-v1\0".to_vec();
-    let source = request.outbound_bytes();
+    let source = request.outbound_bytes().expect("frame the request");
     let mut disclosed = serde_json::to_value(selected).unwrap();
     disclosed
         .as_object_mut()
@@ -533,7 +536,9 @@ fn revision_keeps_prior_context_binding_but_edits_only_the_document() {
     let binding = revision_request_binding(&request, &review, &answers).unwrap();
     assert_eq!(
         binding.source_sha256(),
-        &<[u8; 32]>::from(Sha256::digest(request.outbound_bytes()))
+        &<[u8; 32]>::from(Sha256::digest(
+            request.outbound_bytes().expect("frame the request")
+        ))
     );
     let changed = context_request(&context, &[0]);
     let changed_binding = revision_request_binding(&changed, &review, &answers).unwrap();
@@ -556,7 +561,7 @@ fn revision_keeps_prior_context_binding_but_edits_only_the_document() {
     );
     assert_eq!(
         frozen.disclosure().scope().primary_content_byte_size(),
-        request.outbound_bytes().len() as u64
+        request.outbound_bytes().expect("frame the request").len() as u64
     );
     assert_eq!(frozen.disclosure().revision_binding(), Some(&binding));
     assert!(
