@@ -402,15 +402,18 @@ fn rewrite_record_json(
     fs::write(store.record_path(key), ciphertext).unwrap();
 }
 
-/// Whether any object in `value` maps `key`, however deep. Record checks walk
-/// the parsed document instead of scanning its serialized text, so user text
-/// that spells a field name cannot decide the answer.
-fn contains_key(value: &serde_json::Value, key: &str) -> bool {
+/// Whether any object in `value` carries a key satisfying `predicate`, however
+/// deep. Record checks walk the parsed document instead of scanning its
+/// serialized text, so user text that spells a field name cannot decide the
+/// answer.
+fn contains_key_where(value: &serde_json::Value, predicate: &impl Fn(&str) -> bool) -> bool {
     match value {
-        serde_json::Value::Object(object) => {
-            object.contains_key(key) || object.values().any(|value| contains_key(value, key))
-        }
-        serde_json::Value::Array(items) => items.iter().any(|value| contains_key(value, key)),
+        serde_json::Value::Object(object) => object
+            .iter()
+            .any(|(key, value)| predicate(key) || contains_key_where(value, predicate)),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .any(|value| contains_key_where(value, predicate)),
         _ => false,
     }
 }
