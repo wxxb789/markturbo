@@ -74,7 +74,9 @@ use nsh_core::{Color, TransformKind, element::AnimatedValue, prelude::*};
 
 use crate::{
     i18n::{self, Key},
-    state::{AppState, OutboundConsent, OutboundItem, OutboundOrigin, ReviewScopeChoice},
+    state::{
+        AppState, OutboundConsent, OutboundItem, OutboundOrigin, RequestKind, ReviewScopeChoice,
+    },
     ui::{motion, prims, review, tokens},
 };
 
@@ -166,36 +168,30 @@ pub(crate) enum ConsentKind {
     Translation,
 }
 
+impl ConsentKind {
+    fn of(kind: RequestKind) -> Self {
+        match kind {
+            RequestKind::Review => Self::Review,
+            RequestKind::Revision => Self::Revision,
+            RequestKind::Translation => Self::Translation,
+        }
+    }
+}
+
 /// Whether a consent is waiting: the shell dims the room and shows the card.
 pub fn is_open(state: &AppState) -> bool {
     state.consent_open()
 }
 
 pub(crate) fn kind_of(state: &AppState) -> Option<ConsentKind> {
-    if state.review_consent.get().is_some() {
-        Some(ConsentKind::Review)
-    } else if state.revision_consent.get().is_some() {
-        Some(ConsentKind::Revision)
-    } else if state.translation_consent.get().is_some() {
-        Some(ConsentKind::Translation)
-    } else {
-        None
-    }
+    state.pending_consent_kind().map(ConsentKind::of)
 }
 
 /// [`kind_of`] without subscribing the caller: the card itself must not be
 /// rebuilt by the consent it is already drawing (a rebuild would drop the
 /// spent hold's `Sent` fade).
 fn kind_of_untracked(state: &AppState) -> Option<ConsentKind> {
-    if state.review_consent.get_untracked().is_some() {
-        Some(ConsentKind::Review)
-    } else if state.revision_consent.get_untracked().is_some() {
-        Some(ConsentKind::Revision)
-    } else if state.translation_consent.get_untracked().is_some() {
-        Some(ConsentKind::Translation)
-    } else {
-        None
-    }
+    state.pending_consent_kind_untracked().map(ConsentKind::of)
 }
 
 /// The consent the card shows.
@@ -211,22 +207,22 @@ fn waiting(state: &AppState) -> Waiting {
     match kind_of(state) {
         Some(ConsentKind::Revision) => Waiting {
             kind: ConsentKind::Revision,
-            consent: state.revision_manifest.get(),
-            fallback: state.revision_consent.get().unwrap_or_default(),
+            consent: state.pending_consent_manifest(),
+            fallback: state.pending_consent_disclosure().unwrap_or_default(),
             offers_selection: false,
             offers_context: false,
         },
         Some(ConsentKind::Translation) => Waiting {
             kind: ConsentKind::Translation,
-            consent: state.translation_manifest.get(),
-            fallback: state.translation_consent.get().unwrap_or_default(),
+            consent: state.pending_consent_manifest(),
+            fallback: state.pending_consent_disclosure().unwrap_or_default(),
             offers_selection: false,
             offers_context: false,
         },
         _ => Waiting {
             kind: ConsentKind::Review,
-            consent: state.review_manifest.get(),
-            fallback: state.review_consent.get().unwrap_or_default(),
+            consent: state.pending_consent_manifest(),
+            fallback: state.pending_consent_disclosure().unwrap_or_default(),
             offers_selection: state.review_consent_offers_selection(),
             offers_context: state.review_consent_offers_context(),
         },
@@ -2162,10 +2158,7 @@ mod tests {
     fn Harness() -> impl IntoElement {
         let focus_trace = global::<FocusTrace>();
         let state = AppState::new();
-        state
-            .review_consent
-            .set(Some(SharedString::from("disclosure text")));
-        state.review_manifest.set(Some(sample_consent()));
+        state.show_consent_for_test(RequestKind::Review, "disclosure text", sample_consent());
         let card_state = state.clone();
         let switch_state = state.clone();
         let reopen_state = state.clone();
@@ -2182,8 +2175,7 @@ mod tests {
                     .focusable(false)
                     .on_press(move |_: &PressEvent| {
                         switch_state
-                            .review_manifest
-                            .set(Some(sample_consent_without_context()));
+                            .set_consent_manifest_for_test(sample_consent_without_context());
                     })
                     .child(prims::rest("swap")),
             )
@@ -2192,7 +2184,7 @@ mod tests {
                     .test_id("harness-large")
                     .focusable(false)
                     .on_press(move |_: &PressEvent| {
-                        large_state.review_manifest.set(Some(large_consent()));
+                        large_state.set_consent_manifest_for_test(large_consent());
                     })
                     .child(prims::rest("large")),
             )
@@ -2201,10 +2193,11 @@ mod tests {
                     .test_id("harness-reopen")
                     .focusable(false)
                     .on_press(move |_: &PressEvent| {
-                        reopen_state
-                            .review_consent
-                            .set(Some(SharedString::from("disclosure text")));
-                        reopen_state.review_manifest.set(Some(sample_consent()));
+                        reopen_state.show_consent_for_test(
+                            RequestKind::Review,
+                            "disclosure text",
+                            sample_consent(),
+                        );
                     })
                     .child(prims::rest("reopen")),
             )
@@ -2213,8 +2206,13 @@ mod tests {
                 move || card(card_state.clone(), Language::English),
             ))
             .child(
-                text(move || format!("sends: {}", sends_state.status_generation.get()))
-                    .test_id("hold-sends"),
+                text(move || {
+                    format!(
+                        "sends: {}",
+                        sends_state.status_generation.latest_tracked().value()
+                    )
+                })
+                .test_id("hold-sends"),
             )
             .child(
                 view()
@@ -2236,10 +2234,11 @@ mod tests {
             .w(px(1_200.0))
             .h(px(800.0))
             .child(prims::quiet_action("reduced-open", "Open", move || {
-                open_state
-                    .review_consent
-                    .set(Some(SharedString::from("disclosure text")));
-                open_state.review_manifest.set(Some(sample_consent()));
+                open_state.show_consent_for_test(
+                    RequestKind::Review,
+                    "disclosure text",
+                    sample_consent(),
+                );
             }))
             .child(crate::ui::shell::overlay_layer(state, Language::English))
     }
@@ -2253,18 +2252,18 @@ mod tests {
             .w(px(1_200.0))
             .h(px(800.0))
             .child(prims::quiet_action("sent-fade-open", "Open", move || {
-                open_state
-                    .review_consent
-                    .set(Some(SharedString::from("disclosure text")));
-                open_state.review_manifest.set(Some(sample_consent()));
+                open_state.show_consent_for_test(
+                    RequestKind::Review,
+                    "disclosure text",
+                    sample_consent(),
+                );
             }))
             .child(
                 view()
                     .test_id("sent-fade-clear")
                     .focusable(false)
                     .on_press(move |_: &PressEvent| {
-                        clear_state.review_consent.set(None);
-                        clear_state.review_manifest.set(None);
+                        clear_state.clear_consent_for_test();
                     })
                     .child(prims::rest("clear")),
             )
@@ -2480,18 +2479,19 @@ mod tests {
     #[component]
     fn RevisionSelectionHarness() -> impl IntoElement {
         let state = AppState::new();
-        state
-            .revision_consent
-            .set(Some(SharedString::from("disclosure text")));
-        state.revision_manifest.set(Some(OutboundConsent {
-            disclosure: ModelRequestDisclosure::new(
-                ModelOperation::Revision,
-                EndpointIdentity::parse(Provider::OpenAiResponses, None).expect("endpoint"),
-                OutboundScope::selection(120),
-            ),
-            items: vec![item(OutboundOrigin::Selection, "plan.md", 120, true)],
-            stays: Vec::new(),
-        }));
+        state.show_consent_for_test(
+            RequestKind::Revision,
+            "disclosure text",
+            OutboundConsent {
+                disclosure: ModelRequestDisclosure::new(
+                    ModelOperation::Revision,
+                    EndpointIdentity::parse(Provider::OpenAiResponses, None).expect("endpoint"),
+                    OutboundScope::selection(120),
+                ),
+                items: vec![item(OutboundOrigin::Selection, "plan.md", 120, true)],
+                stays: Vec::new(),
+            },
+        );
         view()
             .w(px(1_200.0))
             .h(px(800.0))
@@ -2529,18 +2529,19 @@ mod tests {
     #[component]
     fn TranslationHarness() -> impl IntoElement {
         let state = AppState::new();
-        state
-            .translation_consent
-            .set(Some(SharedString::from("disclosure text")));
-        state.translation_manifest.set(Some(OutboundConsent {
-            disclosure: ModelRequestDisclosure::new(
-                ModelOperation::Translation,
-                EndpointIdentity::parse(Provider::OpenAiChat, None).expect("endpoint"),
-                OutboundScope::document(120),
-            ),
-            items: vec![item(OutboundOrigin::Document, "plan.md", 120, true)],
-            stays: Vec::new(),
-        }));
+        state.show_consent_for_test(
+            RequestKind::Translation,
+            "disclosure text",
+            OutboundConsent {
+                disclosure: ModelRequestDisclosure::new(
+                    ModelOperation::Translation,
+                    EndpointIdentity::parse(Provider::OpenAiChat, None).expect("endpoint"),
+                    OutboundScope::document(120),
+                ),
+                items: vec![item(OutboundOrigin::Document, "plan.md", 120, true)],
+                stays: Vec::new(),
+            },
+        );
         view()
             .w(px(1_200.0))
             .h(px(800.0))
@@ -2943,10 +2944,11 @@ mod tests {
                     .on_blur(move || background_focused.set(false))
                     .on_press(move |_: &PressEvent| {
                         presses.update(|count| *count += 1);
-                        open_state
-                            .review_consent
-                            .set(Some(SharedString::from("disclosure text")));
-                        open_state.review_manifest.set(Some(sample_consent()));
+                        open_state.show_consent_for_test(
+                            RequestKind::Review,
+                            "disclosure text",
+                            sample_consent(),
+                        );
                     })
                     .child(prims::rest("Open consent")),
             )
@@ -3131,10 +3133,7 @@ mod tests {
     #[component]
     fn KeyboardHarness() -> impl IntoElement {
         let state = AppState::new();
-        state
-            .review_consent
-            .set(Some(SharedString::from("disclosure text")));
-        state.review_manifest.set(Some(sample_consent()));
+        state.show_consent_for_test(RequestKind::Review, "disclosure text", sample_consent());
         let card_state = state.clone();
         let sends_state = state.clone();
         let reopen_state = state.clone();
@@ -3150,10 +3149,11 @@ mod tests {
                     .test_id("hold-reopen")
                     .focusable(false)
                     .on_press(move |_: &PressEvent| {
-                        reopen_state
-                            .review_consent
-                            .set(Some(SharedString::from("disclosure text")));
-                        reopen_state.review_manifest.set(Some(sample_consent()));
+                        reopen_state.show_consent_for_test(
+                            RequestKind::Review,
+                            "disclosure text",
+                            sample_consent(),
+                        );
                     })
                     .child(prims::rest("reopen")),
             )
@@ -3162,9 +3162,7 @@ mod tests {
                     .test_id("hold-swap")
                     .focusable(false)
                     .on_press(move |_: &PressEvent| {
-                        swap_state
-                            .review_manifest
-                            .set(Some(sample_consent_without_context()));
+                        swap_state.set_consent_manifest_for_test(sample_consent_without_context());
                     })
                     .child(prims::rest("swap")),
             )
@@ -3190,8 +3188,13 @@ mod tests {
                 move || card(card_state.clone(), Language::English),
             ))
             .child(
-                text(move || format!("sends: {}", sends_state.status_generation.get()))
-                    .test_id("hold-sends"),
+                text(move || {
+                    format!(
+                        "sends: {}",
+                        sends_state.status_generation.latest_tracked().value()
+                    )
+                })
+                .test_id("hold-sends"),
             )
             .child(text(move || {
                 let trace = global::<FocusTrace>();

@@ -156,9 +156,9 @@ state: the captured result and source identity, the pending consent, answer
 bindings and the live proposal. Core `review::provider` binds frozen requests
 to disclosure and one-use consent, while its private Revision implementation
 validates provider coverage and proposed edits. Each Revision request carries
-the `revision_generation` current when it was sent. Cancel, or resetting the
-Review, cancels the pending transport and advances that generation. A result
-from an older generation cannot change the field or busy flag. Cancel alone
+the ticket minted when it was sent. Cancel, or resetting the Review, cancels
+the pending transport and supersedes that ticket. A result under a superseded
+ticket cannot change the field or busy flag. Cancel alone
 keeps the original Review and its answers. A validated proposal is placed over
 the reviewed tab by a `RevisionLedger` (`state/revision_ledger.rs`); nothing is
 written until the user decides. Each Accept writes that change's replacement
@@ -238,8 +238,11 @@ useful only when removing it would spread a real rule back across its callers.
 `scripts/mt.py` is the one command entry point. `markturbo_tools/cli.py`
 dispatches canonical subcommands; `checks.py` owns the explicit portable test
 list and validation tiers. Native acceptance is never found by test discovery:
-`native/runtime.py` owns Windows preflight, UIA lookup, hash-bound case lifecycle,
-strict process close, and bounded artifact byte search. Goal 02/03/06/07 modules
+`native/runtime.py` owns the shared primitives (errors, evidence writing and
+validation, metrics, hashing and file helpers), `native/win32.py` the Windows
+preflight, process control and clipboard, `native/app.py` the UIA page object
+and `native/lifecycle.py` the hash-bound case lifecycle and strict process
+close. Goal 02/03/06/07 modules
 retain their distinct scenario, privacy, evidence, and failure policies. Goal 07's
 `native/goal07_provider.py` owns only the deterministic loopback request/response
 protocol; its per-run request count is derived from recorded case observations,

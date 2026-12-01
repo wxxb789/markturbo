@@ -4,9 +4,7 @@ use super::*;
 
 impl AppState {
     pub(super) fn reset_context(&self) {
-        self.context_generation
-            .set(self.context_generation.get().wrapping_add(1));
-        self.context_busy.set(false);
+        self.context_request.cancel();
         self.context_resolved.set(None);
         self.context_selected.set(Vec::new());
         self.context_error.set(None);
@@ -62,9 +60,7 @@ impl AppState {
             project_root_markers: vec![".git".to_owned()],
             project_trust: ProjectTrust::Unspecified,
         };
-        let generation = self.context_generation.get().wrapping_add(1);
-        self.context_generation.set(generation);
-        self.context_busy.set(true);
+        let ticket = self.context_request.begin((), None);
         self.context_error.set(None);
         let state = self.clone();
         self.spawn_task(async move {
@@ -74,10 +70,10 @@ impl AppState {
                 (resolve(&input, &skills), skills, instructions)
             })
             .await;
-            if state.context_generation.get() != generation {
+            if !state.context_request.owns(ticket) {
                 return;
             }
-            state.context_busy.set(false);
+            state.context_request.finish(ticket);
             match scanned {
                 Ok((resolved, skills, instructions)) => {
                     let retained = state.context_selected.get();
@@ -137,7 +133,7 @@ impl AppState {
     }
 
     pub fn review_with_context(&self) {
-        if self.review_busy_elsewhere.get_untracked() {
+        if self.review_busy_elsewhere() {
             self.notify_review_waiting();
             return;
         }

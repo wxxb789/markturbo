@@ -52,7 +52,7 @@ before it edits the swapped tab. Each open tab has one mounted close control
 (`rail-close`) on its row in the expanded sidebar panel (`ensure_sidebar_open`
 before counting).
 Editor text is read with the editor's Select All + Copy (see
-`runtime.EDITOR_NAME`).
+`selectors.EDITOR_NAME`).
 """
 
 from __future__ import annotations
@@ -66,33 +66,32 @@ from typing import Any
 
 from . import evidence
 from .evidence import leak_codes
+from .app import NativeHarness as BaseNativeHarness, RunningApp
+from .lifecycle import NativeRunPlan, main_native_acceptance, preflight
 from .runtime import (
     INTEGRITY_NAMES,
-    TAB_CLOSE_AUTOMATION_ID,
+    Fingerprint,
+    HarnessBlocked,
+    HarnessFailure,
+    fingerprint_text,
+    finite_nonnegative,
+    phase,
+    safe_exception_name,
+    sha256_file,
+    validate_fingerprint,
+    wait_until,
+    write_durable,
+)
+from .selectors import TAB_CLOSE_AUTOMATION_ID
+from .win32 import (
     VK_A,
     VK_CONTROL,
     VK_ESCAPE,
     VK_RETURN,
     VK_S,
     VK_W,
-    Fingerprint,
-    HarnessBlocked,
-    HarnessFailure,
-    NativeHarness as BaseNativeHarness,
-    NativeRunPlan,
-    RunningApp,
-    fingerprint_text,
-    finite_nonnegative,
     key_input,
     load_pywinauto,
-    main_native_acceptance,
-    phase,
-    preflight,
-    safe_exception_name,
-    sha256_file,
-    validate_fingerprint,
-    wait_until,
-    write_durable,
 )
 from .selectors import (
     TITLE_FILE_AUTOMATION_ID,
@@ -549,11 +548,17 @@ class Goal03Harness(BaseNativeHarness):
     def wait_picker_focus_return(self, app: Any) -> float:
         """Wait for the app's own return of the keyboard to the main window
         and report how many milliseconds it took. Activating here would hide
-        the behaviour under test."""
+        the behaviour under test. A desktop with no foreground window at all
+        (a minimized Remote Desktop client) cannot return the keyboard; the
+        run asks the operator once and blocks instead of failing the app."""
         started = self.clock()
 
         def returned() -> bool:
-            return self.win32.foreground_window() == app.hwnd
+            foreground = self.win32.foreground_window()
+            if foreground == 0:
+                self.win32.wait_foreground_recovery()
+                return False
+            return foreground == app.hwnd
 
         wait_until(
             returned,

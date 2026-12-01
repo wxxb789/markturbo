@@ -11,71 +11,27 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.markturbo_tools.native import goal03 as HARNESS
-from scripts.markturbo_tools.native import runtime
+from scripts.markturbo_tools.native import goal03 as HARNESS, selectors, win32 as native_win32
+from scripts.markturbo_tools.native import app as native_app, runtime, win32 as native_win32
 
 from ._native_support import (
-    HASH,
-    case_observations,
     fingerprint,
-    passed_evidence,
+    goal03_complete as complete,
+    goal03_evidence as valid_evidence,
     process_context,
+    sample_observation,
 )
 
-BUILD_LAUNCH_SPEC = runtime.build_launch_spec
+BUILD_LAUNCH_SPEC = native_win32.build_launch_spec
 CASE_FIRST_USE = HARNESS.CASE_FIRST_USE
 DOCUMENT_SENTINEL = HARNESS.DOCUMENT_SENTINEL
 HARNESS_FAILURE = runtime.HarnessFailure
-HAS_UNICODE_CLIPBOARD_TEXT = runtime.has_unicode_clipboard_text
+HAS_UNICODE_CLIPBOARD_TEXT = native_win32.has_unicode_clipboard_text
 REQUIRED_CASE_IDS = HARNESS.REQUIRED_CASE_IDS
 VALIDATE_EVIDENCE = HARNESS.validate_evidence
 GOAL_03_HARNESS = HARNESS.Goal03Harness
 
 
-def complete(evidence: dict, status: str) -> None:
-    runtime.complete_evidence(evidence, status, REQUIRED_CASE_IDS)
-
-
-def sample_observation() -> dict[str, int | str | dict[str, int | str]]:
-    content = b"README.md\0sample\n\0"
-    content_hash = hashlib.sha256(content).hexdigest()
-    return {
-        "sample_file_count": 1,
-        "sample_home_rows": 1,
-        "sample_manifest": fingerprint(b"README.md\0"),
-        "sample_content": {"byte_count": len(b"sample\n"), "sha256": content_hash},
-        "sample_version": content_hash[:24],
-    }
-
-
-def observations(case_id: str) -> dict:
-    original = fingerprint(b"original")
-    resaved = fingerprint(HARNESS.RESAVE_TEXT.encode("utf-8"))
-    pasted = fingerprint(HARNESS.PASTE_TEXT.encode("utf-8"))
-    return case_observations(
-        HARNESS.CASE_FLOWS[case_id],
-        welcome_recent_rows=0,
-        paste_clipboard=pasted,
-        paste_editor=pasted,
-        overwrite_no_destination_before=original,
-        overwrite_no_destination_after=original,
-        overwrite_yes_destination=pasted,
-        picker_focus_return_ms=420.0,
-        subsequent_save_destination=resaved,
-        saved_close_recent_rows=1,
-        reopen_editor=resaved,
-        reopen_recent_count=10,
-        recents_rows=5,
-        recents_disabled_rows=1,
-        recents_open_tabs=1,
-        recents_count_after_restart=10,
-        process_contexts=[process_context()] * HARNESS.LAUNCH_COUNT,
-        **sample_observation(),
-    )
-
-
-def valid_evidence() -> dict:
-    return passed_evidence(HARNESS.new_evidence(HASH), observations, complete)
 
 
 class EvidenceSchemaTests(unittest.TestCase):
@@ -694,7 +650,7 @@ class RecentControlBehaviorTests(unittest.TestCase):
 
         def open_sidebar(_app: object) -> None:
             rows.extend(
-                self.element(runtime.TAB_CLOSE_AUTOMATION_ID, 1, visible=visible)
+                self.element(selectors.TAB_CLOSE_AUTOMATION_ID, 1, visible=visible)
                 for visible in (False, True)
             )
 
@@ -810,6 +766,7 @@ class SaveAsPickerTests(unittest.TestCase):
         combos: dict[int, mock.Mock | None],
         buttons: dict[tuple[int, str], mock.Mock] | None = None,
         foreground: int | None = None,
+        recovery: bool = False,
     ) -> tuple[HARNESS.Goal03Harness, list[tuple[int, int | None]]]:
         harness = object.__new__(HARNESS.Goal03Harness)
         harness.ui_timeout = 0.05
@@ -820,6 +777,7 @@ class SaveAsPickerTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.activations: list[int] = []
                 self.foreground_requests: list[int] = []
+                self.recovery_requests = 0
 
             def task_dialogs(self, process_id: int, owner_hwnd: int | None = None) -> list[int]:
                 calls.append((process_id, owner_hwnd))
@@ -829,6 +787,13 @@ class SaveAsPickerTests(unittest.TestCase):
 
             def foreground_window(self) -> int:
                 return expected_foreground
+
+            def wait_foreground_recovery(self) -> None:
+                self.recovery_requests += 1
+                if not recovery:
+                    raise runtime.HarnessBlocked("FOREGROUND_PERMISSION_DENIED")
+                nonlocal expected_foreground
+                expected_foreground = cls.MAIN
 
             def require_foreground(self, hwnd: int, timeout: float) -> None:
                 self.foreground_requests.append(hwnd)
@@ -943,6 +908,41 @@ class SaveAsPickerTests(unittest.TestCase):
             )
 
         self.assertEqual(raised.exception.code, "PICKER_FOCUS_NOT_RETURNED")
+        self.assertEqual(harness.win32.activations, [])
+        self.assertEqual(harness.win32.foreground_requests, [])
+
+    def test_a_desktop_without_a_foreground_window_blocks_without_activating(self) -> None:
+        harness, _calls = self.harness(
+            process_dialogs=[], nested={}, combos={}, foreground=0
+        )
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            harness.wait_file_dialog_closed(
+                self.app(), self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
+            )
+
+        self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
+        self.assertEqual(harness.win32.recovery_requests, 1)
+        self.assertEqual(harness.win32.activations, [])
+        self.assertEqual(harness.win32.foreground_requests, [])
+
+    def test_a_recovered_desktop_still_waits_for_the_apps_focus_return(self) -> None:
+        harness, _calls = self.harness(
+            process_dialogs=[], nested={}, combos={}, foreground=0, recovery=True
+        )
+        now = {"value": 0.0}
+        harness.clock = lambda: now["value"]
+
+        def sleep(seconds: float) -> None:
+            now["value"] += seconds
+
+        harness.sleep = sleep
+
+        returned_ms = harness.wait_file_dialog_closed(
+            self.app(), self.PROMPT, "SAVE_AS_FILE_DIALOG_CLOSE_TIMEOUT"
+        )
+
+        self.assertEqual(returned_ms, 25.0)
+        self.assertEqual(harness.win32.recovery_requests, 1)
         self.assertEqual(harness.win32.activations, [])
         self.assertEqual(harness.win32.foreground_requests, [])
 

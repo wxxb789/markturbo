@@ -116,8 +116,8 @@ METRICS_KEYS = frozenset({"phase_timings", "counters"})
 PHASE_TIMING_KEYS = frozenset({"phase", "ms"})
 RUNTIME_SCAN_KEYS = frozenset({"files_scanned", "app_logs_scanned", "config_files_scanned"})
 PRIVATE_KEYS = frozenset({"request_body", "credential", "api_key", "api-key"})
-# Content-free diagnostics a BLOCKED case carries: `runtime.Win32.require_foreground`'s
-# and `runtime.open_clipboard_with_retry`'s.
+# Content-free diagnostics a BLOCKED case carries: `win32.Win32.require_foreground`'s
+# and `win32.open_clipboard_with_retry`'s.
 BLOCKED_DIAGNOSTIC_KEYS = frozenset(
     {
         "requested_hwnd",

@@ -203,7 +203,7 @@ fn source_count(state: &AppState) -> usize {
 /// 'Resolving instructions…' while the local scan runs.
 fn busy_line(state: AppState, language: Language) -> impl IntoElement {
     when(
-        move || state.context_busy.get(),
+        move || state.context_busy(),
         move || prims::rest(i18n::t(language, Key::ResolvingInstructions)),
     )
 }
@@ -289,7 +289,7 @@ fn diagnostics(state: AppState, language: Language) -> impl IntoElement {
 fn no_sources_line(state: AppState, language: Language) -> impl IntoElement {
     when(
         move || {
-            !state.context_busy.get()
+            !state.context_busy()
                 && state.context_error.get().is_none()
                 && state.context_resolved.get().is_some_and(|resolved| {
                     matches!(
@@ -1079,7 +1079,7 @@ fn review_action(state: AppState, language: Language) -> impl IntoElement {
             }),
         )
         .child(when(
-            move || hint_state.review_busy_elsewhere.get(),
+            move || hint_state.review_busy_elsewhere(),
             move || {
                 view()
                     .test_id("context-review-wait")
@@ -1094,7 +1094,7 @@ fn review_action(state: AppState, language: Language) -> impl IntoElement {
 }
 
 fn context_review_disabled(state: &AppState) -> bool {
-    state.active.get().is_none() || state.review_busy_elsewhere.get()
+    state.active.get().is_none() || state.review_busy_elsewhere()
 }
 
 /// The scope a source in the chain covers: a global source applies to every
@@ -1900,7 +1900,7 @@ mod tests {
                 return;
             }
             let active = armed.active.get_untracked().expect("a document");
-            armed.arm_review_in_flight(active + 1);
+            armed.arm_request_for_test(crate::state::RequestKind::Review, active + 1);
             armed.review_with_context();
         });
         let field_state = state.clone();
@@ -1960,7 +1960,7 @@ mod tests {
                 return;
             }
             let active = armed.active.get_untracked().expect("a document");
-            armed.arm_review_in_flight(active + 1);
+            armed.arm_request_for_test(crate::state::RequestKind::Review, active + 1);
             armed.review_with_context();
         });
         let field_state = state.clone();

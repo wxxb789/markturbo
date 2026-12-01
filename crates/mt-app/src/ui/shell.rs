@@ -1487,7 +1487,7 @@ mod tests {
         let owner = state.active.get().expect("the revision's tab");
         state.new_document();
         let shown = state.active.get().expect("the result's tab");
-        state.arm_revision_in_flight(owner);
+        state.arm_request_for_test(crate::state::RequestKind::Revision, owner);
         state.review_view.set(Some(ReviewView {
             sections: vec![ReviewSection {
                 title: "Stated goal".to_owned(),
@@ -1821,7 +1821,10 @@ mod tests {
                 state.request_close_tab(tab.id);
             }))
             .child(control("probe-consent", &state, |state| {
-                state.review_consent.set(Some("Consent disclosure".into()));
+                state.show_bare_consent_for_test(
+                    crate::state::RequestKind::Review,
+                    "Consent disclosure",
+                );
             }))
             .child(control("probe-consent-cancel", &state, |state| {
                 state.cancel_review();
@@ -2969,7 +2972,7 @@ mod tests {
                     }))
                     .child(control("revision-start", &state, |state| {
                         if let Some(tab_id) = state.active.get() {
-                            state.arm_revision_in_flight(tab_id);
+                            state.arm_request_for_test(crate::state::RequestKind::Revision, tab_id);
                         }
                         state.notify_count_at(
                             crate::state::StatusSurface::Review,
@@ -2990,7 +2993,10 @@ mod tests {
                                 accepted: signal(false),
                             }]);
                         if let Some(tab_id) = state.active.get() {
-                            state.finish_revision_in_flight(tab_id);
+                            state.finish_request_for_test(
+                                crate::state::RequestKind::Revision,
+                                tab_id,
+                            );
                         }
                     })),
             )

@@ -211,8 +211,7 @@ impl AppState {
     }
 
     fn mark_directory_missing(&self, tab: &Tab) {
-        let generation = tab.disk_generation.get().wrapping_add(1);
-        tab.disk_generation.set(generation);
+        tab.disk_generation.begin();
         tab.disk_missing.set(true);
         self.invalidate_comparison(tab);
     }
@@ -237,8 +236,7 @@ impl AppState {
     }
 
     fn handle_document_change(&self, tab: &Tab) {
-        let generation = tab.disk_generation.get().wrapping_add(1);
-        tab.disk_generation.set(generation);
+        tab.disk_generation.begin();
         self.start_disk_reload(tab);
     }
 
@@ -256,7 +254,7 @@ impl AppState {
     /// The kind check runs in the read's own thread: a disconnected volume
     /// blocks there, never the UI thread that dispatched the event.
     fn start_disk_reload(&self, tab: &Tab) {
-        let generation = tab.disk_generation.get();
+        let ticket = tab.disk_generation.latest();
         let revision = tab.revision.get();
         let state = self.clone();
         let tab = tab.clone();
@@ -280,7 +278,7 @@ impl AppState {
             // The answer belongs to the tab it was read for, unchanged since
             // the read began: a newer disk event — a delete or a move —
             // refuses it, and so does an edit made while it was read.
-            if tab.disk_generation.get() != generation {
+            if !tab.disk_generation.accepts(ticket) {
                 return;
             }
             let Some(current) = state
@@ -362,13 +360,12 @@ impl AppState {
         let Some(root) = self.root.get_untracked() else {
             return;
         };
-        let request = self.tree_refresh.get().wrapping_add(1);
-        self.tree_refresh.set(request);
+        let request = self.tree_refresh.begin();
         let state = self.clone();
         self.spawn_task(async move {
             let scan_root = root.clone();
             let scanned = blocking(move || tree::read_dir_deep(&scan_root, 4)).await;
-            if state.tree_refresh.get() != request
+            if !state.tree_refresh.accepts(request)
                 || state.root.get_untracked().as_deref() != Some(root.as_path())
             {
                 return;

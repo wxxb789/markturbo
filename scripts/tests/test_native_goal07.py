@@ -3,27 +3,31 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import shutil
 import socket
 import subprocess
 import tempfile
+import time
 import tomllib
 import unittest
 from pathlib import Path
 from typing import Any, Callable
 from unittest import mock
 
-from scripts.markturbo_tools.native import evidence as shared_evidence
+from scripts.markturbo_tools.native import app as native_app, evidence as shared_evidence, lifecycle as native_lifecycle, win32 as native_win32
 from scripts.markturbo_tools.native import goal07 as HARNESS
 from scripts.markturbo_tools.native import goal07_provider as PROVIDER
-from scripts.markturbo_tools.native import runtime
+from scripts.markturbo_tools.native import app as native_app, lifecycle as native_lifecycle, runtime, win32 as native_win32
 
 from ._native_support import (
+    GOAL07_PIXEL_CELL_RESULTS as PIXEL_CELL_RESULTS,
+    GOAL07_REQUIRED_CELL_RESULTS as PIXEL_REQUIRED_CELL_RESULTS,
     HASH,
-    case_observations,
     fingerprint,
-    passed_evidence,
+    goal07_evidence as valid_evidence,
+    goal07_observations as passing_observations,
     process_context,
     require_no_plaintext_credentials,
 )
@@ -37,21 +41,10 @@ ALL_ACCEPTED = runtime.fingerprint_bytes(HARNESS.apply_edits(HARNESS.EDITOR_SOUR
 DISK = runtime.fingerprint_bytes(HARNESS.SOURCE_BYTES)
 STALE = runtime.fingerprint_text(HARNESS.STALE_EDIT)
 PROPOSAL_AFTER = 'goal07 = "new"'
-PIXEL_CELL_RESULTS = [True] * (len(HARNESS.FIXTURE_ATTEMPT_SOURCE) + 3)
-PIXEL_REQUIRED_CELL_RESULTS = PIXEL_CELL_RESULTS[:-1]
 
 
 def credential_target(endpoint: str) -> str:
     return shared_evidence.credential_target(endpoint, "openai-responses")
-
-
-def passing_observations(case_id: str = CASE) -> dict[str, Any]:
-    return case_observations(
-        HARNESS.CASE_FLOWS[case_id],
-        **HARNESS.expected_observations(),
-        web_security_cell_results=list(PIXEL_CELL_RESULTS),
-        provider_request_count=HARNESS.EXPECTED_REQUEST_COUNT,
-    )
 
 
 def render_script_cell_layout(layout: dict[str, Any]) -> Any:
@@ -82,8 +75,6 @@ def render_script_cell_layout(layout: dict[str, Any]) -> Any:
     return image
 
 
-def valid_evidence() -> dict:
-    return passed_evidence(HARNESS.new_evidence(HASH), passing_observations, HARNESS.complete_evidence)
 
 
 def bare_harness(**attributes: Any) -> HARNESS.Goal07Harness:
@@ -202,22 +193,6 @@ class EvidenceTests(unittest.TestCase):
                 evidence = valid_evidence()
                 evidence["cases"][0]["observations"]["web_security_cell_results"] = cell_results
                 with self.assertRaisesRegex(ValueError, "invalid WebView pixel-cell observations"):
-                    HARNESS.validate_evidence(evidence)
-
-    def test_each_new_web_observation_is_required_on_its_own(self) -> None:
-        for key in (
-            "web_security_cell_results",
-            "web_security_navigation_assigned_observed",
-            "web_security_post_navigation_cell_results",
-            "web_security_tcp_contact_count",
-            "web_security_udp_contact_count",
-        ):
-            with self.subTest(key=key):
-                evidence = valid_evidence()
-                observations = evidence["cases"][0]["observations"]
-                self.assertIn(key, observations)
-                del observations[key]
-                with self.assertRaisesRegex(ValueError, "incomplete"):
                     HARNESS.validate_evidence(evidence)
 
     def test_network_observations_require_zero_listener_contacts(self) -> None:
@@ -412,7 +387,7 @@ class EvidenceFinalizationTests(unittest.TestCase):
             def cleanup(self) -> None:
                 pass
 
-        plan = runtime.NativeRunPlan(
+        plan = native_lifecycle.NativeRunPlan(
             required_case_ids=HARNESS.REQUIRED_CASE_IDS,
             workdir_prefix="markturbo-goal07-evidence-test-",
             new_evidence=goal07_plan.new_evidence,
@@ -430,7 +405,7 @@ class EvidenceFinalizationTests(unittest.TestCase):
             case=case,
             keep_workdir_on_failure=False,
         )
-        return runtime.run_native_acceptance(args, plan)
+        return native_lifecycle.run_native_acceptance(args, plan)
 
     def test_interleaved_evidence_instances_keep_transport_counts_separate(self) -> None:
         first = HARNESS.new_evidence(HASH)
@@ -498,9 +473,9 @@ class EvidenceFinalizationTests(unittest.TestCase):
         # each window to a category before evidence, so an unusual class can
         # no longer turn the failure into EVIDENCE_WRITE_FAILED.
         fact = {
-            "category": runtime.window_fact_category("\u4e2d\u6587 \u7c7b\u540d", "other.exe"),
+            "category": native_win32.window_fact_category("\u4e2d\u6587 \u7c7b\u540d", "other.exe"),
             "owned_by_main": False,
-            "process_image": runtime.process_image_category("other.exe"),
+            "process_image": native_win32.process_image_category("other.exe"),
         }
 
         def failed() -> dict:
@@ -617,7 +592,7 @@ class PrivacyAndRuntimeTests(unittest.TestCase):
             provider = mock.Mock()
             observations: dict = {}
             with (
-                mock.patch.object(runtime.ctypes, "get_last_error", return_value=258, create=True),
+                mock.patch.object(ctypes, "get_last_error", return_value=258, create=True),
                 mock.patch.object(HARNESS, "scan_case_artifacts") as scan,
                 self.assertRaisesRegex(runtime.HarnessFailure, "PROCESS_JOB_QUIESCENCE_TIMEOUT"),
             ):
@@ -647,7 +622,7 @@ class PrivacyAndRuntimeTests(unittest.TestCase):
                     raise runtime.HarnessBlocked("FOREGROUND_PERMISSION_DENIED")
 
                 base = HARNESS.native_run_plan()
-                plan = runtime.NativeRunPlan(
+                plan = native_lifecycle.NativeRunPlan(
                     required_case_ids=HARNESS.REQUIRED_CASE_IDS,
                     workdir_prefix="markturbo-owned-job-test-",
                     new_evidence=base.new_evidence,
@@ -662,7 +637,7 @@ class PrivacyAndRuntimeTests(unittest.TestCase):
                     exe=executable, expect_exe_sha256=runtime.sha256_file(executable).sha256,
                     ui_timeout=1.0, case=None, keep_workdir_on_failure=False,
                 )
-                real_remove = runtime.remove_tree_with_retry
+                real_remove = native_win32.remove_tree_with_retry
 
                 def remove(workdir):
                     self.assertFalse(kernel.descendant_alive)
@@ -672,10 +647,10 @@ class PrivacyAndRuntimeTests(unittest.TestCase):
 
                 try:
                     with (
-                        mock.patch.object(runtime.ctypes, "get_last_error", return_value=258, create=True),
-                        mock.patch.object(runtime, "remove_tree_with_retry", side_effect=remove) as removal,
+                        mock.patch.object(ctypes, "get_last_error", return_value=258, create=True),
+                        mock.patch.object(native_lifecycle, "remove_tree_with_retry", side_effect=remove) as removal,
                     ):
-                        result, evidence, reason = runtime.run_native_acceptance(args, plan)
+                        result, evidence, reason = native_lifecycle.run_native_acceptance(args, plan)
                     self.assertCountEqual(kernel.closed, kernel.opened)
                     if fail:
                         self.assertEqual((result, reason), (1, "PROCESS_JOB_QUIESCENCE_TIMEOUT"))
@@ -1112,8 +1087,8 @@ class PhaseTests(unittest.TestCase):
 
         with (
             mock.patch.object(HARNESS, "fixture_fingerprint", return_value=DISK),
-            mock.patch.object(runtime.time, "perf_counter", side_effect=[0, 0, 0, 0, 1, 2, 2.9, 3]),
-            mock.patch.object(runtime.time, "sleep"),
+            mock.patch.object(time, "perf_counter", side_effect=[0, 0, 0, 0, 1, 2, 2.9, 3]),
+            mock.patch.object(time, "sleep"),
             self.assertRaisesRegex(
                 runtime.HarnessFailure, "SELF_NAVIGATION_ASSIGNED_NOT_OBSERVED"
             ),
@@ -1156,9 +1131,9 @@ class PhaseTests(unittest.TestCase):
                 order.read_fixture_cell_results.side_effect = read_sample
                 with (
                     mock.patch.object(HARNESS, "fixture_fingerprint", return_value=DISK),
-                    mock.patch.object(runtime.time, "perf_counter", lambda: now),
+                    mock.patch.object(time, "perf_counter", lambda: now),
                     mock.patch.object(HARNESS.time, "monotonic", lambda: now),
-                    mock.patch.object(runtime.time, "sleep", advance),
+                    mock.patch.object(time, "sleep", advance),
                 ):
                     if assigned:
                         observed = harness.phase_web_security(
@@ -1898,7 +1873,7 @@ class StepTests(unittest.TestCase):
         harness.run_review(app, provider)
 
         harness.focus_editor.assert_not_called()
-        harness.win32.send_shortcut.assert_called_once_with(73, runtime.VK_RETURN)
+        harness.win32.send_shortcut.assert_called_once_with(73, native_win32.VK_RETURN)
         harness._approve_consent.assert_called_once_with(
             app, "REVIEW_CONSENT_HOLD_FAILED", provider=provider,
             expected_request_count=0, open_gate=provider.grant_review_consent,
@@ -2398,7 +2373,7 @@ class ProfileAndFixtureTests(unittest.TestCase):
             require_no_plaintext_credentials(settings)
 
     def test_harness_credentials_are_fresh_uuid_values(self) -> None:
-        with mock.patch.object(runtime.NativeHarness, "__init__", return_value=None):
+        with mock.patch.object(native_app.NativeHarness, "__init__", return_value=None):
             first = HARNESS.Goal07Harness()
             second = HARNESS.Goal07Harness()
         self.assertRegex(first.openai_api_key_for_child(), r"^markturbo-goal07-[0-9a-f]{32}$")

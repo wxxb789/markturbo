@@ -34,8 +34,8 @@ use nsh_core::{
 use crate::{
     i18n::{self, Key},
     state::{
-        AppState, ReviewFailure, ReviewFindingView, ReviewQuestionView, ReviewUnavailable,
-        ReviewView, Tab, flow_copy,
+        AppState, RequestKind, ReviewFailure, ReviewFindingView, ReviewQuestionView,
+        ReviewUnavailable, ReviewView, Tab, flow_copy,
     },
     ui::{
         glow,
@@ -323,15 +323,16 @@ fn observe(state: &AppState, session: Signal<Session>) {
 
 /// The seconds hint: after a full second of waiting, one resting line.
 fn loading_hint(state: &AppState, session: Signal<Session>) {
-    let busy = state.review_busy;
+    let busy_state = state.clone();
     let step = hint_step();
     effect(move || {
-        if busy.get() {
+        if busy_state.review_busy() {
             session.update(|session| session.slow = false);
+            let inner_state = busy_state.clone();
             step.set(HintStep(Some(set_timeout(
                 Duration::from_secs(1),
                 move || {
-                    if busy.get_untracked() {
+                    if inner_state.review_busy() {
                         session.update(|session| session.slow = true);
                     }
                 },
@@ -364,9 +365,7 @@ fn keys(state: &AppState, session: Signal<Session>) {
                 if state.escape_top_layer() {
                     return;
                 }
-                if state.review_consent.get_untracked().is_none()
-                    && state.translation_consent.get_untracked().is_none()
-                {
+                if !state.consent_open() {
                     state.close_review();
                     state.focus_editor();
                 }
@@ -472,10 +471,10 @@ fn body(state: AppState, language: Language, session: Signal<Session>) -> impl I
             if let Some(view) = state.review_view.get() {
                 return result(state.clone(), language, session, view).into_element();
             }
-            if state.review_busy.get() {
+            if state.review_busy() {
                 return loading_line(state.clone(), language).into_element();
             }
-            if state.review_consent.get().is_some() {
+            if state.pending_consent_kind() == Some(RequestKind::Review) {
                 return view()
                     .pt(px(SPACE_XL))
                     .child(prims::rest(i18n::t(language, Key::ReviewWaiting)))
@@ -1180,7 +1179,7 @@ fn footer(
     let done =
         review.questions_detail.is_empty() || current_question(&session_now, &order).is_none();
     let stale = review.stale;
-    let waiting = state.revision_busy_elsewhere.get();
+    let waiting = state.revision_busy_elsewhere();
     let waiting_state = state.clone();
     let prepare_state = state.clone();
     let prepare_session = session;
@@ -1285,7 +1284,7 @@ fn footer(
                     .into_element()
                 })
                 .child(when(
-                    move || waiting_state.revision_busy_elsewhere.get() && !stale,
+                    move || waiting_state.revision_busy_elsewhere() && !stale,
                     move || {
                         prims::faint(flow_copy::S::RevisionWaitingElsewhere.text(language))
                             .into_element()
@@ -1816,6 +1815,7 @@ mod tests {
     use nsh_testing::Headless;
 
     use super::*;
+    use crate::state::RequestKind;
 
     fn question(priority: ClarificationPriority, text: &str) -> ReviewQuestionView {
         ReviewQuestionView {
@@ -1937,6 +1937,46 @@ mod tests {
                         .is_some_and(|text| text.text.text == s(S::Empty, Language::English))
                 }),
             "the idle review field names its empty state"
+        );
+    }
+
+    #[test]
+    fn only_a_waiting_review_shows_the_review_waiting_line() {
+        let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
+            PendingConsentKindProbe,
+        >()))
+        .expect("start the pending-consent probe");
+        app.first_render().expect("render the probe");
+        let waiting = i18n::t(Language::English, Key::ReviewWaiting);
+
+        app.press("id:pending-consent-translation")
+            .expect("show a Translation consent");
+        app.wait_for("text:kind:Translation")
+            .expect("the Translation consent is pending");
+        assert!(
+            !app.shows(waiting),
+            "a Translation consent showed the Review waiting line: {:?}",
+            app.screen().texts()
+        );
+
+        app.press("id:pending-consent-revision")
+            .expect("show a Revision consent");
+        app.wait_for("text:kind:Revision")
+            .expect("the Revision consent is pending");
+        assert!(
+            !app.shows(waiting),
+            "a Revision consent showed the Review waiting line: {:?}",
+            app.screen().texts()
+        );
+
+        app.press("id:pending-consent-review")
+            .expect("show a Review consent");
+        app.wait_for("text:kind:Review")
+            .expect("the Review consent is pending");
+        assert!(
+            app.shows(waiting),
+            "a waiting Review lost its waiting line: {:?}",
+            app.screen().texts()
         );
     }
 
@@ -2621,6 +2661,53 @@ mod tests {
     }
 
     #[component]
+    fn PendingConsentKindProbe() -> impl IntoElement {
+        let state = AppState::new();
+        state.review_open.set(true);
+        let translation = state.clone();
+        let revision = state.clone();
+        let review = state.clone();
+        let kind = state.clone();
+        view()
+            .flex_col()
+            .w(px(760.0))
+            .h(px(720.0))
+            .child(
+                text(move || match kind.pending_consent_kind() {
+                    Some(kind) => format!("kind:{kind:?}"),
+                    None => "kind:none".to_owned(),
+                })
+                .test_id("pending-consent-kind"),
+            )
+            .child(
+                text("translation")
+                    .test_id("pending-consent-translation")
+                    .on_press(move || {
+                        translation.clear_consent_for_test();
+                        translation
+                            .show_bare_consent_for_test(RequestKind::Translation, "translation");
+                    }),
+            )
+            .child(
+                text("revision")
+                    .test_id("pending-consent-revision")
+                    .on_press(move || {
+                        revision.clear_consent_for_test();
+                        revision.show_bare_consent_for_test(RequestKind::Revision, "revision");
+                    }),
+            )
+            .child(
+                text("review")
+                    .test_id("pending-consent-review")
+                    .on_press(move || {
+                        review.clear_consent_for_test();
+                        review.show_bare_consent_for_test(RequestKind::Review, "review");
+                    }),
+            )
+            .child(field(state, Language::English))
+    }
+
+    #[component]
     fn EmptyReviewResultProbe() -> impl IntoElement {
         let state = AppState::new();
         state.review_view.set(Some(ReviewView::default()));
@@ -3023,9 +3110,7 @@ mod tests {
         state.review_open.set(true);
         focus_request().set(None);
         session().set(Session::default());
-        state
-            .translation_consent
-            .set(Some(SharedString::from("disclosure text")));
+        state.show_bare_consent_for_test(RequestKind::Translation, "disclosure text");
         observe(&state, session());
         let loaded_state = state.clone();
         effect(move || {
@@ -3086,9 +3171,10 @@ mod tests {
                     .test_id("probe-waiting-consent")
                     .focusable(false)
                     .on_press(move |_: &PressEvent| {
-                        open_state
-                            .translation_consent
-                            .set(Some(SharedString::from("disclosure text")));
+                        open_state.show_bare_consent_for_test(
+                            RequestKind::Translation,
+                            "disclosure text",
+                        );
                     })
                     .child(prims::rest("Wait for consent")),
             )
@@ -3096,7 +3182,7 @@ mod tests {
                 view()
                     .test_id("probe-consent-gone")
                     .focusable(false)
-                    .on_press(move |_: &PressEvent| clear_state.translation_consent.set(None))
+                    .on_press(move |_: &PressEvent| clear_state.clear_consent_for_test())
                     .child(prims::rest("Drop consent")),
             )
             .child(camera_tab(&state))
@@ -3241,8 +3327,8 @@ mod tests {
                     move || {
                         format!(
                             "{}:{}",
-                            state.review_busy.get(),
-                            state.review_generation.get()
+                            state.review_busy(),
+                            state.request_ticket_for_test(RequestKind::Review)
                         )
                     }
                 })
@@ -3253,7 +3339,7 @@ mod tests {
                     .test_id("busy-arm")
                     .w_full()
                     .h(px(24.0))
-                    .on_press(move || arm_state.arm_review_in_flight(tab)),
+                    .on_press(move || arm_state.arm_request_for_test(RequestKind::Review, tab)),
             )
             .child(
                 view()
@@ -3376,15 +3462,13 @@ mod tests {
             ..ReviewView::default()
         }));
         state.review_open.set(true);
-        state.arm_revision_in_flight(tab.id);
-        state
-            .review_consent
-            .set(Some(SharedString::from("disclosure text")));
+        state.arm_request_for_test(RequestKind::Revision, tab.id);
+        state.show_bare_consent_for_test(RequestKind::Review, "disclosure text");
         let arrive = state.clone();
         effect(move || {
             let arrive = arrive.clone();
             let _timer = set_timeout(Duration::from_millis(50), move || {
-                arrive.finish_revision_in_flight(tab.id);
+                arrive.finish_request_for_test(RequestKind::Revision, tab.id);
             });
         });
         crate::ui::shell::shell(state, Language::English, crate::ui::tokens::Layout::Wide)
@@ -3541,12 +3625,12 @@ mod tests {
         assert_eq!(text_of(&app, "busy-state"), "false:0");
         app.press("id:busy-arm").expect("arm the loading state");
         app.settle();
-        assert_eq!(text_of(&app, "busy-state"), "true:0");
+        assert_eq!(text_of(&app, "busy-state"), "true:1");
         app.press("id:busy-start").expect("prepare another review");
         app.settle();
         assert_eq!(
             text_of(&app, "busy-state"),
-            "false:1",
+            "false:2",
             "the superseded loading state must go with its request"
         );
     }

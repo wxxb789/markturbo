@@ -39,26 +39,24 @@ from typing import Any
 
 from . import evidence
 from .evidence import credential_target, leak_codes
-from .runtime import (
-    REQUEST_SENT_TIMEOUT_SECONDS,
-    INTEGRITY_NAMES,
+from .app import (
     QUIT_GUARD_HEADING,
-    VK_A,
-    VK_RETURN,
-    HarnessFailure,
+    REQUEST_SENT_TIMEOUT_SECONDS,
     NativeHarness as BaseNativeHarness,
-    NativeRunPlan,
+)
+from .lifecycle import NativeRunPlan, main_native_acceptance, preflight
+from .runtime import (
+    INTEGRITY_NAMES,
+    HarnessFailure,
     elapsed_ms,
     finite_nonnegative,
-    load_pywinauto,
-    main_native_acceptance,
     phase,
-    preflight,
     sha256_file,
     validate_fingerprint,
     wait_until,
     write_durable,
 )
+from .win32 import VK_A, VK_RETURN, load_pywinauto
 from .selectors import (
     CONSENT_HOLD_SECONDS,
     CONSENT_SEND_AUTOMATION_ID,

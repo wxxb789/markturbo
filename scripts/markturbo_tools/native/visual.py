@@ -4,7 +4,7 @@ The matrix is eleven product states at the configured minimum, default and wide
 DIP viewports in the two effective color modes and both interface languages.
 Each cell launches the packaged app on an isolated profile under the system
 temporary directory and drives the Afterglow UI with the native acceptance
-harness's own UIA steps (`runtime.NativeHarness`): the title view button, menu
+harness's own UIA steps (`app.NativeHarness`): the title view button, menu
 rows, controls found by AutomationId, typed input, and a real
 pointer hold on `consent-send`. Every cell proves it
 reached its named state by the state's own controls before it captures; a cell
@@ -72,23 +72,17 @@ from pathlib import Path
 from typing import Any
 
 from .evidence import credential_target, request_operations, settings_document
+from .app import NativeHarness, REQUEST_SENT_TIMEOUT_SECONDS, RunningApp
 from .runtime import (
-    REQUEST_SENT_TIMEOUT_SECONDS,
-    MENU_SAVE_AUTOMATION_ID,
-    MENU_WEB_AUTOMATION_ID,
-    VIEW_BUTTON_AUTOMATION_ID,
     HarnessBlocked,
     HarnessFailure,
-    NativeHarness,
-    RunningApp,
-    Win32,
-    load_pywinauto,
     phase,
     safe_exception_name,
     safe_failure_type,
     sha256_file,
     wait_until,
 )
+from .win32 import Win32, load_pywinauto
 from .selectors import (
     CJK_OPTICS_AUTOMATION_ID,
     CJK_OPTICS_VARIANTS,
@@ -97,13 +91,16 @@ from .selectors import (
     CONTEXT_CLOSE_AUTOMATION_ID,
     CONFLICT_KEEP_MINE_AUTOMATION_ID,
     MENU_CONTEXT_AUTOMATION_ID,
+    MENU_SAVE_AUTOMATION_ID,
     MENU_SETTINGS_AUTOMATION_ID,
+    MENU_WEB_AUTOMATION_ID,
     REVIEW_AGAIN_AUTOMATION_ID,
     REVIEW_ANSWER_INPUT_AUTOMATION_ID,
     REVIEW_CANCEL_AUTOMATION_ID,
     SETTINGS_CLOSE_AUTOMATION_ID,
     TITLE_FILE_AUTOMATION_ID,
     TITLE_REVIEW_AUTOMATION_ID,
+    VIEW_BUTTON_AUTOMATION_ID,
     WEB_VIEW_AUTOMATION_ID,
     WELCOME_NEW_FILE_AUTOMATION_ID,
 )
@@ -1211,7 +1208,7 @@ def fixture(workspace: Path) -> Path:
 @contextlib.contextmanager
 def child_environment(overrides: dict[str, str]) -> Iterator[None]:
     """`overrides` in this process's environment while a launch copies it
-    (`runtime.build_launch_spec`), then the previous values back."""
+    (`win32.build_launch_spec`), then the previous values back."""
     previous = {name: os.environ.get(name) for name in overrides}
     os.environ.update(overrides)
     try:

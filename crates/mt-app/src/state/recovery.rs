@@ -20,36 +20,6 @@ impl AppState {
         self.mark_review_stale(id);
     }
 
-    pub(super) fn mark_review_stale(&self, id: u64) {
-        let binding = self.review_bindings.borrow().get(&id).copied();
-        let changed = binding.is_some_and(|binding| {
-            binding.tab_id == id
-                && self
-                    .tabs
-                    .get()
-                    .iter()
-                    .find(|tab| tab.id == id)
-                    .is_none_or(|tab| tab.revision.get() != binding.snapshot.revision)
-        });
-        if !changed {
-            return;
-        }
-        let stale = {
-            let mut views = self.review_views.borrow_mut();
-            let Some(view) = views.get_mut(&id) else {
-                return;
-            };
-            view.status =
-                crate::i18n::t(self.settings.get().language, crate::i18n::Key::ReviewStale)
-                    .to_owned();
-            view.stale = true;
-            view.clone()
-        };
-        if self.active.get() == Some(id) {
-            self.review_view.set(Some(stale));
-        }
-    }
-
     /// The checkpoint identity and metadata for one tab. Untitled drafts use a
     /// session-unique memory key and omit a source path so recovery never
     /// invents a file that was never saved.

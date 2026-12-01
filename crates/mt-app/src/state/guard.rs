@@ -312,9 +312,8 @@ impl AppState {
         // keeping the buffer and its recovery, and so does a newer delete or
         // move, whose notice the older read must never clear.
         let confirmed_revision = tab.revision.get();
-        let confirmed_generation = tab.disk_generation.get();
-        let request = tab.reload.get().wrapping_add(1);
-        tab.reload.set(request);
+        let confirmed_generation = tab.disk_generation.latest();
+        let request = tab.reload.begin();
         let state = self.clone();
         self.spawn_task(async move {
             let path = tab.path.clone();
@@ -322,7 +321,7 @@ impl AppState {
                 let path = path.clone();
                 move || {
                     #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::wait_for_read(&path);
+                    crate::test_vault::wait_for_manual_reload(&path);
                     let loaded = io::load(&path);
                     #[cfg(any(test, feature = "test-vault"))]
                     crate::test_vault::wait_for_commit(&path);
@@ -333,19 +332,26 @@ impl AppState {
             // A newer Reload took this tab's slot while the disk was read:
             // every answer, a failure included, belongs to the request the
             // user replaced and writes nothing.
-            if tab.reload.get() != request {
+            if !tab.reload.accepts(request) {
                 #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::note_superseded_reload(&path);
+                {
+                    crate::test_vault::note_superseded_reload(&path);
+                    crate::test_vault::note_manual_reload_answered(&path);
+                }
                 return;
             }
             let loaded = match answer {
                 Ok(Ok(loaded)) => loaded,
                 Ok(Err(error)) => {
                     state.notify_failure(crate::i18n::Key::ReloadFailed, &error);
+                    #[cfg(any(test, feature = "test-vault"))]
+                    crate::test_vault::note_manual_reload_answered(&path);
                     return;
                 }
                 Err(error) => {
                     state.notify_failure(crate::i18n::Key::ReloadFailed, &error);
+                    #[cfg(any(test, feature = "test-vault"))]
+                    crate::test_vault::note_manual_reload_answered(&path);
                     return;
                 }
             };
@@ -356,23 +362,31 @@ impl AppState {
                 .find(|current| current.id == id)
                 .cloned()
             else {
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::note_manual_reload_answered(&path);
                 return;
             };
             // A disk event that moved this tab on while the read was in
             // flight — a delete, a move, another write — owns the tab now:
             // the answer predates it and must not clear its notice.
-            if current.disk_generation.get() != confirmed_generation {
+            if !current.disk_generation.accepts(confirmed_generation) {
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::note_manual_reload_answered(&path);
                 return;
             }
             state.note_detected_target(&current, &loaded);
             if current.revision.get() != confirmed_revision {
                 state.note_conflict_of(&current, Some(&loaded.stamp));
                 state.focus_editor();
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::note_manual_reload_answered(&path);
                 return;
             }
             state.adopt_disk_version(&current, loaded);
             state.notify_named(crate::i18n::Key::Reloaded, &current.path);
             state.focus_editor();
+            #[cfg(any(test, feature = "test-vault"))]
+            crate::test_vault::note_manual_reload_answered(&path);
         });
     }
 
@@ -436,8 +450,9 @@ impl AppState {
         self.cancel_review_owned_by(id);
         self.cancel_revision_owned_by(id);
         self.revision_sessions.borrow_mut().remove(&id);
-        if let Some(tab) = self.tabs.get().iter().find(|tab| tab.id == id).cloned() {
-            self.retire_tab_recovery(&tab);
+        let closed = self.tabs.get().iter().find(|tab| tab.id == id).cloned();
+        if let Some(tab) = &closed {
+            self.retire_tab_recovery(tab);
         }
         self.recovery_tracks.borrow_mut().remove(&id);
         self.review_views.borrow_mut().remove(&id);
@@ -450,6 +465,11 @@ impl AppState {
             self.conflict_compare.set(None);
         }
         self.tabs.update(|tabs| tabs.retain(|tab| tab.id != id));
+        // The tab is out of the graph: its ticket signals go with it, so
+        // opening and closing tabs does not accumulate nodes.
+        if let Some(tab) = closed {
+            tab.tickets_owner.dispose();
+        }
         // The closed tab's directories lose their watches when no other tab
         // reads them.
         self.sync_document_watches();
@@ -462,8 +482,6 @@ impl AppState {
                     self.review_view.set(None);
                     *self.review_binding.borrow_mut() = None;
                     self.show_revision_session(&RevisionSession::default());
-                    self.refresh_review_busy();
-                    self.refresh_revision_busy();
                     self.reset_context();
                 }
             }
@@ -484,8 +502,7 @@ impl AppState {
     /// disk version calls this, so a read or confirmation from before cannot
     /// commit over it.
     fn advance_disk_baseline(tab: &Tab) {
-        tab.disk_generation
-            .set(tab.disk_generation.get().wrapping_add(1));
+        tab.disk_generation.begin();
     }
 
     pub(super) fn adopt_disk_version(&self, tab: &Tab, loaded: LoadedFile) {
@@ -519,9 +536,8 @@ impl AppState {
         self.mark_review_stale(tab.id);
         // The slip plays for a successful adoption only: a conflict or a
         // failed read never reaches this.
-        let generation = self.slip_generation.get().wrapping_add(1);
-        self.slip_generation.set(generation);
-        self.reload_slip.set(Some((tab.id, generation)));
+        let ticket = self.slip_generation.begin();
+        self.reload_slip.set(Some((tab.id, ticket)));
         self.retire_tab_recovery(tab);
         self.recovery_tracks.borrow_mut().remove(&tab.id);
         // A retargeted symbolic link reads from a directory the old identity

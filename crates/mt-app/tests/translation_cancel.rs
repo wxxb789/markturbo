@@ -13,7 +13,7 @@ fn escape_discards_a_late_translation() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
     let (release_response, response_waiting) = mpsc::channel();
-    let (answer_read, answer_read_rx) = mpsc::channel();
+    let (answer_read, _answer_read_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let Ok((mut stream, _)) = listener.accept() else {
             return;
@@ -84,12 +84,14 @@ fn escape_discards_a_late_translation() {
     app.wait_for("text:Cancelled — nothing will be applied.")
         .expect("the notice says nothing will be applied");
 
+    let superseded = mt_app::state::translation_superseded();
     release_response.send(()).expect("release the late answer");
-    answer_read_rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the late answer was read");
-    app.settle();
-    app.idle(Duration::from_millis(500)).expect("quiesce");
+    support::wait_for_marker(
+        &mut app,
+        "the late translation to be dropped",
+        Duration::from_secs(10),
+        |_| mt_app::state::translation_superseded() > superseded,
+    );
     assert!(
         !app.shows("你好"),
         "the late translation was discarded: {:?}",

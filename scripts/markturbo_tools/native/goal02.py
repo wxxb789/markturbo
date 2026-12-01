@@ -44,34 +44,31 @@ from typing import Any
 
 from . import evidence
 from .evidence import leak_codes, validate_exact_fingerprint
-from .runtime import (
-    INTEGRITY_NAMES,
-    TAB_CLOSE_AUTOMATION_ID,
-    VK_MENU,
-    VK_W,
+from .app import (
     CONFLICT_HEADING,
     GUARD_HEADING,
     QUIT_GUARD_HEADING,
+    NativeHarness as BaseNativeHarness,
+    RunningApp,
+)
+from .lifecycle import NativeRunPlan, main_native_acceptance, preflight
+from .runtime import (
+    INTEGRITY_NAMES,
     Fingerprint,
     HarnessFailure,
-    NativeHarness as BaseNativeHarness,
-    NativeRunPlan,
-    RunningApp,
     elapsed_ms,
     finite_nonnegative,
     fingerprint_bytes,
-    key_input,
-    load_pywinauto,
-    main_native_acceptance,
     open_shared_for_read,
     phase,
-    preflight,
     safe_exception_name,
     sha256_file,
     validate_fingerprint,
     wait_until,
     write_durable,
 )
+from .selectors import TAB_CLOSE_AUTOMATION_ID
+from .win32 import VK_MENU, VK_W, key_input, load_pywinauto
 from .selectors import (
     CONFLICT_KEEP_MINE_AUTOMATION_ID as KEEP_MINE_AUTOMATION_ID,
     OVERWRITE_GUARD_BUTTON_AUTOMATION_IDS,

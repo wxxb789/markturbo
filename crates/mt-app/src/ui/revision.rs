@@ -380,7 +380,7 @@ fn removed_style() -> Style {
 /// dismissal, so an outcome the state writes again (a second `Prepare
 /// revision` failing the same way does not pass through nothing) still shows.
 pub fn is_open(state: &AppState) -> bool {
-    state.revision_busy.get()
+    state.revision_busy()
         || state.revision_hunks.with(|hunks| !hunks.is_empty())
         || state.revision_status.get().is_some()
 }
@@ -389,7 +389,7 @@ pub fn is_open(state: &AppState) -> bool {
 pub fn field(state: AppState, language: Language) -> impl IntoElement {
     let hunks = state.revision_hunks;
     let status = state.revision_status;
-    let busy = state.revision_busy;
+    let busy_state = state.clone();
     let now = session();
     let heat = Heat::cold();
 
@@ -448,7 +448,7 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
             move || outcome(outcome_state.clone(), language),
         ))
         .child(when(
-            move || busy.get(),
+            move || busy_state.revision_busy(),
             move || {
                 let state = cancel_state.clone();
                 view()
@@ -1079,7 +1079,7 @@ fn bind_keys(state: &AppState, heat: Heat) {
 fn bind_busy_escape(state: &AppState) {
     let state = state.clone();
     effect(move || {
-        if !state.revision_busy.get() {
+        if !state.revision_busy() {
             return;
         }
         let keys = state.clone();
@@ -1733,9 +1733,10 @@ mod tests {
                     .test_id("probe-waiting-consent")
                     .focusable(false)
                     .on_press(move |_: &PressEvent| {
-                        open_state
-                            .translation_consent
-                            .set(Some(SharedString::from("disclosure text")));
+                        open_state.show_bare_consent_for_test(
+                            crate::state::RequestKind::Translation,
+                            "disclosure text",
+                        );
                     })
                     .child(prims::rest("Wait for consent")),
             )
@@ -1743,7 +1744,7 @@ mod tests {
                 view()
                     .test_id("probe-consent-gone")
                     .focusable(false)
-                    .on_press(move |_: &PressEvent| clear_state.translation_consent.set(None))
+                    .on_press(move |_: &PressEvent| clear_state.clear_consent_for_test())
                     .child(prims::rest("Drop consent")),
             )
             .child(field(field_state, Language::English))
@@ -1997,7 +1998,7 @@ mod tests {
         let state = AppState::new();
         open_probe_document(&state, PROBE_TEXT);
         let tab = state.active_tab().expect("the tab");
-        state.arm_revision_in_flight(tab.id);
+        state.arm_request_for_test(crate::state::RequestKind::Revision, tab.id);
         let open_state = state.clone();
         view()
             .child(when(
@@ -2031,7 +2032,7 @@ mod tests {
         open_probe_document(&state, PROBE_TEXT);
         let second = state.active.get().expect("B");
         state.set_active(first);
-        state.arm_revision_in_flight(first);
+        state.arm_request_for_test(crate::state::RequestKind::Revision, first);
         let open_b = state.clone();
         let open_a = state.clone();
         let open_state = state.clone();
