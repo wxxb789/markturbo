@@ -279,3 +279,9 @@
   file's ACL, POSIX ACL, symlink and backup semantics, and its staged copy carried the legacy plaintext key. The fix
   path: first migrate the legacy plaintext key out of `settings.toml` and stop writing it, then replace atomically
   with a protected DACL.
+
+- [ ] **Re-land A26 on lol_html ≥ 3.0.4** — the Web Preview's document-rewriter port to lol_html 3.0.3 is implemented
+  on branch `hold/a26-lol-html` (0 mismatches over 282 pages) and was not shipped: GHSA-4mwc-7445-8xvx and
+  GHSA-6hc8-66v8-xhf6 are fixed only in unreleased 3.0.4. Re-land on lol_html ≥ 3.0.4 with the PR #107 review input
+  `<svg/><script>const tag = /<link>/;</script>` as a byte-equality test. See
+  [goal-23-architecture-findings.md](design/goal-23-architecture-findings.md) A26.

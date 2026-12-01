@@ -430,10 +430,9 @@ impl AppState {
         let loaded = tab.loaded.borrow().clone();
         let state = self.clone();
         self.spawn_task(async move {
-            let saved = io::save_with(&loaded, &text, &authorization).map(|outcome| outcome.stamp);
-            match saved {
-                Ok(stamp) => {
-                    tab.loaded.borrow_mut().stamp = stamp;
+            match io::save_with(&loaded, &text, &authorization) {
+                Ok(outcome) => {
+                    Self::apply_save_outcome(&tab, &outcome);
                     tab.dirty.set(false);
                     tab.conflict.set(false);
                     tab.disk_missing.set(false);
@@ -515,6 +514,22 @@ impl AppState {
     /// commit over it.
     fn advance_disk_baseline(tab: &Tab) {
         tab.disk_generation.begin();
+    }
+
+    /// The whole outcome of a completed save: the version it wrote and every
+    /// source fact the commit refreshed. Copying the stamp alone leaves the
+    /// next save checking an identity, or a Skill binding, the commit replaced.
+    pub(super) fn apply_save_outcome(tab: &Tab, outcome: &io::SaveOutcome) {
+        let mut loaded = tab.loaded.borrow_mut();
+        loaded.stamp = outcome.stamp.clone();
+        loaded.encoding = outcome.encoding;
+        loaded.had_bom = outcome.had_bom;
+        loaded.source_identity = outcome.source_identity.clone();
+        // A save that could not re-verify the Skill root reports no origin:
+        // the tab keeps its binding and the next save fails closed.
+        if let Some(origin) = &outcome.skill_origin {
+            loaded.skill_origin = Some(origin.clone());
+        }
     }
 
     pub(super) fn adopt_disk_version(&self, tab: &Tab, loaded: LoadedFile) {
@@ -611,15 +626,86 @@ impl AppState {
         // The card owns Enter once it shows; until then an Enter must not
         // reach the focused editor and change the text the decision is about.
         self.blur_source_editor();
-        match self.capture_overwrite_authorization(&tab) {
+        if tab.disk_missing.get_untracked() {
+            self.restore_missing_active(tab);
+            return;
+        }
+        self.request_overwrite(&tab);
+    }
+
+    fn request_overwrite(&self, tab: &Tab) {
+        match self.capture_overwrite_authorization(tab) {
             Ok(authorization) => {
                 self.open_guard_with(GuardKind::OverwriteDisk(tab.id), Some(authorization));
             }
             Err(error) => {
-                self.note_conflict(&tab);
+                if io::readable_regular_file(&tab.path).is_err() {
+                    tab.disk_missing.set(true);
+                }
+                self.note_conflict(tab);
                 self.notify_failure(crate::i18n::Key::OverwriteFailed, &error);
             }
         }
+    }
+
+    pub(super) fn restore_missing_active(&self, tab: Tab) {
+        let authorization = {
+            let loaded = tab.loaded.borrow();
+            SaveAuthorization::normal().authorize_missing_recreation(&loaded)
+        };
+        let authorization = match authorization {
+            Ok(authorization) => authorization,
+            Err(SaveError::Conflict) => {
+                match io::readable_regular_file(&tab.path) {
+                    Ok(()) => {
+                        #[cfg(any(test, feature = "test-vault"))]
+                        crate::test_vault::keep_mine_probe_readable(&tab.path);
+                        tab.disk_missing.set(false);
+                        self.note_conflict(&tab);
+                        self.request_overwrite(&tab);
+                    }
+                    Err(error) => {
+                        self.notify_failure(crate::i18n::Key::OverwriteFailed, &error);
+                    }
+                }
+                return;
+            }
+            Err(error) => {
+                self.notify_failure(crate::i18n::Key::OverwriteFailed, &error);
+                return;
+            }
+        };
+        Self::advance_disk_baseline(&tab);
+        let text = tab.text.get().to_string();
+        let loaded = tab.loaded.borrow().clone();
+        let state = self.clone();
+        self.spawn_task(async move {
+            match io::save_with(&loaded, &text, &authorization) {
+                Ok(outcome) => {
+                    Self::apply_save_outcome(&tab, &outcome);
+                    tab.dirty.set(false);
+                    tab.conflict.set(false);
+                    tab.disk_missing.set(false);
+                    state.retire_tab_recovery(&tab);
+                    state.recovery_tracks.borrow_mut().remove(&tab.id);
+                    state.record_usage(UsageEvent::ArtifactSaved);
+                    state.notify_named(crate::i18n::Key::Saved, &tab.path);
+                }
+                Err(SaveError::Conflict) => match io::readable_regular_file(&tab.path) {
+                    Ok(()) => {
+                        tab.disk_missing.set(false);
+                        state.note_conflict(&tab);
+                        state.notify_held(SharedString::from(crate::i18n::t(
+                            state.settings.get().language,
+                            crate::i18n::Key::SaveConflictDetail,
+                        )));
+                    }
+                    Err(error) => state.notify_failure(crate::i18n::Key::OverwriteFailed, &error),
+                },
+                Err(error) => state.notify_failure(crate::i18n::Key::OverwriteFailed, &error),
+            }
+            state.focus_editor();
+        });
     }
 
     /// The disk version an Overwrite confirmation is bound to: the version an
@@ -754,11 +840,11 @@ impl AppState {
         let text = tab.text.get().to_string();
         let saved = {
             let loaded = tab.loaded.borrow();
-            io::save(&loaded, &text, false)
+            io::save_with(&loaded, &text, &SaveAuthorization::normal())
         };
         match saved {
-            Ok(stamp) => {
-                tab.loaded.borrow_mut().stamp = stamp;
+            Ok(outcome) => {
+                Self::apply_save_outcome(&tab, &outcome);
                 tab.dirty.set(false);
                 tab.conflict.set(false);
                 Self::advance_disk_baseline(&tab);

@@ -91,6 +91,7 @@ fn configure_endpoint(state: &AppState) {
 
 mod copy;
 mod focus;
+mod guard;
 mod layer;
 mod manifest;
 mod notices;
