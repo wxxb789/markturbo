@@ -990,6 +990,42 @@ class SaveAsPickerTests(unittest.TestCase):
         self.assertEqual(harness.win32.activations, [])
         self.assertEqual(harness.win32.foreground_requests, [])
 
+    def test_a_first_null_sample_after_the_blocking_click_counts_from_the_closing_input(self) -> None:
+        main = self.MAIN
+        closing_input_at = 0.3
+        harness, now = self.sampling_harness(
+            lambda t: 0 if 0.31 <= t <= 0.82 else (main if t > 0.82 else self.PICKER),
+            lambda t: [] if t >= 0.31 else [self.PROMPT],
+        )
+        now["value"] = closing_input_at + 0.09
+
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            harness.wait_picker_close(self.app(), self.PROMPT, closing_input_at)
+
+        self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
+        self.assertAlmostEqual(now["value"], 0.815, places=3)
+        self.assertEqual(harness.win32.recovery_requests, 0)
+        self.assertEqual(harness.win32.activations, [])
+        self.assertEqual(harness.win32.foreground_requests, [])
+
+    def test_a_window_taking_the_foreground_before_the_close_voids_the_return(self) -> None:
+        main = self.MAIN
+        other = 999
+        harness, now = self.sampling_harness(
+            lambda t: main if 0.025 <= t < 0.05 else (other if t >= 0.05 else self.PICKER),
+            lambda t: [] if t >= 0.1 else [self.PROMPT],
+            ui_timeout=0.2,
+        )
+
+        with self.assertRaises(HARNESS_FAILURE) as raised:
+            harness.wait_picker_close(self.app(), self.PROMPT, 0.0)
+
+        self.assertEqual(raised.exception.code, "PICKER_FOCUS_NOT_RETURNED")
+        self.assertGreater(now["value"], 0.1)
+        self.assertEqual(harness.win32.recovery_requests, 0)
+        self.assertEqual(harness.win32.activations, [])
+        self.assertEqual(harness.win32.foreground_requests, [])
+
     def test_the_shortcut_is_sent_only_after_the_foreground_returns(self) -> None:
         events: list[tuple[object, ...]] = []
         clock = {"now": 0.0}

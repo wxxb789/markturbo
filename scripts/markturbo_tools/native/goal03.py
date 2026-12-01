@@ -553,16 +553,20 @@ class Goal03Harness(BaseNativeHarness):
     def wait_picker_close(self, app: Any, hwnd: int, closing_input_at: float) -> float:
         """One sampler over the whole close, from the input that closed the
         picker: it reads the foreground every 25 ms on the injected clock and
-        never activates, waiting through the dialog's close and until the
-        app's own keyboard return to `app.hwnd`, and reports the milliseconds
-        from that input. A desktop whose NULL foreground holds for half a
-        second blocks (desktop unavailable) instead of counting a window
-        restored by the operator or one that returns later."""
+        never activates, waiting through the dialog's close for a sample with
+        the picker gone and `app.hwnd` the foreground, and reporting from
+        that input the milliseconds to the start of that final `app.hwnd`
+        run. A NULL foreground counts from the closing input when the first
+        sample reads it, the click that closed the picker blocking before
+        that sample; a desktop whose NULL holds for half a second blocks
+        (desktop unavailable) instead of counting a window restored by the
+        operator or one that returns later."""
         zero_since: float | None = None
         returned_at: float | None = None
+        first_sample = True
 
         def returned() -> bool:
-            nonlocal zero_since, returned_at
+            nonlocal zero_since, returned_at, first_sample
             now = self.clock()
             foreground = self.win32.foreground_window()
             if foreground == 0:
@@ -570,15 +574,20 @@ class Goal03Harness(BaseNativeHarness):
                 # activation:
                 # https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow
                 if zero_since is None:
-                    zero_since = now
+                    zero_since = closing_input_at if first_sample else now
                 elif now - zero_since >= DESKTOP_LOSS_SECONDS:
                     raise HarnessBlocked("FOREGROUND_PERMISSION_DENIED")
+            elif foreground == app.hwnd:
+                zero_since = None
+                if returned_at is None:
+                    returned_at = now
             else:
                 zero_since = None
-                if returned_at is None and foreground == app.hwnd:
-                    returned_at = now
+                returned_at = None
+            first_sample = False
             return (
                 returned_at is not None
+                and foreground == app.hwnd
                 and hwnd not in self.win32.task_dialogs(app.process.pid)
             )
 
