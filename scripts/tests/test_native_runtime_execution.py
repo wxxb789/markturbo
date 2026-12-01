@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import hashlib
 import io
+import itertools
 import json
 import shutil
 import subprocess
@@ -77,7 +78,13 @@ class PhaseTests(unittest.TestCase):
         self.assertTrue(all(timing["ms"] > 0 for timing in metrics["phase_timings"]))
         self.assertEqual(
             metrics["counters"],
-            {"editor_reads": 2, "copy_resends": 0, "foreground_recoveries": 0, "uia_queries": 1},
+            {
+                "editor_reads": 2,
+                "copy_resends": 0,
+                "clipboard_retries": 0,
+                "foreground_recoveries": 0,
+                "uia_queries": 1,
+            },
         )
         evidence.validate_metrics(metrics)
         # Outside a goal run nothing is recorded or counted.
@@ -540,6 +547,8 @@ class SessionFake:
         self.events: list[object] = []
         self.clipboard = clipboard
         self.restore_fails = restore_fails
+        self.sequence = 11
+        self._restoring = False
         fake = self
 
         class Win32:
@@ -557,20 +566,39 @@ class SessionFake:
         scratch["environment"] = {"input_desktop": "Default"}
         return self.win32, runtime.SecurityContext(1, 0x2000, "medium")
 
-    def read(self) -> str | None:
-        self.events.append("save-clipboard")
+    def read(self, timeout: float | None = None) -> str | None:
+        if not self._restoring:
+            self.events.append("save-clipboard")
         return self.clipboard
 
-    def write(self, value: str | None) -> None:
+    def write(self, value: str | None, timeout: float | None = None) -> None:
         self.events.append(("restore-clipboard", value))
         if self.restore_fails:
             raise runtime.HarnessBlocked("CLIPBOARD_UNAVAILABLE")
+        self._restoring = True
+        self.clipboard = value
+        self.sequence += 1
 
     def patches(self) -> contextlib.ExitStack:
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch.object(native_lifecycle, "_preflight", self.preflight))
         stack.enter_context(mock.patch.object(native_lifecycle, "read_clipboard_text", self.read))
         stack.enter_context(mock.patch.object(native_lifecycle, "write_clipboard_text", self.write))
+        stack.enter_context(
+            mock.patch.object(native_lifecycle, "clipboard_sequence_number", lambda: self.sequence)
+        )
+        real_win_dll = getattr(native_win32.ctypes, "WinDLL", None)
+
+        def guarded_win_dll(name: str, *args: object, **kwargs: object):
+            if name == "user32":
+                raise AssertionError("the session fake reached the real user32")
+            if real_win_dll is None:
+                raise AssertionError(f"WinDLL is unavailable for {name}")
+            return real_win_dll(name, *args, **kwargs)
+
+        stack.enter_context(
+            mock.patch.object(native_win32.ctypes, "WinDLL", guarded_win_dll, create=True)
+        )
         return stack
 
 
@@ -614,10 +642,69 @@ class NativeSessionTests(unittest.TestCase):
         self.assertEqual(value["cases"][-1]["reason_code"], "CLIPBOARD_RESTORE_FAILED")
         self.assertIn("sleep", fake.events)
 
+    def test_a_relay_that_replaces_the_restore_fails_the_run(self) -> None:
+        class RelaysTheRestore(SessionFake):
+            def __init__(self) -> None:
+                super().__init__()
+                self.relaying = False
+
+            def write(self, value: str | None, timeout: float | None = None) -> None:
+                super().write(value)
+                self.relaying = True
+
+            def read(self, timeout: float | None = None) -> str | None:
+                return "relay content" if self.relaying else self.clipboard
+
+        fake = RelaysTheRestore()
+        with tempfile.TemporaryDirectory() as temporary, fake.patches():
+            exe = Path(temporary) / "markturbo.exe"
+            exe.write_bytes(b"test executable")
+            code, value, reason = native_lifecycle.run_native_acceptance(
+                synthetic_args(exe), synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight)
+            )
+
+        self.assertEqual((code, value["status"], reason), (1, "FAIL", "CLIPBOARD_RESTORE_FAILED"))
+        self.assertEqual(value["cases"][-1]["reason_code"], "CLIPBOARD_RESTORE_FAILED")
+
+    def test_a_relay_that_replaces_the_restore_once_is_rewritten(self) -> None:
+        class RelaysOnce(SessionFake):
+            def __init__(self) -> None:
+                super().__init__()
+                self.replacements = 1
+
+            def read(self, timeout: float | None = None) -> str | None:
+                if getattr(self, "_restoring", False) and self.replacements:
+                    self.replacements -= 1
+                    self.clipboard = "relay content"
+                return self.clipboard
+
+        fake = RelaysOnce()
+        with tempfile.TemporaryDirectory() as temporary, fake.patches():
+            exe = Path(temporary) / "markturbo.exe"
+            exe.write_bytes(b"test executable")
+            code, value, reason = native_lifecycle.run_native_acceptance(
+                synthetic_args(exe), synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight)
+            )
+
+        self.assertEqual((code, value["status"], reason), (0, "PASS", "ALL_REQUIRED_CASES"))
+        self.assertEqual(fake.clipboard, "user clipboard")
+        self.assertEqual(
+            [event for event in fake.events if isinstance(event, tuple)],
+            [("restore-clipboard", "user clipboard")] * 2,
+        )
+
+    def test_the_session_fake_guard_fails_a_test_that_reaches_user32(self) -> None:
+        fake = SessionFake()
+
+        with mock.patch.object(native_win32._ClipboardApi, "_instance", None):
+            with fake.patches():
+                with self.assertRaises(AssertionError):
+                    native_win32.clipboard_sequence_number()
+
     def test_a_non_text_clipboard_blocks_before_any_case(self) -> None:
         fake = SessionFake()
 
-        def non_text() -> str | None:
+        def non_text(timeout: float | None = None) -> str | None:
             raise runtime.HarnessBlocked("CLIPBOARD_CONTAINS_NON_TEXT")
 
         with tempfile.TemporaryDirectory() as temporary, fake.patches():
@@ -631,6 +718,97 @@ class NativeSessionTests(unittest.TestCase):
         self.assertEqual((code, value["status"], reason), (2, "BLOCKED", "CLIPBOARD_CONTAINS_NON_TEXT"))
         # Nothing was saved, so nothing is written back; the display is released.
         self.assertEqual(fake.events, ["preflight", "awake", "sleep"])
+
+    def test_the_session_save_retries_an_empty_clipboard_read(self) -> None:
+        fake = SessionFake()
+        reads = iter([None, "user clipboard"])
+
+        def transient(timeout: float | None = None) -> str | None:
+            if getattr(fake, "_restoring", False):
+                return fake.clipboard
+            fake.events.append("save-clipboard")
+            return next(reads)
+
+        with tempfile.TemporaryDirectory() as temporary, fake.patches():
+            exe = Path(temporary) / "markturbo.exe"
+            exe.write_bytes(b"test executable")
+            with mock.patch.object(native_lifecycle, "read_clipboard_text", transient):
+                code, _value, reason = native_lifecycle.run_native_acceptance(
+                    synthetic_args(exe),
+                    synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight),
+                )
+
+        self.assertEqual((code, reason), (0, "ALL_REQUIRED_CASES"))
+        self.assertEqual(fake.events.count("save-clipboard"), 2)
+        self.assertIn(("restore-clipboard", "user clipboard"), fake.events)
+
+    def test_a_snapshot_that_never_settles_blocks_before_any_case(self) -> None:
+        fake = SessionFake()
+        moves = itertools.count()
+
+        with tempfile.TemporaryDirectory() as temporary, fake.patches():
+            exe = Path(temporary) / "markturbo.exe"
+            exe.write_bytes(b"test executable")
+            with (
+                mock.patch.object(
+                    native_lifecycle, "clipboard_sequence_number", lambda: next(moves)
+                ),
+                mock.patch.object(native_win32, "CLIPBOARD_SETTLE_SECONDS", 0.005),
+                mock.patch.object(native_win32, "CLIPBOARD_SETTLE_TIMEOUT_SECONDS", 0.01),
+                mock.patch.object(native_win32, "CLIPBOARD_SETTLE_POLL_SECONDS", 0.002),
+                mock.patch.object(native_win32, "CLIPBOARD_VERIFY_TIMEOUT_SECONDS", 0.05),
+            ):
+                code, value, reason = native_lifecycle.run_native_acceptance(
+                    synthetic_args(exe),
+                    synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight),
+                )
+
+        self.assertEqual(
+            (code, value["status"], reason), (2, "BLOCKED", "CLIPBOARD_SNAPSHOT_UNKNOWN")
+        )
+        self.assertEqual(value["cases"][0]["reason_code"], "CLIPBOARD_SNAPSHOT_UNKNOWN")
+        self.assertEqual(fake.events, ["preflight", "awake", "sleep"])
+        self.assertEqual(fake.clipboard, "user clipboard")
+
+    def test_a_transiently_empty_save_that_then_never_settles_blocks_before_any_case(self) -> None:
+        fake = SessionFake()
+        moves = itertools.count(1)
+        moved = [False]
+
+        def sequence() -> int:
+            if getattr(fake, "_restoring", False):
+                return fake.sequence
+            return next(moves) if moved[0] else 5
+
+        def transient(timeout: float | None = None) -> str | None:
+            if getattr(fake, "_restoring", False):
+                return fake.clipboard
+            fake.events.append("save-clipboard")
+            moved[0] = True
+            return None
+
+        with tempfile.TemporaryDirectory() as temporary, fake.patches():
+            exe = Path(temporary) / "markturbo.exe"
+            exe.write_bytes(b"test executable")
+            with (
+                mock.patch.object(native_lifecycle, "read_clipboard_text", transient),
+                mock.patch.object(native_lifecycle, "clipboard_sequence_number", sequence),
+                mock.patch.object(native_win32, "CLIPBOARD_SETTLE_SECONDS", 0.005),
+                mock.patch.object(native_win32, "CLIPBOARD_SETTLE_TIMEOUT_SECONDS", 0.01),
+                mock.patch.object(native_win32, "CLIPBOARD_SETTLE_POLL_SECONDS", 0.002),
+                mock.patch.object(native_win32, "CLIPBOARD_VERIFY_TIMEOUT_SECONDS", 0.05),
+            ):
+                code, value, reason = native_lifecycle.run_native_acceptance(
+                    synthetic_args(exe),
+                    synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight),
+                )
+
+        self.assertEqual(
+            (code, value["status"], reason), (2, "BLOCKED", "CLIPBOARD_SNAPSHOT_UNKNOWN")
+        )
+        self.assertEqual(value["cases"][0]["reason_code"], "CLIPBOARD_SNAPSHOT_UNKNOWN")
+        self.assertEqual(fake.events, ["preflight", "awake", "save-clipboard", "sleep"])
+        self.assertEqual(fake.clipboard, "user clipboard")
 
     def test_a_suite_preflights_copies_and_saves_the_clipboard_once(self) -> None:
         fake = SessionFake()
