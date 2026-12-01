@@ -498,25 +498,17 @@ impl AppState {
     /// The whole outcome of a completed save: the version it wrote and every
     /// source fact the commit refreshed. Copying the stamp alone leaves the
     /// next save checking an identity, or a Skill binding, the commit replaced.
-    fn apply_save_outcome(tab: &Tab, outcome: &io::SaveOutcome) {
+    pub(super) fn apply_save_outcome(tab: &Tab, outcome: &io::SaveOutcome) {
         let mut loaded = tab.loaded.borrow_mut();
         loaded.stamp = outcome.stamp.clone();
         loaded.encoding = outcome.encoding;
         loaded.had_bom = outcome.had_bom;
         loaded.source_identity = outcome.source_identity.clone();
-        loaded.skill_origin = outcome.skill_origin.clone();
-    }
-
-    /// The disk version the conflict banner can offer at `path`: a readable
-    /// regular file, never a directory or an unreadable entry.
-    fn readable_regular_file(path: &Path) -> std::io::Result<()> {
-        if !std::fs::metadata(path)?.is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "not a regular file",
-            ));
+        // A save that could not re-verify the Skill root reports no origin:
+        // the tab keeps its binding and the next save fails closed.
+        if let Some(origin) = &outcome.skill_origin {
+            loaded.skill_origin = Some(origin.clone());
         }
-        std::fs::File::open(path).map(|_| ())
     }
 
     pub(super) fn adopt_disk_version(&self, tab: &Tab, loaded: LoadedFile) {
@@ -626,13 +618,16 @@ impl AppState {
                 self.open_guard_with(GuardKind::OverwriteDisk(tab.id), Some(authorization));
             }
             Err(error) => {
+                if io::readable_regular_file(&tab.path).is_err() {
+                    tab.disk_missing.set(true);
+                }
                 self.note_conflict(tab);
                 self.notify_failure(crate::i18n::Key::OverwriteFailed, &error);
             }
         }
     }
 
-    fn restore_missing_active(&self, tab: Tab) {
+    pub(super) fn restore_missing_active(&self, tab: Tab) {
         let authorization = {
             let loaded = tab.loaded.borrow();
             SaveAuthorization::normal().authorize_missing_recreation(&loaded)
@@ -640,8 +635,10 @@ impl AppState {
         let authorization = match authorization {
             Ok(authorization) => authorization,
             Err(SaveError::Conflict) => {
-                match Self::readable_regular_file(&tab.path) {
+                match io::readable_regular_file(&tab.path) {
                     Ok(()) => {
+                        #[cfg(any(test, feature = "test-vault"))]
+                        crate::test_vault::keep_mine_probe_readable(&tab.path);
                         tab.disk_missing.set(false);
                         self.note_conflict(&tab);
                         self.request_overwrite(&tab);
@@ -673,7 +670,7 @@ impl AppState {
                     state.record_usage(UsageEvent::ArtifactSaved);
                     state.notify_named(crate::i18n::Key::Saved, &tab.path);
                 }
-                Err(SaveError::Conflict) => match Self::readable_regular_file(&tab.path) {
+                Err(SaveError::Conflict) => match io::readable_regular_file(&tab.path) {
                     Ok(()) => {
                         tab.disk_missing.set(false);
                         state.note_conflict(&tab);

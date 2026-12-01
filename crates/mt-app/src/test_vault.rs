@@ -142,6 +142,33 @@ pub(crate) fn review_generation_checked() {
     }
 }
 
+type KeepMineProbeHook = Box<dyn Fn(&Path) + Send + 'static>;
+
+// One hook, run when Keep mine's pre-flight probe has found a readable
+// regular file at the path and before the overwrite fingerprint is read. A
+// later install replaces it; its first fire consumes it.
+static KEEP_MINE_PROBE: LazyLock<Mutex<Option<KeepMineProbeHook>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Run `hook` between Keep mine's probe of a readable regular file and the
+/// overwrite fingerprint's read: a test stages that race instead of timing
+/// it.
+pub fn on_keep_mine_probe(hook: impl Fn(&Path) + Send + 'static) {
+    *KEEP_MINE_PROBE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(hook));
+}
+
+pub(crate) fn keep_mine_probe_readable(path: &Path) {
+    let hook = KEEP_MINE_PROBE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(hook) = hook {
+        hook(path);
+    }
+}
+
 static TRANSLATION_START_GATES: LazyLock<Mutex<Vec<PathBuf>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 static TRANSLATION_STARTS_REACHED: AtomicUsize = AtomicUsize::new(0);
