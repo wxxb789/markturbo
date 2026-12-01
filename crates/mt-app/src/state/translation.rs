@@ -105,6 +105,8 @@ impl AppState {
         let generation = self.translation_generation.get_untracked();
         self.spawn_task(async move {
             let result = blocking(move || {
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::wait_for_translation_start();
                 prepared.execute_with(
                     authorization,
                     &target_for_request,
@@ -113,13 +115,16 @@ impl AppState {
                 )
             })
             .await;
-            if state.translation_generation.get_untracked() != generation {
+            let stale = state.translation_generation.get_untracked() != generation;
+            state.translation_cancellation.borrow_mut().take();
+            state.translation_busy.set(false);
+            #[cfg(any(test, feature = "test-vault"))]
+            crate::test_vault::note_translation_finished();
+            if stale {
                 // Withdrawn while the request was out: its answer is not this
                 // surface's to apply.
                 return;
             }
-            state.translation_cancellation.borrow_mut().take();
-            state.translation_busy.set(false);
             match result {
                 Ok(Ok(translation)) => {
                     let translated = translation.text;
@@ -154,14 +159,18 @@ impl AppState {
                     state.notify(flow_copy::translation_done(language, segments, &target));
                 }
                 Ok(Err(error)) => {
-                    if let Some(error) = error.downcast_ref::<TranslationError>() {
+                    let translation_error = error.downcast_ref::<TranslationError>();
+                    if let Some(error) = translation_error {
                         state.record_translation_failure(error);
                     } else {
                         state.record_usage(UsageEvent::ProviderFailure);
                     }
-                    state.notify_error(flow_copy::translation_failed(language, &error));
+                    let hint = translation_error.and_then(flow_copy::translation_request_hint);
+                    state.notify_error(flow_copy::translation_failed(language, &error, hint));
                 }
-                Err(error) => state.notify_error(flow_copy::translation_failed(language, &error)),
+                Err(error) => {
+                    state.notify_error(flow_copy::translation_failed(language, &error, None));
+                }
             }
         });
     }
@@ -177,12 +186,12 @@ impl AppState {
     /// generation becomes stale, so its late answer is discarded, and the
     /// notice says nothing will be applied.
     pub fn cancel_translation_in_flight(&self) {
+        let Some(cancelled) = self.translation_cancellation.borrow_mut().take() else {
+            return;
+        };
         self.translation_generation
             .update(|generation| *generation += 1);
-        if let Some(cancelled) = self.translation_cancellation.borrow_mut().take() {
-            cancelled.store(true, Ordering::Release);
-        }
-        self.translation_busy.set(false);
+        cancelled.store(true, Ordering::Release);
         self.notify_at(
             StatusSurface::Editor,
             StatusKind::Info,

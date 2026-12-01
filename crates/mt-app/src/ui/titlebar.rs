@@ -743,12 +743,22 @@ fn menu_panel(state: AppState, language: Language, menu: MenuMotion) -> impl Int
                         |state| state.save_as_active(),
                     ))
                     .child(web_row(&state, language, menu, web))
-                    .child(row(
-                        "title-menu-translate",
-                        i18n::t(language, Key::Translate),
-                        None,
-                        |state| state.translate_active(),
-                    ))
+                    .child({
+                        let translate_state = state.clone();
+                        let translate_enabled = state.clone();
+                        menu_row(
+                            menu,
+                            "title-menu-translate",
+                            i18n::t(language, Key::Translate),
+                            None,
+                            move || !translate_enabled.translation_busy.get(),
+                            move || {
+                                menu.close();
+                                translate_state.translate_active();
+                            },
+                        )
+                        .into_element()
+                    })
                     .child({
                         let enabled_state = state.clone();
                         let waiting_state = state.clone();

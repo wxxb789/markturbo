@@ -1,4 +1,6 @@
-use mt_core::settings::Language;
+use mt_core::{
+    review::provider::RevisionError, settings::Language, translate::provider::TranslationError,
+};
 
 use crate::ui::titlebar;
 
@@ -155,13 +157,34 @@ pub(crate) fn translation_unavailable(language: Language) -> String {
     }
 }
 
-pub(crate) fn revision_failed(language: Language, error: &dyn std::fmt::Display) -> String {
+fn request_next_step(hint: Option<&str>) -> &'static str {
+    match hint {
+        Some(hint) if hint.contains("authentication") => "请更换或核对凭据后重试。",
+        Some(hint) if hint.contains("rate-limited") => "请求已被限流，请等待后重试。",
+        _ => "请重试。",
+    }
+}
+
+pub(crate) fn translation_request_hint(error: &TranslationError) -> Option<&'static str> {
+    match error {
+        TranslationError::RequestFailed { hint, .. } => Some(hint),
+        _ => None,
+    }
+}
+
+pub(crate) fn revision_failed(language: Language, error: &RevisionError) -> String {
     let label = S::RevisionFailed.text(language);
     match language {
         Language::English => {
             format!("{label} ({error}). Your answers are kept — try again.")
         }
-        Language::Chinese => format!("{label}。你的回答已保留——请重试。"),
+        Language::Chinese => {
+            let hint = match error {
+                RevisionError::RequestFailed { hint } => Some(*hint),
+                _ => None,
+            };
+            format!("{label}。你的回答已保留——{}", request_next_step(hint))
+        }
     }
 }
 
@@ -179,13 +202,17 @@ pub(crate) fn revision_task_failed(language: Language, error: &dyn std::fmt::Dis
 /// `TranslationError` is the app's own English, so the Chinese line states
 /// the outcome without splicing it; only the operating system's text may keep
 /// its language.
-pub(crate) fn translation_failed(language: Language, error: &dyn std::fmt::Display) -> String {
+pub(crate) fn translation_failed(
+    language: Language,
+    error: &dyn std::fmt::Display,
+    hint: Option<&str>,
+) -> String {
     let label = S::TranslationFailed.text(language);
     match language {
         Language::English => {
             format!("{label} ({error}). The document was not changed — try again.")
         }
-        Language::Chinese => format!("{label}。文档未做任何更改——请重试。"),
+        Language::Chinese => format!("{label}。文档未做任何更改——{}", request_next_step(hint)),
     }
 }
 
@@ -273,7 +300,7 @@ mod tests {
             provider: Provider::OpenAiChat,
             endpoint,
         };
-        let message = translation_failed(Language::Chinese, &error);
+        let message = translation_failed(Language::Chinese, &error, None);
         assert!(
             !message.contains("invalid") && !message.contains("OpenAI"),
             "the app's English detail is not spliced: {message}"
@@ -283,8 +310,84 @@ mod tests {
     }
 
     #[test]
+    fn a_revision_request_failure_names_credential_and_rate_limit_in_both_languages() {
+        let authentication = RevisionError::RequestFailed {
+            hint: "the endpoint rejected authentication; replace or verify the credential.",
+        };
+        let rate_limited = RevisionError::RequestFailed {
+            hint: "the endpoint rate-limited the request; retry after the provider's stated delay.",
+        };
+        let english = revision_failed(Language::English, &authentication);
+        assert!(
+            english.contains("authentication") && english.contains("credential"),
+            "{english}"
+        );
+        let english_rate = revision_failed(Language::English, &rate_limited);
+        assert!(
+            english_rate.contains("rate-limited") && english_rate.contains("retry after"),
+            "{english_rate}"
+        );
+
+        let authentication_zh = revision_failed(Language::Chinese, &authentication);
+        assert!(authentication_zh.contains("凭据"), "{authentication_zh}");
+        assert!(!authentication_zh.contains("限流"), "{authentication_zh}");
+        let rate_limited_zh = revision_failed(Language::Chinese, &rate_limited);
+        assert!(rate_limited_zh.contains("限流"), "{rate_limited_zh}");
+        assert!(!rate_limited_zh.contains("凭据"), "{rate_limited_zh}");
+    }
+
+    #[test]
+    fn a_translation_request_failure_names_credential_and_rate_limit_in_both_languages() {
+        let endpoint =
+            EndpointIdentity::parse(Provider::OpenAiChat, None).expect("the default endpoint");
+        let authentication = TranslationError::RequestFailed {
+            provider: Provider::OpenAiChat,
+            endpoint: endpoint.clone(),
+            hint: "the endpoint rejected authentication; replace or verify the credential.",
+        };
+        let rate_limited = TranslationError::RequestFailed {
+            provider: Provider::OpenAiChat,
+            endpoint,
+            hint: "the endpoint rate-limited the request; retry after the provider's stated delay.",
+        };
+        let english = translation_failed(
+            Language::English,
+            &authentication,
+            translation_request_hint(&authentication),
+        );
+        assert!(
+            english.contains("authentication") && english.contains("credential"),
+            "{english}"
+        );
+        let english_rate = translation_failed(
+            Language::English,
+            &rate_limited,
+            translation_request_hint(&rate_limited),
+        );
+        assert!(
+            english_rate.contains("rate-limited") && english_rate.contains("retry after"),
+            "{english_rate}"
+        );
+
+        let authentication_zh = translation_failed(
+            Language::Chinese,
+            &authentication,
+            translation_request_hint(&authentication),
+        );
+        assert!(authentication_zh.contains("凭据"), "{authentication_zh}");
+        assert!(!authentication_zh.contains("限流"), "{authentication_zh}");
+        let rate_limited_zh = translation_failed(
+            Language::Chinese,
+            &rate_limited,
+            translation_request_hint(&rate_limited),
+        );
+        assert!(rate_limited_zh.contains("限流"), "{rate_limited_zh}");
+        assert!(!rate_limited_zh.contains("凭据"), "{rate_limited_zh}");
+    }
+
+    #[test]
     fn a_chinese_revision_failure_omits_the_provider_english() {
-        let error = "Revision provider response did not match revision-v1";
+        let error = RevisionError::MalformedResponse;
         let message = revision_failed(Language::Chinese, &error);
         assert!(
             !message.contains("provider") && !message.contains("revision-v1"),

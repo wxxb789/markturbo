@@ -122,11 +122,13 @@ fn escape_aborts_an_in_flight_translation_request() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
     let (aborted_tx, aborted) = mpsc::channel();
+    let (started_tx, started) = mpsc::channel();
     std::thread::spawn(move || {
         let Ok((mut stream, _)) = listener.accept() else {
             return;
         };
         let _ = read_http_body(&mut stream);
+        let _ = started_tx.send(());
         stream
             .set_read_timeout(Some(Duration::from_millis(50)))
             .expect("bounded read");
@@ -197,6 +199,12 @@ fn escape_aborts_an_in_flight_translation_request() {
     support::hold_send(&mut app);
     app.wait_for("text:Waiting for model request approval…")
         .expect("the translation is waiting");
+    support::wait_for_marker(
+        &mut app,
+        "the request to reach the server",
+        Duration::from_secs(20),
+        |_| started.try_recv().is_ok(),
+    );
 
     app.press_key("escape").expect("Escape cancels the wait");
     app.wait_for("text:Cancelled — nothing will be applied.")
@@ -214,6 +222,98 @@ fn escape_aborts_an_in_flight_translation_request() {
         "the document was not changed: {:?}",
         app.screen().texts()
     );
+}
+
+#[test]
+fn escape_keeps_the_single_flight_slot_until_the_request_exits() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = tempfile::tempdir().expect("config dir");
+    let document = dir.path().join("plan.md");
+    std::fs::write(&document, "# Hello\n").expect("write fixture");
+    let base_url = "http://127.0.0.1:1/v1/";
+    let endpoint = mt_core::model::EndpointIdentity::parse(
+        mt_core::model::Provider::OpenAiChat,
+        Some(base_url),
+    )
+    .expect("endpoint");
+    let identity = endpoint.credential_target().to_string();
+    std::fs::write(
+        config.path().join("settings.toml"),
+        format!(
+            "model-provider = \"openai-chat\"\nmodel-name = \"translation-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\ntranslate-to = \"zh\"\n"
+        ),
+    )
+    .expect("write settings");
+
+    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
+    unsafe {
+        std::env::set_var("MARKTURBO_OPEN", &document);
+        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+        std::env::set_var(
+            "MARKTURBO_TEST_LOCK_NAMESPACE",
+            std::process::id().to_string(),
+        );
+        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
+    }
+
+    let release = config.path().join("release-translation-start");
+    mt_app::test_vault::gate_translation_start(&release);
+    let starts_before = mt_app::test_vault::translation_starts_reached();
+
+    let mut app =
+        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
+    app.set_viewport(nsh_core::Size::new(
+        nsh_engine::Points(1280.0),
+        nsh_engine::Points(800.0),
+    ))
+    .expect("wide viewport");
+    app.wait_for("label:Markdown source")
+        .expect("source editor");
+
+    app.press("id:title-settings").expect("open the menu");
+    app.press("id:title-menu-translate")
+        .expect("start translation");
+    app.wait_for("id:consent-card")
+        .expect("translation disclosure");
+    support::hold_send(&mut app);
+    support::wait_for_marker(
+        &mut app,
+        "the translation to reach its gate",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::translation_starts_reached() > starts_before,
+    );
+
+    app.press_key("escape").expect("Escape cancels the wait");
+    app.wait_for("text:Cancelled — nothing will be applied.")
+        .expect("the notice says nothing will be applied");
+
+    app.press("id:title-settings").expect("open the menu");
+    app.wait_for("id:title-menu-translate")
+        .expect("the menu is open");
+    assert!(
+        app.screen()
+            .accessibility_state("id:title-menu-translate")
+            .expect("the Translate row's state")
+            .disabled,
+        "the cancelled request keeps the single-flight slot: {:?}",
+        app.screen().texts()
+    );
+
+    let finished_before = mt_app::test_vault::translation_tasks_finished();
+    std::fs::write(&release, b"").expect("let the old request exit");
+    support::wait_for_marker(
+        &mut app,
+        "the old translation to exit",
+        Duration::from_secs(20),
+        |_| mt_app::test_vault::translation_tasks_finished() > finished_before,
+    );
+
+    app.press("id:title-menu-translate")
+        .expect("start the next translation");
+    app.wait_for("id:consent-card")
+        .expect("the next translation starts after the exit");
 }
 
 fn read_http_body(stream: &mut TcpStream) -> Vec<u8> {

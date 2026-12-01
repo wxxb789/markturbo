@@ -661,20 +661,10 @@ impl SkillPackage {
     /// bytes.  Lengths are big-endian u64 values to make the framing
     /// unambiguous and independent of host architecture.
     pub fn framed_bytes(&self) -> Vec<u8> {
-        let capacity = self
-            .files
+        self.files
             .iter()
-            .map(SkillPackageFile::encoded_frame_len)
-            .sum();
-        let mut encoded = Vec::with_capacity(capacity);
-        for file in &self.files {
-            let content = file.source_content();
-            encoded.extend_from_slice(&(file.path.len() as u64).to_be_bytes());
-            encoded.extend_from_slice(file.path.as_bytes());
-            encoded.extend_from_slice(&(content.len() as u64).to_be_bytes());
-            encoded.extend_from_slice(&content);
-        }
-        encoded
+            .flat_map(SkillPackageFile::framed_frame)
+            .collect()
     }
 }
 
@@ -695,8 +685,9 @@ impl SkillPackageFile {
         }
     }
 
-    fn encoded_frame_len(&self) -> usize {
-        16 + self.path.len() + self.source_content().len()
+    fn framed_frame(&self) -> Vec<u8> {
+        crate::model::encode_length_delimited_frame(&self.path, &self.source_content())
+            .expect("the package validated its path and payload size at construction")
     }
 }
 
