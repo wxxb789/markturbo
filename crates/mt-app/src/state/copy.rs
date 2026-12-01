@@ -196,3 +196,51 @@ pub(super) fn checkpoint_failed(language: Language, error: &dyn std::fmt::Displa
         }
     }
 }
+
+/// The startup recovery scan found unreadable records; only the count is
+/// named, never a path.
+pub(super) fn recovery_records_unread(language: Language, count: usize) -> String {
+    match language {
+        Language::English => format!("{count} recovery record(s) could not be read."),
+        Language::Chinese => format!("有 {count} 条恢复记录无法读取。"),
+    }
+}
+
+pub(super) fn recovery_scan_failed(language: Language, error: &dyn std::fmt::Display) -> String {
+    match language {
+        Language::English => format!("Recovery scan failed: {error}"),
+        Language::Chinese => format!("恢复扫描失败：{error}"),
+    }
+}
+
+pub(super) fn recovery_unavailable(language: Language, error: &dyn std::fmt::Display) -> String {
+    match language {
+        Language::English => format!("Recovery unavailable: {error}"),
+        Language::Chinese => format!("恢复不可用：{error}"),
+    }
+}
+
+/// The Effective Agent Context needs a folder root to resolve against.
+pub(super) fn context_needs_folder(language: Language) -> &'static str {
+    match language {
+        Language::English => "Open a folder first.",
+        Language::Chinese => "请先打开文件夹。",
+    }
+}
+
+pub(super) fn context_resolution_failed(
+    language: Language,
+    error: &dyn std::fmt::Display,
+) -> String {
+    match language {
+        Language::English => format!("Context resolution failed ({error})."),
+        Language::Chinese => format!("上下文解析失败（{error}）。"),
+    }
+}
+
+pub(super) fn search_failed(language: Language, error: &dyn std::fmt::Display) -> String {
+    match language {
+        Language::English => format!("Search failed: {error}"),
+        Language::Chinese => format!("搜索失败：{error}"),
+    }
+}

@@ -454,7 +454,7 @@ impl Layout {
 //   to Adwaita Mono, then DejaVu Sans Mono.
 //
 // Ahead of every platform's CJK face sits the companion the settings page
-// downloads on request (`ui::fonts::Companion`): Source Han Sans CN VF. It is
+// downloads on request (`crate::companion::Companion`): Source Han Sans CN VF. It is
 // one variable file without a typographic name, so both its legacy family
 // (nameID 1) and what `register_font` resolves are `Source Han Sans CN VF`;
 // DirectWrite picks its named instance by weight (300 / 400 / 500 draw the

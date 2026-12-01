@@ -17,46 +17,14 @@ use mt_core::settings::Language;
 use nsh_core::{Points, TouchEvent, TouchPhase, prelude::*};
 
 use crate::{
-    state::{AppState, View as DocumentView},
+    state::{AppState, FieldSurface, View as DocumentView},
     ui::{
         consent, context, document, drop_screen, motion, notices, preview, rail, review, revision,
-        settings, titlebar,
+        room, settings, titlebar,
         tokens::{self, Layout},
         welcome,
     },
 };
-
-/// Which surface the field is showing. Exactly one at a time; the order below
-/// is the order of precedence, and a revision outranks the review that
-/// produced it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FieldSurface {
-    /// Nothing: the room is calm and the field is open space.
-    None,
-    /// A proposal to accept or reject (revision).
-    Revision,
-    /// A review: loading, questions, findings, stale, diagnostics.
-    Review,
-    /// The Effective Agent Context.
-    Context,
-    /// The rendered document, in Split or Preview.
-    Preview,
-}
-
-/// What the field shows for `state`.
-pub fn surface(state: &AppState) -> FieldSurface {
-    if revision::is_open(state) {
-        FieldSurface::Revision
-    } else if review::is_open(state) {
-        FieldSurface::Review
-    } else if context::is_open(state) {
-        FieldSurface::Context
-    } else if preview::is_open(state) {
-        FieldSurface::Preview
-    } else {
-        FieldSurface::None
-    }
-}
 
 /// The window: title row, sidebar, document stage and overlay layer.
 ///
@@ -78,6 +46,18 @@ pub(crate) fn shell_with_status(
     if !layout.field_overlays() {
         state.sidebar_overlay.set(false);
     }
+    // The room's own shortcuts are one table behind one gate, bound here
+    // because the shell outlives the rail the Settings page replaces
+    // ([`crate::ui::room::bind_room_keys`]).
+    let palette = rail::Palette::new(&state);
+    room::bind_room_keys(
+        &state,
+        room::RoomKeys::new(
+            palette,
+            layout.field_overlays(),
+            rail::open_signal(&state, layout),
+        ),
+    );
     let body_state = state.clone();
     let capture_state = state.clone();
     let drag_state = state.clone();
@@ -135,7 +115,7 @@ pub(crate) fn shell_with_status(
             )
             .otherwise({
                 let state = body_state;
-                move || workspace(state.clone(), language, layout, status).into_element()
+                move || workspace(state.clone(), language, layout, status, palette).into_element()
             }),
         )
         .child(overlay_layer(state, language))
@@ -188,6 +168,7 @@ fn workspace(
     language: Language,
     layout: Layout,
     status: notices::StatusPresence,
+    palette: rail::Palette,
 ) -> impl IntoElement {
     view()
         .test_id("workspace")
@@ -195,18 +176,18 @@ fn workspace(
         .w_full()
         .min_h(px(0.0))
         .flex_row()
-        .child(rail::rail(state.clone(), language, layout))
+        .child(rail::rail(state.clone(), language, layout, palette))
         .child(stage(state, language, layout, status))
 }
 
 fn preview_track(state: &AppState, layout: Layout) -> bool {
     !layout.field_overlays()
         && state.active.get().is_some()
-        && matches!(surface(state), FieldSurface::None | FieldSurface::Preview)
+        && matches!(state.surface(), FieldSurface::None | FieldSurface::Preview)
 }
 
 pub(super) fn field_overlays_source(state: &AppState) -> bool {
-    match surface(state) {
+    match state.surface() {
         FieldSurface::None => false,
         FieldSurface::Preview => state.active_view() == DocumentView::Split,
         _ => true,
@@ -216,7 +197,7 @@ pub(super) fn field_overlays_source(state: &AppState) -> bool {
 fn source_width(state: &AppState, layout: Layout) -> f32 {
     if preview_track(state, layout) {
         stage_width() * state.view_track.get()
-    } else if layout.field_overlays() || surface(state) == FieldSurface::None {
+    } else if layout.field_overlays() || state.surface() == FieldSurface::None {
         layout.measure() + 2.0 * tokens::COLUMN_GAP
     } else {
         // The dock's own budget: at 1068 client points with the rail folded
@@ -228,14 +209,10 @@ fn source_width(state: &AppState, layout: Layout) -> f32 {
     }
 }
 
-pub(crate) fn shows_full_preview(state: &AppState) -> bool {
-    surface(state) == FieldSurface::Preview && state.active_view() == DocumentView::Preview
-}
-
 // Move the banners and notice line to the reading screen only once it owns
 // the whole document area. The source and its editor stay mounted.
 fn preview_owns_chrome(state: &AppState, layout: Layout) -> bool {
-    shows_full_preview(state) && (layout.field_overlays() || state.view_track.get() == 0.0)
+    state.shows_full_preview() && (layout.field_overlays() || state.view_track.get() == 0.0)
 }
 
 fn stage(
@@ -256,15 +233,15 @@ fn stage(
     let source_state = state.clone();
     let source_visible = computed(move || {
         if layout.field_overlays() {
-            !shows_full_preview(&source_state)
+            !source_state.shows_full_preview()
         } else {
             source_width.get() > 0.0
         }
     });
     let overlay_open = state.sidebar_overlay;
     let divider_state = state.clone();
-    let source_fade = screen_fade(&state, |state| (!shows_full_preview(state)).then_some(()));
-    let dock_fade = screen_fade(&state, |state| match surface(state) {
+    let source_fade = screen_fade(&state, |state| (!state.shows_full_preview()).then_some(()));
+    let dock_fade = screen_fade(&state, |state| match state.surface() {
         FieldSurface::None => None,
         FieldSurface::Preview => state.active_tab().map(|tab| {
             let pane = tab.pane.get();
@@ -684,7 +661,7 @@ fn dock(
 ) -> impl IntoElement {
     let full_preview = computed({
         let state = state.clone();
-        move || shows_full_preview(&state)
+        move || state.shows_full_preview()
     });
     let dock_state = state.clone();
     let narrow = layout.field_overlays();
@@ -699,10 +676,10 @@ fn dock(
     };
     let visible = computed(move || {
         if narrow {
-            surface(&dock_state) != FieldSurface::None
+            dock_state.surface() != FieldSurface::None
         } else {
             left() < stage_width()
-                && (surface(&dock_state) != FieldSurface::None
+                && (dock_state.surface() != FieldSurface::None
                     || preview_track(&dock_state, layout))
         }
     });
@@ -779,7 +756,7 @@ fn field_surface(
         .child(when(
             move || {
                 matches!(
-                    surface(&condition),
+                    condition.surface(),
                     FieldSurface::Review | FieldSurface::Revision
                 )
             },
@@ -795,7 +772,7 @@ fn field_surface(
         let condition_state = state.clone();
         let draw_state = state.clone();
         field = field.child(when(
-            move || surface(&condition_state) == want,
+            move || condition_state.surface() == want,
             move || draw_field(draw_state.clone(), language, want),
         ));
     }
@@ -807,7 +784,7 @@ fn field_surface(
         }))
         .child(when(
             move || {
-                surface(&preview_state) == FieldSurface::Preview
+                preview_state.surface() == FieldSurface::Preview
                     || (preview_track(&preview_state, layout)
                         && preview_state.view_track.get() < 1.0)
             },
@@ -1008,12 +985,17 @@ fn surface_pointer(open: bool) -> PointerEvents {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Instant;
+
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::{Headless, LayoutNode};
 
     use super::*;
-    use crate::state::{GUARD_CANCEL_CHOICE, GUARD_DISCARD_CHOICE, Pane, ReviewUnavailable};
+    use crate::state::{GuardChoice, Pane, ReviewUnavailable};
+    use crate::test_vault::NoStore;
     use crate::ui::test_support::{press_and_catch_up, probe_file};
+    use mt_core::credentials::CredentialVault;
 
     /// The document the probes open: a heading on its first line, so the
     /// first glyph the column draws is known.
@@ -1824,8 +1806,8 @@ mod tests {
             .child(text(move || format!("Close presses: {}", presses.get())))
             .child(text(move || {
                 match selection.get().map(|guard| guard.choice.get()) {
-                    Some(GUARD_CANCEL_CHOICE) => "Guard selection: Cancel",
-                    Some(GUARD_DISCARD_CHOICE) => "Guard selection: Don't save",
+                    Some(GuardChoice::Cancel) => "Guard selection: Cancel",
+                    Some(GuardChoice::Discard) => "Guard selection: Don't save",
                     Some(_) => "Guard selection: not Cancel",
                     None => "Guard closed",
                 }
@@ -3235,5 +3217,305 @@ mod tests {
                 && fading_deadline_preserved,
             "visible return={visible_status_returned}, visible replayed={visible_replayed}, visible deadline={visible_deadline_preserved}, reached fade={reached_fade}, fading visible={fading_status_visible}, fading return={fading_status_returned}, fading replayed={fading_replayed}, fading deadline={fading_deadline_preserved}"
         );
+    }
+
+    /// The platform's file dialog is owned by the surface's hidden window, which
+    /// keeps the foreground after it closes; the app must ask for the keyboard
+    /// back through nsh's public focus path or every key is lost. Headless cannot
+    /// see the Win32 foreground, so the proof is the focus move the app makes
+    /// after the picker's answer: the editor was blurred (as the dialog's open
+    /// blurs it) and takes the keyboard again only if the app asked.
+    #[component]
+    fn PickerFocusProbe() -> impl IntoElement {
+        let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+        state.new_document();
+        state
+            .main_window
+            .borrow_mut()
+            .replace(nsh_core::element::desktop::current_window());
+        let settings_state = state.clone();
+        let save_state = state.clone();
+        let export_state = state.clone();
+        let folder_state = state.clone();
+        let body_state = state.clone();
+        let trace_state = state.clone();
+        let editor_state = state.clone();
+        let page_state = state.clone();
+        let column_state = state.clone();
+        let second = signal(false);
+        let presence = notices::StatusPresence::new(state.clone());
+        view()
+            .flex_col()
+            .w(px(500.0))
+            .h(px(600.0))
+            .child(
+                view()
+                    .flex_row()
+                    .child(picker_control("picker-save-as", save_state, |state| {
+                        state.save_as_active()
+                    }))
+                    .child(picker_control(
+                        "picker-open-settings",
+                        settings_state,
+                        |state| state.open_settings(),
+                    ))
+                    .child(picker_control("picker-export", export_state, |state| {
+                        state.export_usage()
+                    }))
+                    .child(picker_control("picker-folder", folder_state, |state| {
+                        welcome::choose_folder(state)
+                    })),
+            )
+            .child(
+                text(move || match trace_state.focus_last.get() {
+                    Some(target) => format!("focus: {target:?}"),
+                    None => "focus: none".to_owned(),
+                })
+                .test_id("picker-focus-trace"),
+            )
+            .child(
+                text(move || format!("editor: {}", editor_state.source_editor_focused.get()))
+                    .test_id("picker-editor-focused"),
+            )
+            .child(
+                view()
+                    .test_id("picker-open-secondary")
+                    .h(px(40.0))
+                    .w(px(120.0))
+                    .focusable(false)
+                    .on_press(move |_: &PressEvent| second.set(true))
+                    .child(text(SharedString::from("secondary"))),
+            )
+            .child(when(
+                move || second.get(),
+                move || {
+                    nsh_core::element::desktop::window()
+                        .id("secondary")
+                        .default_size(size(px(320.0), px(240.0)))
+                        .content(|| {
+                            view()
+                                .test_id("secondary-window")
+                                .w(px(320.0))
+                                .h(px(240.0))
+                                .child(text(SharedString::from("secondary window")))
+                        })
+                },
+            ))
+            .child(
+                view().flex_1().min_h(px(0.0)).child(
+                    when(
+                        move || settings::is_open(&body_state),
+                        move || {
+                            settings::page(page_state.clone(), Language::English, presence)
+                                .into_element()
+                        },
+                    )
+                    .otherwise(move || document::column(column_state.clone()).into_element()),
+                ),
+            )
+    }
+
+    /// A press that takes the keyboard away (the dialog opening does), clears the
+    /// app's focus trace, and runs the picker flow under test.
+    fn picker_control(
+        id: &'static str,
+        state: AppState,
+        run: impl Fn(AppState) + 'static,
+    ) -> impl IntoElement {
+        view()
+            .test_id(id)
+            .h(px(40.0))
+            .w(px(120.0))
+            .focusable(false)
+            .on_press(move |_: &PressEvent| {
+                state.blur_source_editor();
+                state.focus_last.set(None);
+                run(state.clone());
+            })
+            .child(text(SharedString::from("control")))
+    }
+
+    fn picker_focus_app() -> nsh_testing::Headless {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PickerFocusProbe>());
+        config.environment.os = nsh_core::platform::Os::Windows;
+        let mut app = nsh_testing::Headless::start(config).expect("start the picker probe");
+        app.set_viewport(nsh_core::Size::new(Points(500.0), Points(600.0)))
+            .expect("the probe's viewport");
+        app.wait_for("label:Markdown source")
+            .expect("the editor mounts");
+        app.wait_for("text:editor: true")
+            .expect("the editor starts focused");
+        app
+    }
+
+    fn wait_for_picker_focus_returns(app: &mut nsh_testing::Headless, expected: usize, what: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while crate::test_vault::picker_focus_returns() < expected {
+            assert!(Instant::now() < deadline, "{what}");
+            app.next_change(Duration::from_millis(25))
+                .expect("pump while the picker waits");
+        }
+    }
+
+    fn wait_for_picker_gate(app: &mut nsh_testing::Headless) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !crate::test_vault::picker_gate_reached() {
+            assert!(
+                Instant::now() < deadline,
+                "the picker never reached its gate"
+            );
+            app.next_change(Duration::from_millis(25))
+                .expect("pump while the picker waits");
+        }
+    }
+
+    fn wait_for_main_window_focus(app: &mut nsh_testing::Headless) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app
+            .window_state("main")
+            .expect("the main window's state")
+            .expect("the main window is open")
+            .focused
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the picker must return the keyboard to the main window"
+            );
+            app.next_change(Duration::from_millis(25))
+                .expect("pump while the focus batch applies");
+        }
+    }
+
+    fn open_second_window(app: &mut nsh_testing::Headless) {
+        app.press("id:picker-open-secondary")
+            .expect("open a second window");
+        assert!(
+            !app.window_state("main")
+                .expect("the main window's state")
+                .expect("the main window is open")
+                .focused,
+            "the second window takes the focus first"
+        );
+        assert!(
+            app.window_state("secondary")
+                .expect("the second window's state")
+                .expect("the second window is open")
+                .focused,
+            "the second window holds the focus"
+        );
+    }
+
+    #[test]
+    fn save_as_returns_the_keyboard_after_the_picker_answers() {
+        let _serial = crate::test_env::lock();
+        let gate = tempfile::tempdir().expect("a gate dir");
+        let release = gate.path().join("release-save");
+        let picker_release = gate.path().join("release-picker");
+        // SAFETY: nextest runs one test per process, and no other lib test asks
+        // for a Save As.
+        unsafe {
+            std::env::set_var("MARKTURBO_TEST_SAVE_GATE", &release);
+            std::env::set_var("MARKTURBO_TEST_PICKER_GATE", &picker_release);
+        }
+        let mut app = picker_focus_app();
+        app.on_pick_save_path(None)
+            .expect("answer the picker with Cancel");
+        app.press("id:picker-save-as").expect("ask for Save As");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !crate::test_vault::save_gate_reached() {
+            assert!(
+                Instant::now() < deadline,
+                "the Save As never reached its gate"
+            );
+            app.next_change(Duration::from_millis(25))
+                .expect("pump the Save As wait");
+        }
+        assert!(
+            app.shows("focus: none"),
+            "the picker's own keyboard state: {:?}",
+            app.screen().texts()
+        );
+        std::fs::write(&release, "go").expect("release the picker");
+        wait_for_picker_gate(&mut app);
+        open_second_window(&mut app);
+        std::fs::write(&picker_release, "go").expect("release the focus return");
+        app.wait_for("text:focus: Editor")
+            .expect("the app asks for the editor after the picker answers");
+        wait_for_main_window_focus(&mut app);
+        app.wait_for("text:editor: true")
+            .expect("the editor takes the keyboard again");
+        app.press_key("x").expect("type into the returned keyboard");
+        assert_eq!(
+            app.screen()
+                .input_text("label:Markdown source")
+                .expect("read the editor"),
+            Some("x"),
+            "the picker's answer left the keyboard dead"
+        );
+        // SAFETY: same as the set above.
+        unsafe {
+            std::env::remove_var("MARKTURBO_TEST_SAVE_GATE");
+            std::env::remove_var("MARKTURBO_TEST_PICKER_GATE");
+        }
+    }
+
+    #[test]
+    fn the_folder_picker_returns_the_keyboard_after_it_answers() {
+        let _serial = crate::test_env::lock();
+        let gate = tempfile::tempdir().expect("a gate dir");
+        let release = gate.path().join("release-folder");
+        // SAFETY: nextest runs one test per process, and no other lib test opens
+        // the folder picker.
+        unsafe {
+            std::env::set_var("MARKTURBO_TEST_PICKER_GATE", &release);
+        }
+        let mut app = picker_focus_app();
+        app.on_pick_paths(Vec::new())
+            .expect("answer the picker with Cancel");
+        let before = crate::test_vault::picker_focus_returns();
+        app.press("id:picker-folder")
+            .expect("open the folder picker");
+        wait_for_picker_gate(&mut app);
+        open_second_window(&mut app);
+        std::fs::write(&release, "go").expect("release the focus return");
+        wait_for_picker_focus_returns(&mut app, before + 1, "the folder picker to return");
+        wait_for_main_window_focus(&mut app);
+        app.wait_for("text:focus: Editor")
+            .expect("the editor takes the keyboard back");
+        // SAFETY: same as the set above.
+        unsafe {
+            std::env::remove_var("MARKTURBO_TEST_PICKER_GATE");
+        }
+    }
+
+    #[test]
+    fn the_export_picker_returns_the_keyboard_after_it_answers() {
+        let _serial = crate::test_env::lock();
+        let gate = tempfile::tempdir().expect("a gate dir");
+        let release = gate.path().join("release-export");
+        // SAFETY: nextest runs one test per process, and no other lib test exports
+        // the usage counters.
+        unsafe {
+            std::env::set_var("MARKTURBO_TEST_PICKER_GATE", &release);
+        }
+        let mut app = picker_focus_app();
+        app.on_pick_save_path(None)
+            .expect("answer the picker with Cancel");
+        app.press("id:picker-open-settings").expect("open settings");
+        app.wait_for("id:settings-page")
+            .expect("the settings page is up");
+        let before = crate::test_vault::picker_focus_returns();
+        app.press("id:picker-export")
+            .expect("export the usage counters");
+        wait_for_picker_gate(&mut app);
+        open_second_window(&mut app);
+        std::fs::write(&release, "go").expect("release the focus return");
+        wait_for_picker_focus_returns(&mut app, before + 1, "the export picker to return");
+        wait_for_main_window_focus(&mut app);
+        // SAFETY: same as the set above.
+        unsafe {
+            std::env::remove_var("MARKTURBO_TEST_PICKER_GATE");
+        }
     }
 }

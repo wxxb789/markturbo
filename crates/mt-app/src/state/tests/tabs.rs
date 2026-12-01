@@ -58,7 +58,7 @@ fn ClosedTabSessionProbe() -> impl IntoElement {
     let b = state.active.get().expect("B");
     state.set_active(a);
     state.close_tab_now(a);
-    let still_stored = state.revision_sessions.borrow().contains_key(&a);
+    let still_stored = state.tab_sessions.borrow().contains_key(&a);
     *CLOSED_TAB_SESSION.lock().expect("the outcome") =
         Some((still_stored, state.active.get() == Some(b)));
     view()
@@ -96,12 +96,12 @@ fn ClosedActiveTabOpenReviewProbe() -> impl IntoElement {
         state.new_document();
         let opened = state.active.get().expect("the opened tab");
         state.close_tab_now(opened);
-        sizes.push(state.review_open_tabs.borrow().len());
+        sizes.push(state.tab_sessions.borrow().len());
     }
     let grew = sizes.windows(2).any(|pair| pair[1] > pair[0]);
     let open: Vec<u64> = state.tabs.get().iter().map(|tab| tab.id).collect();
     let closed_entries = state
-        .review_open_tabs
+        .tab_sessions
         .borrow()
         .keys()
         .any(|id| !open.contains(id));
@@ -129,6 +129,64 @@ fn closing_the_active_tab_leaves_no_open_review_entry() {
     assert!(
         !closed_entries,
         "a closed tab kept an entry in the open-review map"
+    );
+}
+
+static CLOSED_TAB_NO_ENTRY: std::sync::Mutex<Option<(bool, bool)>> = std::sync::Mutex::new(None);
+
+/// One tab holding every part of the session record, closed: the record is
+/// gone, so nothing of it can come back with the tab's id.
+#[component]
+fn ClosedTabNoEntryProbe() -> impl IntoElement {
+    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    state.new_document();
+    let tab = state.active_tab().expect("the document");
+    let snapshot = SourceSnapshot::new(tab.revision.get(), 0);
+    let request = ReviewRequest::document(ArtifactLens::default_lens(), SOURCE, snapshot)
+        .expect("a review request");
+    state.set_review_result(
+        ReviewView {
+            tab_id: Some(tab.id),
+            ..ReviewView::default()
+        },
+        Some(ReviewOrigin {
+            tab_id: tab.id,
+            snapshot,
+        }),
+    );
+    state.set_review_unavailable(ReviewUnavailable::Unpreparable);
+    state.review_open.set(true);
+    state.write_revision_session(
+        tab.id,
+        RevisionSession {
+            status: Some(SharedString::from("A's revision")),
+            ..RevisionSession::default()
+        },
+    );
+    let had_record = state.tab_sessions.borrow().contains_key(&tab.id);
+    state.close_tab_now(tab.id);
+    let gone = !state.tab_sessions.borrow().contains_key(&tab.id);
+    *CLOSED_TAB_NO_ENTRY.lock().expect("the outcome") = Some((had_record, gone));
+    view()
+}
+
+#[test]
+fn closing_a_tab_leaves_no_session_entry() {
+    let mut app =
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ClosedTabNoEntryProbe,
+        >()))
+        .expect("start the probe");
+    app.first_render().expect("render the probe");
+    let (had_record, gone) = CLOSED_TAB_NO_ENTRY
+        .lock()
+        .expect("the outcome")
+        .take()
+        .expect("the probe ran");
+    assert!(had_record, "the probe never filled the record");
+    assert!(
+        gone,
+        "the closed tab's session record stayed in the one map"
     );
 }
 
@@ -169,10 +227,10 @@ fn LastTabRevisionProbe() -> impl IntoElement {
     )
     .expect("a valid proposal");
     state.present_revision(proposal);
-    let open_before = crate::ui::revision::is_open(&state);
+    let open_before = state.revision_field_open();
 
     state.close_tab_now(tab.id);
-    let open_after = crate::ui::revision::is_open(&state);
+    let open_after = state.revision_field_open();
     let context_cleared = state.revision_context.borrow().is_none();
     let hunks_cleared = state.revision_hunks.get_untracked().is_empty();
     let ledger_cleared = state.revision_ledger.borrow().is_none();

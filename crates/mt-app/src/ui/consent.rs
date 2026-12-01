@@ -77,7 +77,7 @@ use crate::{
     state::{
         AppState, OutboundConsent, OutboundItem, OutboundOrigin, RequestKind, ReviewScopeChoice,
     },
-    ui::{motion, prims, review, tokens},
+    ui::{motion, prims, review, room, tokens},
 };
 
 const FILAMENT_H: f32 = 2.0;
@@ -1053,7 +1053,7 @@ fn keyboard(state: AppState) {
         on_key_with("escape", KeyOptions::default(), {
             let state = state.clone();
             move |_| {
-                state.escape_top_layer();
+                room::escape(&state);
             }
         });
     });
