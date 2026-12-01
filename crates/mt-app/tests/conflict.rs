@@ -90,3 +90,51 @@ fn external_change_shows_conflict_resolution() {
     assert!(saved.contains("Local edit."));
     assert!(!saved.contains("External change"));
 }
+
+#[test]
+fn keep_mine_recreates_a_deleted_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fixture = support::AppFixture::new();
+    let path = dir.path().join("AGENTS.md");
+    std::fs::write(&path, "# Original header\n").expect("write fixture");
+
+    let mut app = fixture.start_with(support::Start::new().open(&path));
+    app.wait_for("label:Markdown source")
+        .expect("source editor");
+    app.type_text("label:Markdown source", "\n\nLocal edit.")
+        .expect("edit the buffer");
+
+    std::fs::remove_file(&path).expect("delete the file");
+    support::wait_for_marker(
+        &mut app,
+        "the deleted-file banner",
+        Duration::from_secs(20),
+        |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.contains("Moved or deleted on disk"))
+        },
+    );
+
+    app.press("label:Keep mine").expect("choose keep mine");
+    support::wait_for_file(
+        &mut app,
+        &path,
+        |text| text.contains("Local edit."),
+        "keep mine writes the buffer to the path",
+        Duration::from_secs(20),
+    );
+    let saved = std::fs::read_to_string(&path).expect("read the recreated file");
+    assert!(saved.contains("# Original header"), "{saved}");
+    for failure in ["Save failed", "Overwrite failed"] {
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.starts_with(failure)),
+            "a recreated file reports no failure: {:?}",
+            app.screen().texts()
+        );
+    }
+}

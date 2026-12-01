@@ -386,6 +386,11 @@ enum ShellTokenKind {
 /// bytes, so whitespace and comment trivia read exactly as the parser reads
 /// them.
 fn head_insert_offset(source: &str) -> (usize, bool) {
+    let (insert_at, has_doctype, _) = head_insert_offset_with_token_visits(source);
+    (insert_at, has_doctype)
+}
+
+fn head_insert_offset_with_token_visits(source: &str) -> (usize, bool, usize) {
     let tokens = RefCell::new(Vec::<ShellToken>::new());
     let settings = RewriteStrSettings::new()
         .with_strict(false)
@@ -419,15 +424,29 @@ fn head_insert_offset(source: &str) -> (usize, bool) {
     rewrite_str(source, settings).expect("the preview rewriter's static selectors cannot fail");
     let tokens = tokens.into_inner();
 
+    let visits = Cell::new(0);
+    let walk = Cell::new(0);
     let trivia_end = |mut at: usize| loop {
         at += source[at..].len() - source[at..].trim_start_matches(html_whitespace).len();
-        let comment = tokens
-            .iter()
-            .find(|token| matches!(token.kind, ShellTokenKind::Comment) && token.span.start == at)
-            .filter(|token| is_legal_comment(&source[token.span.clone()]));
-        match comment {
-            Some(comment) => at = comment.span.end,
-            None => return at,
+        let mut next = walk.get();
+        while let Some(token) = tokens.get(next) {
+            visits.set(visits.get() + 1);
+            if token.span.end > at {
+                break;
+            }
+            next += 1;
+        }
+        walk.set(next);
+        match tokens.get(next) {
+            Some(token)
+                if token.span.start == at
+                    && matches!(token.kind, ShellTokenKind::Comment)
+                    && is_legal_comment(&source[token.span.clone()]) =>
+            {
+                at = token.span.end;
+                walk.set(next + 1);
+            }
+            _ => return at,
         }
     };
     let element_at = |at: usize, name: &str| {
@@ -452,12 +471,12 @@ fn head_insert_offset(source: &str) -> (usize, bool) {
     if let Some(html) = element_at(at, "html") {
         let after_html = html.span.end;
         let head_end = element_at(trivia_end(after_html), "head").map(|head| head.span.end);
-        return (head_end.unwrap_or(after_html), has_doctype);
+        return (head_end.unwrap_or(after_html), has_doctype, visits.get());
     }
     if let Some(head) = element_at(at, "head") {
-        return (head.span.end, has_doctype);
+        return (head.span.end, has_doctype, visits.get());
     }
-    (at, has_doctype)
+    (at, has_doctype, visits.get())
 }
 
 /// A comment the trivia walk may step over: `<!--` … `-->` with none of the
@@ -2320,6 +2339,20 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "head was not preserved: {failures:#?}");
+    }
+
+    #[test]
+    fn leading_comment_trivia_is_one_pass_over_the_tokens() {
+        let comments = "<!--x-->".repeat(60_000);
+        let source = format!("{comments}<html><head></head></html>");
+        let (insert_at, has_doctype, visits) = head_insert_offset_with_token_visits(&source);
+        assert_eq!(insert_at, comments.len() + "<html><head>".len());
+        assert!(!has_doctype);
+        let tokens = 60_000 + 2;
+        assert!(
+            visits <= 2 * tokens,
+            "the trivia walk visited {visits} tokens for {tokens} tokens"
+        );
     }
 
     #[test]
