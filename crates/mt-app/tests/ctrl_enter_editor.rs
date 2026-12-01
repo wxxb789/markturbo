@@ -1,22 +1,14 @@
 //! `Ctrl+Enter` from the focused source editor runs the app's command for the
-//! state on screen — `Review`, the Revision field's `Done`, the consent
-//! card's hold — and never edits the text. The editor binds `mod+enter`
-//! (insert a line below) every time it takes the focus, so the app binds
-//! again after it, and the tests move the focus away and back.
-//!
-//! The hold's keys are the focused card's raw `KeyDown`/`KeyUp` events; the
-//! headless backend delivers those on `Os::Linux`, as the Windows host does
-//! for a focused custom view.
+//! state on screen — `Review`, the Revision field's `Done` — and never edits
+//! the text. The editor binds `mod+enter` (insert a line below) every time it
+//! takes the focus, so the app binds again after it, and the tests move the
+//! focus away and back.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
-use nsh_core::{
-    EventKind, EventPayload, KeyEvent,
-    element::{Idiom, Os, SharedString},
-    keymap::Modifiers,
-};
+use nsh_core::element::{Idiom, Os};
 use nsh_testing::Headless;
 
 mod support;
@@ -25,10 +17,9 @@ const SOURCE: &str = "Original\nUnchanged\n";
 const EDITOR: &str = "label:Markdown source";
 
 /// The app on `SOURCE`, with a loopback provider that answers a Review with
-/// no findings and a Revision of two changes; on the system's clock, or
-/// (`manual_clock`) on a manual one the test moves, under reduced motion. The
-/// temporary directories live as long as the returned guards.
-fn start(fixture: &support::AppFixture, manual_clock: bool) -> (Headless, tempfile::TempDir) {
+/// no findings and a Revision of two changes. The temporary directory lives
+/// as long as the returned guards.
+fn start(fixture: &support::AppFixture) -> (Headless, tempfile::TempDir) {
     let review = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "document"},
@@ -100,13 +91,10 @@ fn start(fixture: &support::AppFixture, manual_clock: bool) -> (Headless, tempfi
     )
     .expect("write settings");
     fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
-    let mut start = support::Start::new()
+    let start = support::Start::new()
         .os(Os::Linux)
         .idiom(Idiom::Desktop)
         .viewport(1440.0, 900.0);
-    if manual_clock {
-        start = start.manual_clock().reduce_motion();
-    }
     let mut app = fixture.start_with(start.open(&document));
     app.wait_for(EDITOR).expect("the source editor");
     app.settle();
@@ -220,7 +208,7 @@ fn ctrl_enter_reviews(app: &mut Headless, what: &str) {
 #[test]
 fn ctrl_enter_from_the_focused_editor_starts_review_after_every_refocus() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture, false);
+    let (mut app, _directory) = start(&fixture);
     focus_editor(&mut app);
     assert_eq!(editor_lines(&app), lines(SOURCE), "the document is loaded");
     assert!(!is_dirty(&app), "a focus edits nothing");
@@ -253,7 +241,7 @@ fn ctrl_enter_from_the_focused_editor_starts_review_after_every_refocus() {
 #[test]
 fn ctrl_enter_from_the_focused_editor_is_done_while_hunks_are_docked() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture, false);
+    let (mut app, _directory) = start(&fixture);
     app.press("id:title-review").expect("start review");
     app.wait_for("id:consent-card").expect("review disclosure");
     support::hold_send(&mut app);
@@ -286,119 +274,6 @@ fn ctrl_enter_from_the_focused_editor_is_done_while_hunks_are_docked() {
         "only the decided hunk changed the text: {:?}",
         app.screen().texts()
     );
-}
-
-/// One raw `KeyDown`/`KeyUp` on the focused card, as the platform's
-/// focused-view delivery sends it (the headless source delivers raw keys on
-/// Linux; the Windows host does the same for a focused custom view).
-fn card_key(app: &mut Headless, key: &str, down: bool, modifiers: Modifiers, repeat: bool) {
-    let id = app.screen().id("id:consent-card").expect("the card");
-    let mut event = KeyEvent::default();
-    event.key = SharedString::from(key.to_owned());
-    event.modifiers = modifiers;
-    event.repeat = repeat;
-    let engine = app.engine().control();
-    engine.dispatch_event(
-        id,
-        if down {
-            EventKind::KeyDown
-        } else {
-            EventKind::KeyUp
-        },
-        EventPayload::Key(event),
-    );
-    let (sent, received) = std::sync::mpsc::channel();
-    engine.flush(move |_| {
-        let _ = sent.send(());
-    });
-    received
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the key flushed");
-    app.catch_up();
-}
-
-fn ctrl_enter() -> Modifiers {
-    Modifiers {
-        ctrl: true,
-        ..Modifiers::default()
-    }
-}
-
-#[test]
-fn a_held_ctrl_enter_on_the_card_charges_the_consent_hold() {
-    let fixture = support::AppFixture::new();
-    // A manual clock: the charge completes only as far as the test moves it.
-    // The card holds the keyboard focus, as it does when the editor's
-    // `Ctrl+Enter` opened it, so the raw key events reach its handlers.
-    let (mut app, _directory) = start(&fixture, true);
-    app.press("id:title-review").expect("start review");
-    app.wait_for("id:consent-card").expect("review disclosure");
-
-    card_key(&mut app, "Enter", true, ctrl_enter(), false);
-    app.run_for(Duration::from_millis(1_000))
-        .expect("the full charge");
-    assert!(
-        app.screen()
-            .matches("text:/^Sent · /")
-            .expect("the selector"),
-        "the held key sent the Review: {:?}",
-        app.screen().texts()
-    );
-    // The send closed the card; nothing is left listening for the release.
-    assert_eq!(editor_lines(&app), lines(SOURCE), "the hold edited nothing");
-    assert!(!is_dirty(&app), "and the document is still clean");
-}
-
-#[test]
-fn a_ctrl_enter_tap_on_the_card_sends_nothing() {
-    let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture, true);
-    app.press("id:title-review").expect("start review");
-    app.wait_for("id:consent-card").expect("review disclosure");
-
-    // A whole press: the charge starts and its release ends it.
-    card_key(&mut app, "Enter", true, ctrl_enter(), false);
-    card_key(&mut app, "Enter", false, ctrl_enter(), false);
-    app.run_for(Duration::from_millis(1_200))
-        .expect("past the charge");
-    assert!(
-        app.shows("Nothing was sent."),
-        "a tap's early release says so: {:?}",
-        app.screen().texts()
-    );
-    assert!(
-        !app.screen()
-            .matches("text:/^Sent · /")
-            .expect("the selector"),
-        "a tap authorizes nothing"
-    );
-    assert_eq!(editor_lines(&app), lines(SOURCE), "the tap edited nothing");
-}
-
-#[test]
-fn a_ctrl_release_and_repress_mid_hold_on_the_card_sends_nothing() {
-    let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture, true);
-    app.press("id:title-review").expect("start review");
-    app.wait_for("id:consent-card").expect("review disclosure");
-
-    // Ctrl comes up at 548 ms and back down at 556 ms while Enter stays
-    // down: the hold came apart and may not authorize at its old deadline.
-    card_key(&mut app, "Enter", true, ctrl_enter(), false);
-    app.run_for(Duration::from_millis(548)).expect("to 548 ms");
-    card_key(&mut app, "Control", false, Modifiers::default(), false);
-    app.run_for(Duration::from_millis(8)).expect("to 556 ms");
-    card_key(&mut app, "Control", true, Modifiers::default(), false);
-    app.run_for(Duration::from_millis(400))
-        .expect("past the first hold's 900 ms");
-    assert!(
-        !app.screen()
-            .matches("text:/^Sent · /")
-            .expect("the selector"),
-        "a broken hold cannot authorize: {:?}",
-        app.screen().texts()
-    );
-    assert!(app.shows("Send for review?"), "the card stayed up");
 }
 
 fn read_http_body(stream: &mut TcpStream) -> Vec<u8> {

@@ -253,7 +253,7 @@ the app only where the behaviour itself needs a restart.
   `FIRST_LAUNCH_` or
   `RESTORE_LAUNCH_`. Headless: `tests/conflict.rs` (the refused save leaves
   the edit in the editor and nothing is written before Overwrite),
-  `tests/tab_close_guard.rs` (Cancel keeps the dirty mark, which nsh 0.7.1's
+  `tests/close_guards.rs` (Cancel keeps the dirty mark, which nsh 0.7.1's
   UIA folds into the `title-file` Button), `tests/recovery_restore.rs` (a
   discarded record is not offered on the next launch),
   `tests/save_as_overwrite.rs` and `ui/revision.rs` `SaveConflictProbe`.
@@ -303,13 +303,13 @@ the app only where the behaviour itself needs a restart.
   10-entry bound) and `RECENTS` (five rows; the stale one disabled and named
   `File <name> — Missing`; a real press on it, then a real click on the saved
   row, leaves exactly one open tab, the saved file). Headless: New file
-  saving through Save As (`tests/untitled_save.rs`); item 5, Save after Save
+  saving through Save As (`tests/close_guards.rs`); item 5, Save after Save
   As writing only the new path (`tests/save_as_overwrite.rs`); item 7, an
   untitled buffer going through the close decision and leaving no recent
-  entry (`tests/untitled_discard.rs`), with Ctrl+W, the guard and Don't save
+  entry (`tests/close_guards.rs`), with Ctrl+W, the guard and Don't save
   proven natively by Goal 02's `KEYBOARD_CLOSE`; a directory argument
-  (`tests/welcome_leaves.rs`) and LRU eviction order
-  (`tests/welcome_recents.rs`, mt-core settings tests). Launch failures
+  (`tests/welcome.rs`) and LRU eviction order
+  (`tests/welcome.rs`, mt-core settings tests). Launch failures
   carry `FIRST_LAUNCH_`, `REOPEN_LAUNCH_` or `RECENTS_LAUNCH_`.
 
 All four harnesses write one evidence schema (`native/evidence.py`,

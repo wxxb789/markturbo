@@ -90,7 +90,7 @@ uv run --locked --project scripts scripts/mt.py check ci   # the PR gate
 
 `cargo nextest` is the parallel runner CI uses for both crates; install it once
 with `cargo install cargo-nextest --locked`. `--test suite` is the mt-app
-default: plain `cargo test` builds each of the ~45 `tests/*.rs` files as its own
+default: plain `cargo test` builds each `tests/*.rs` file as its own
 executable, so a library change relinks all of them and Windows Defender scans
 each new executable on first open. `suite` links the same files once while
 nextest still gives every test its own process, which those tests need.
