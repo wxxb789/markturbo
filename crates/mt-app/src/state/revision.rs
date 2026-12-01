@@ -249,7 +249,7 @@ impl AppState {
                         error,
                         RevisionError::Timeout
                             | RevisionError::TransportUnavailable
-                            | RevisionError::RequestFailed
+                            | RevisionError::RequestFailed { .. }
                             | RevisionError::MissingResponseText
                             | RevisionError::ResponseTooLarge
                             | RevisionError::MalformedResponse

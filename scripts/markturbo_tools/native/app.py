@@ -51,11 +51,13 @@ from .win32 import (
     VK_ESCAPE,
     Win32,
     build_launch_spec,
+    clipboard_sequence_number,
     clipboard_sentinel,
     launch_failure_code,
     mouse_input,
     read_clipboard_text,
     write_clipboard_text,
+    write_clipboard_text_verified,
 )
 
 
@@ -802,8 +804,11 @@ class NativeHarness:
             # never presses a key within those frames, so neither does this.
             self.win32.wait_frames()
 
-    def read_text_clipboard(self) -> str | None:
-        return read_clipboard_text()
+    def read_text_clipboard(self, timeout: float | None = None) -> str | None:
+        return read_clipboard_text(timeout)
+
+    def clipboard_sequence_number(self) -> int:
+        return clipboard_sequence_number()
 
     def _clipboard_copy_seen(self, sentinel: str, timeout: float) -> bool:
         """Whether the clipboard holds text other than `sentinel` within
@@ -822,7 +827,20 @@ class NativeHarness:
             self.sleep(CLIPBOARD_POLL_SECONDS)
 
     def write_text_clipboard(self, value: str | None) -> None:
-        write_clipboard_text(value)
+        """Put `value` on the clipboard only once it reads back.
+
+        The Remote Desktop clipboard relay can replace the write before it
+        reaches the clipboard, so every write is verified and rewritten; the
+        retries a relay costs are counted as `clipboard_retries`.
+        """
+        write_clipboard_text_verified(
+            value,
+            write_clipboard_text,
+            self.read_text_clipboard,
+            self.clipboard_sequence_number,
+            clock=self.clock,
+            sleep=self.sleep,
+        )
 
     def forget_clipboard_text(self, expected: Fingerprint) -> None:
         """Empties the clipboard when it already holds `expected`.

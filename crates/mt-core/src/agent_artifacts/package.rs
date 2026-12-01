@@ -1090,6 +1090,68 @@ Read [the guide](references/guide.md),
 
     #[cfg(any(unix, windows))]
     #[test]
+    fn frozen_reads_match_a_linked_directory_in_the_canonical_spelling() {
+        let directory = tempfile::tempdir().unwrap();
+        let real_root = directory.path().join("real");
+        let skill_root = real_root.join("skill");
+        fs::create_dir_all(&skill_root).unwrap();
+        fs::write(skill_root.join("SKILL.md"), "entrypoint").unwrap();
+        fs::write(skill_root.join("guide.md"), "guide\n").unwrap();
+        let alias = directory.path().join("alias");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real_root, &alias).unwrap();
+        #[cfg(windows)]
+        {
+            let target: std::path::PathBuf = real_root.components().collect();
+            let link: std::path::PathBuf = alias.components().collect();
+            let output = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(&target)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "junction creation failed: {:?}",
+                output.status
+            );
+        }
+
+        let lexical_skill = alias.join("skill");
+        let entrypoint = lexical_skill.join("SKILL.md");
+        let loaded = document_io::load(&entrypoint).unwrap();
+        let frozen = build_skill_request_with_origin(
+            &entrypoint,
+            &loaded.text,
+            false,
+            loaded.skill_origin(),
+        )
+        .unwrap()
+        .into_parts()
+        .1
+        .unwrap();
+
+        for candidate in [
+            lexical_skill.join("guide.md"),
+            skill_root.join("guide.md"),
+            std::fs::canonicalize(skill_root.join("guide.md")).unwrap(),
+        ] {
+            assert_eq!(
+                frozen.read_frozen_path(&candidate).as_deref(),
+                Some(b"guide\n".as_slice()),
+                "{}",
+                candidate.display()
+            );
+            assert!(
+                frozen.load_frozen_supporting_file(&candidate).is_some(),
+                "{}",
+                candidate.display()
+            );
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
     fn ancestor_retarget_during_revalidation_never_inventories_the_alternate_tree() {
         #[cfg(unix)]
         use std::os::unix::fs::symlink;
@@ -1612,6 +1674,34 @@ Read [the guide](references/guide.md),
         assert!(frozen.read_frozen_path(&guide).is_none());
         assert!(frozen.load_frozen_supporting_file(&guide).is_none());
         assert_eq!(supporting_document.text, "first\nsecond\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn frozen_reads_a_long_supporting_file_under_a_short_canonical_root() {
+        use std::os::windows::ffi::OsStrExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("SKILL.md"), "entrypoint").unwrap();
+        let mut parent = directory.path().to_path_buf();
+        while parent.join("guide.md").as_os_str().encode_wide().count() <= 260 {
+            parent.push("d".repeat(80));
+        }
+        fs::create_dir_all(&parent).unwrap();
+        let guide = parent.join("guide.md");
+        fs::write(&guide, "long support").unwrap();
+        let canonical = std::fs::canonicalize(&guide).unwrap();
+        assert!(
+            canonical.as_os_str().encode_wide().count() > 260,
+            "the fixture must exceed MAX_PATH to keep its verbatim spelling"
+        );
+
+        let frozen = frozen_skill_package(directory.path(), "entrypoint", false).unwrap();
+        assert_eq!(
+            frozen.read_frozen_path(&canonical).as_deref(),
+            Some(b"long support".as_slice())
+        );
+        assert!(frozen.load_frozen_supporting_file(&canonical).is_some());
     }
 
     #[cfg(any(unix, windows))]

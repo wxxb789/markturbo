@@ -32,9 +32,14 @@ pub const MAX_REVIEW_GENERATED_TEXT_BYTES: usize = 16 * 1024;
 /// Maximum UTF-8 byte length of one source quote retained by a Review.
 pub const MAX_REVIEW_SOURCE_QUOTE_BYTES: usize = 128 * 1024;
 /// Maximum source bytes represented by one Agent Skill file.
-pub const MAX_SKILL_FILE_BYTES: u64 = 512 * 1024;
+///
+/// The canonical limit lives in [`crate::model::AGENT_SKILL_MAX_FILE_BYTES`];
+/// this alias keeps the document-domain name without restating the number.
+pub const MAX_SKILL_FILE_BYTES: u64 = crate::model::AGENT_SKILL_MAX_FILE_BYTES as u64;
 /// Maximum source bytes represented by one Agent Skill package.
-pub const MAX_SKILL_PACKAGE_BYTES: u64 = 4 * 1024 * 1024;
+///
+/// The canonical limit lives in [`crate::model::AGENT_SKILL_MAX_TOTAL_BYTES`].
+pub const MAX_SKILL_PACKAGE_BYTES: u64 = crate::model::AGENT_SKILL_MAX_TOTAL_BYTES as u64;
 
 /// The kind of artifact the reviewer should understand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -286,13 +291,6 @@ impl ReviewScope {
 
     pub const fn is_selection(self) -> bool {
         matches!(self, Self::Selection { .. })
-    }
-
-    pub const fn selection_range(self) -> Option<ByteRange> {
-        match self {
-            Self::Selection { range, .. } => Some(range),
-            _ => None,
-        }
     }
 
     pub const fn missing_context(self) -> bool {
@@ -662,21 +660,12 @@ impl SkillPackage {
     /// Encode each frame as path length, path bytes, content length, content
     /// bytes.  Lengths are big-endian u64 values to make the framing
     /// unambiguous and independent of host architecture.
-    pub fn framed_bytes(&self) -> Vec<u8> {
-        let capacity = self
-            .files
-            .iter()
-            .map(SkillPackageFile::encoded_frame_len)
-            .sum();
-        let mut encoded = Vec::with_capacity(capacity);
+    pub fn framed_bytes(&self) -> Result<Vec<u8>, SkillPackageError> {
+        let mut encoded = Vec::new();
         for file in &self.files {
-            let content = file.source_content();
-            encoded.extend_from_slice(&(file.path.len() as u64).to_be_bytes());
-            encoded.extend_from_slice(file.path.as_bytes());
-            encoded.extend_from_slice(&(content.len() as u64).to_be_bytes());
-            encoded.extend_from_slice(&content);
+            encoded.extend(file.framed_frame()?);
         }
-        encoded
+        Ok(encoded)
     }
 }
 
@@ -685,14 +674,34 @@ impl SkillPackageFile {
         match &self.payload {
             SkillFilePayload::Utf8 { content } => Cow::Borrowed(content.as_bytes()),
             SkillFilePayload::RawBinary { bytes, .. } => Cow::Borrowed(bytes),
-            SkillFilePayload::Binary { sha256 } => Cow::Owned(
-                crate::model::metadata_only_source_content(self.byte_size, sha256),
-            ),
+            SkillFilePayload::Binary { sha256 } => {
+                let canonical = crate::hex::decode::<32>(sha256)
+                    .map(|digest| crate::hex::encode(&digest))
+                    .unwrap_or_else(|| sha256.clone());
+                Cow::Owned(crate::model::metadata_only_source_content(
+                    self.byte_size,
+                    &canonical,
+                ))
+            }
         }
     }
 
-    fn encoded_frame_len(&self) -> usize {
-        16 + self.path.len() + self.source_content().len()
+    fn framed_frame(&self) -> Result<Vec<u8>, SkillPackageError> {
+        use crate::model::AgentSkillInventoryError as InventoryError;
+        crate::model::encode_length_delimited_frame(&self.path, &self.source_content()).map_err(
+            |error| match error {
+                InventoryError::InvalidRelativePath => SkillPackageError::InvalidRelativePath,
+                InventoryError::ByteSizeOverflow => SkillPackageError::ByteSizeOverflow,
+                InventoryError::FileTooLarge => SkillPackageError::FileTooLarge {
+                    path: self.path.clone(),
+                    byte_size: self.byte_size,
+                    limit: MAX_SKILL_FILE_BYTES,
+                },
+                other => SkillPackageError::Validation(ReviewValidationError::InvalidSkillPackage(
+                    other.to_string(),
+                )),
+            },
+        )
     }
 }
 
@@ -763,13 +772,6 @@ impl ReviewSource {
 
     pub fn agent_skill_package(package: SkillPackage) -> Self {
         Self::AgentSkillPackage { package }
-    }
-
-    pub fn document_text(&self) -> Option<&str> {
-        match self {
-            Self::Document { text, .. } => Some(text),
-            Self::AgentSkillPackage { .. } => None,
-        }
     }
 
     pub fn package(&self) -> Option<&SkillPackage> {
@@ -940,18 +942,20 @@ impl ReviewRequest {
     /// The editable source bytes covered by this request, excluding context
     /// evidence and provider protocol framing. Anchors and Revision always use
     /// this source identity, never a concatenated instruction chain.
-    pub fn outbound_bytes(&self) -> Vec<u8> {
+    pub fn outbound_bytes(&self) -> Result<Vec<u8>, ReviewValidationError> {
         match (&self.scope, &self.source) {
             (ReviewScope::Document, ReviewSource::Document { text, .. }) => {
-                text.as_bytes().to_vec()
+                Ok(text.as_bytes().to_vec())
             }
-            (ReviewScope::Selection { range, .. }, ReviewSource::Document { text, .. }) => text
+            (ReviewScope::Selection { range, .. }, ReviewSource::Document { text, .. }) => Ok(text
                 .get(range.start as usize..range.end as usize)
-                .map_or_else(Vec::new, |slice| slice.as_bytes().to_vec()),
+                .map_or_else(Vec::new, |slice| slice.as_bytes().to_vec())),
             (ReviewScope::AgentSkillPackage, ReviewSource::AgentSkillPackage { package }) => {
-                package.framed_bytes()
+                package
+                    .framed_bytes()
+                    .map_err(|error| ReviewValidationError::InvalidSkillPackage(error.to_string()))
             }
-            _ => Vec::new(),
+            _ => Ok(Vec::new()),
         }
     }
 
@@ -963,10 +967,6 @@ impl ReviewRequest {
             }
             _ => None,
         }
-    }
-
-    pub fn is_current(&self, snapshot: SourceSnapshot) -> bool {
-        self.snapshot.matches(snapshot)
     }
 }
 
@@ -1125,11 +1125,6 @@ impl ClarificationQuestion {
             priority,
             impact: None,
         }
-    }
-
-    pub fn with_impact(mut self, impact: impl Into<StructuredText>) -> Self {
-        self.impact = Some(impact.into());
-        self
     }
 }
 
@@ -1482,16 +1477,6 @@ pub enum ReviewStatus {
     Diagnostic,
 }
 
-impl ReviewStatus {
-    pub const fn is_stale(self) -> bool {
-        matches!(self, Self::Stale)
-    }
-
-    pub const fn is_diagnostic(self) -> bool {
-        matches!(self, Self::Diagnostic)
-    }
-}
-
 /// Diagnostics are status, not model content.  They are safe to show when no
 /// provider is configured or a response is cancelled, timed out, malformed,
 /// oversized, or unavailable.
@@ -1600,10 +1585,6 @@ impl ReviewResult {
             }
             _ => Err(ReviewValidationError::InvalidResultState),
         }
-    }
-
-    pub fn is_stale_against(&self, current: SourceSnapshot) -> bool {
-        !self.snapshot.matches(current)
     }
 
     /// Retain the same immutable output while changing only its application
@@ -1978,31 +1959,11 @@ fn sha256_matches(bytes: &[u8], expected: &str) -> bool {
     Sha256::digest(bytes).as_slice() == expected.as_slice()
 }
 
+/// Reuse the one package normalizer; anchors and inventory entries share the
+/// same rule, and only the error taxonomy differs.
 fn normalize_relative_path(raw: &str) -> Result<String, ReviewValidationError> {
-    if raw.is_empty() || raw.contains('\0') {
-        return Err(ReviewValidationError::AnchorPathNotNormalized);
-    }
-    let path = raw.replace('\\', "/");
-    if path.starts_with('/')
-        || path
-            .as_bytes()
-            .get(1)
-            .is_some_and(|character| *character == b':')
-    {
-        return Err(ReviewValidationError::AnchorPathNotNormalized);
-    }
-    let mut components = Vec::new();
-    for component in path.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => return Err(ReviewValidationError::AnchorPathNotNormalized),
-            component => components.push(component),
-        }
-    }
-    if components.is_empty() {
-        return Err(ReviewValidationError::AnchorPathNotNormalized);
-    }
-    Ok(components.join("/"))
+    crate::model::normalize_relative_path(raw)
+        .map_err(|_| ReviewValidationError::AnchorPathNotNormalized)
 }
 
 fn validate_skill_package_entries(
@@ -2986,11 +2947,25 @@ mod tests {
         assert!(package.is_partial());
         let frames = package.source_frames();
         assert_eq!(frames[0].path(), "SKILL.md");
-        let bytes = package.framed_bytes();
+        let bytes = package.framed_bytes().expect("frame the package");
         assert_eq!(&bytes[..8], &(8_u64.to_be_bytes()));
         assert_eq!(
             u64::from_be_bytes(bytes[8 + 8..8 + 8 + 8].try_into().unwrap()),
             1
+        );
+    }
+
+    #[test]
+    fn a_path_mutated_after_construction_frames_as_an_error_not_a_panic() {
+        let mut package = SkillPackage::new(
+            vec![SkillPackageFile::text("SKILL.md", "hello", "entry").unwrap()],
+            Vec::new(),
+        )
+        .unwrap();
+        package.files[0].path = "../notes.md".to_owned();
+        assert_eq!(
+            package.framed_bytes(),
+            Err(SkillPackageError::InvalidRelativePath)
         );
     }
 
