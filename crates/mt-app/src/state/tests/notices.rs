@@ -388,11 +388,6 @@ fn one_classifier_maps_every_model_call_failure_to_its_usage_event() {
             None,
         ),
         (
-            "revision oversized response",
-            Box::new(RevisionError::ResponseTooLarge),
-            Some(UsageEvent::ProviderFailure),
-        ),
-        (
             "revision malformed response",
             Box::new(RevisionError::MalformedResponse),
             Some(UsageEvent::ProviderFailure),
@@ -434,13 +429,11 @@ fn one_classifier_maps_every_model_call_failure_to_its_usage_event() {
             Box::new(translation_call(error)),
             Some(UsageEvent::ProviderFailure),
         ));
-        if !matches!(error, ModelCallError::ResponseTooLarge { .. }) {
-            cases.push((
-                "revision shared call",
-                Box::new(RevisionError::Call(error)),
-                Some(UsageEvent::ProviderFailure),
-            ));
-        }
+        cases.push((
+            "revision shared call",
+            Box::new(RevisionError::Call(error)),
+            Some(UsageEvent::ProviderFailure),
+        ));
     }
 
     for (name, error, expected) in cases {

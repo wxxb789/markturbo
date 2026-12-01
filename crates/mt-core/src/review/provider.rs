@@ -253,7 +253,6 @@ pub enum RevisionError {
     ConsentMismatch,
     Call(ModelCallError),
     RequestTooLarge,
-    ResponseTooLarge,
     MalformedResponse,
     ProposalRejected,
 }

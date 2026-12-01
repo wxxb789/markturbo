@@ -1185,7 +1185,12 @@ mod tests {
             "the unavailable Accept cannot be pressed"
         );
         app.press_key("a").expect("press A");
-        app.next_frame(Duration::from_millis(16)).expect("a frame");
+        let mut moved = Duration::ZERO;
+        while moved < Duration::from_millis(200) {
+            moved += app
+                .next_frame(Duration::from_millis(100))
+                .expect("a decision would land by now");
+        }
         assert!(app.shows("0 of 2 decided"), "A decided nothing");
 
         // The untouched hunk is still where the edit left it, and accepts.
@@ -1364,15 +1369,27 @@ mod tests {
         app.press("id:probe-waiting-consent")
             .expect("wait for consent");
         app.press_key("a").expect("A under the card");
-        app.next_frame(Duration::from_millis(16))
-            .expect("a decision would land by now");
-        app.wait_for("text:1 of 2 decided")
-            .expect("A decided under the card");
+        let mut moved = Duration::ZERO;
+        while moved < Duration::from_millis(200) {
+            moved += app
+                .next_frame(Duration::from_millis(100))
+                .expect("a decision would land by now");
+        }
+        assert!(
+            app.shows("1 of 2 decided"),
+            "A under the card decided the second hunk"
+        );
         app.press_key("ctrl+z").expect("Undo under the card");
-        app.next_frame(Duration::from_millis(16))
-            .expect("an undo would land by now");
-        app.wait_for("text:1 of 2 decided")
-            .expect("Undo took a decision under the card");
+        let mut moved = Duration::ZERO;
+        while moved < Duration::from_millis(200) {
+            moved += app
+                .next_frame(Duration::from_millis(100))
+                .expect("an undo would land by now");
+        }
+        assert!(
+            app.shows("1 of 2 decided"),
+            "Undo under the card took the first decision back"
+        );
 
         // The card goes: the keys are the field's again.
         app.press("id:probe-consent-gone")

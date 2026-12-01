@@ -194,7 +194,6 @@ impl RevisionError {
             Self::ConsentMismatch => "consent_mismatch",
             Self::Call(error) => error.code(),
             Self::RequestTooLarge => "request_too_large",
-            Self::ResponseTooLarge => "response_too_large",
             Self::MalformedResponse => "malformed_response",
             Self::ProposalRejected => "proposal_rejected",
         }
@@ -204,7 +203,7 @@ impl RevisionError {
 impl ModelCallFailure for RevisionError {
     fn failure_kind(&self) -> Option<ModelFailureKind> {
         match self {
-            Self::ResponseTooLarge | Self::MalformedResponse => Some(ModelFailureKind::Provider),
+            Self::MalformedResponse => Some(ModelFailureKind::Provider),
             Self::Call(error) => error.failure_kind(),
             _ => None,
         }
@@ -239,7 +238,6 @@ impl fmt::Display for RevisionError {
                 }
             },
             Self::RequestTooLarge => "Revision request exceeded its bound",
-            Self::ResponseTooLarge => "Revision provider response exceeded its bound",
             Self::MalformedResponse => "Revision provider response did not match revision-v1",
             Self::ProposalRejected => "Revision proposal was rejected by local validation",
         };
@@ -1298,7 +1296,9 @@ fn revision_exchange_error(error: ExchangeError) -> RevisionError {
         ExchangeError::MissingResponseText => {
             RevisionError::Call(ModelCallError::MissingResponseText)
         }
-        ExchangeError::ResponseTooLarge { .. } => RevisionError::ResponseTooLarge,
+        ExchangeError::ResponseTooLarge { byte_size, limit } => {
+            RevisionError::Call(ModelCallError::ResponseTooLarge { byte_size, limit })
+        }
         ExchangeError::MalformedResponse => RevisionError::MalformedResponse,
     }
 }
@@ -1345,7 +1345,10 @@ fn execute_revision(
         )
         .map_err(|error| {
             let revision_error = revision_exchange_error(error);
-            if revision_error == RevisionError::ResponseTooLarge {
+            if matches!(
+                revision_error,
+                RevisionError::Call(ModelCallError::ResponseTooLarge { .. })
+            ) {
                 RevisionExecutionError::new(revision_error, answers.clone())
             } else {
                 RevisionExecutionError::with_payload(
@@ -2036,7 +2039,13 @@ mod tests {
             )
             .unwrap_err();
 
-        assert_eq!(error.error(), RevisionError::ResponseTooLarge);
+        assert_eq!(
+            error.error(),
+            RevisionError::Call(ModelCallError::ResponseTooLarge {
+                byte_size: REVISION_MAX_DECODED_RESPONSE_BYTES + 1,
+                limit: REVISION_MAX_DECODED_RESPONSE_BYTES,
+            })
+        );
         assert_eq!(error.answers(), &answers);
         assert!(error.user_payload().is_none());
         assert!(error.raw_model_response().is_none());
@@ -2527,20 +2536,23 @@ mod tests {
                 "missing_response_text",
                 "Revision provider returned no response text",
             ),
+            (
+                ModelCallError::ResponseTooLarge {
+                    byte_size: 10,
+                    limit: 4,
+                },
+                "response_too_large",
+                "Revision provider response exceeded its bound",
+            ),
         ] {
             let error = RevisionError::Call(error);
             assert_eq!(error.to_string(), expected);
             assert_eq!(error.code(), code);
         }
         assert_eq!(RevisionError::RequestTooLarge.code(), "request_too_large");
-        assert_eq!(RevisionError::ResponseTooLarge.code(), "response_too_large");
         assert_eq!(
             RevisionError::MalformedResponse.code(),
             "malformed_response"
-        );
-        assert_eq!(
-            RevisionError::ResponseTooLarge.to_string(),
-            "Revision provider response exceeded its bound"
         );
         assert_eq!(
             RevisionError::MalformedResponse.to_string(),
