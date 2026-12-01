@@ -409,10 +409,9 @@ impl AppState {
         let loaded = tab.loaded.borrow().clone();
         let state = self.clone();
         self.spawn_task(async move {
-            let saved = io::save_with(&loaded, &text, &authorization).map(|outcome| outcome.stamp);
-            match saved {
-                Ok(stamp) => {
-                    tab.loaded.borrow_mut().stamp = stamp;
+            match io::save_with(&loaded, &text, &authorization) {
+                Ok(outcome) => {
+                    Self::apply_save_outcome(&tab, &outcome);
                     tab.dirty.set(false);
                     tab.conflict.set(false);
                     tab.disk_missing.set(false);
@@ -494,6 +493,30 @@ impl AppState {
     /// commit over it.
     fn advance_disk_baseline(tab: &Tab) {
         tab.disk_generation.begin();
+    }
+
+    /// The whole outcome of a completed save: the version it wrote and every
+    /// source fact the commit refreshed. Copying the stamp alone leaves the
+    /// next save checking an identity, or a Skill binding, the commit replaced.
+    fn apply_save_outcome(tab: &Tab, outcome: &io::SaveOutcome) {
+        let mut loaded = tab.loaded.borrow_mut();
+        loaded.stamp = outcome.stamp.clone();
+        loaded.encoding = outcome.encoding;
+        loaded.had_bom = outcome.had_bom;
+        loaded.source_identity = outcome.source_identity.clone();
+        loaded.skill_origin = outcome.skill_origin.clone();
+    }
+
+    /// The disk version the conflict banner can offer at `path`: a readable
+    /// regular file, never a directory or an unreadable entry.
+    fn readable_regular_file(path: &Path) -> std::io::Result<()> {
+        if !std::fs::metadata(path)?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        std::fs::File::open(path).map(|_| ())
     }
 
     pub(super) fn adopt_disk_version(&self, tab: &Tab, loaded: LoadedFile) {
@@ -617,9 +640,16 @@ impl AppState {
         let authorization = match authorization {
             Ok(authorization) => authorization,
             Err(SaveError::Conflict) => {
-                tab.disk_missing.set(false);
-                self.note_conflict(&tab);
-                self.request_overwrite(&tab);
+                match Self::readable_regular_file(&tab.path) {
+                    Ok(()) => {
+                        tab.disk_missing.set(false);
+                        self.note_conflict(&tab);
+                        self.request_overwrite(&tab);
+                    }
+                    Err(error) => {
+                        self.notify_failure(crate::i18n::Key::OverwriteFailed, &error);
+                    }
+                }
                 return;
             }
             Err(error) => {
@@ -634,7 +664,7 @@ impl AppState {
         self.spawn_task(async move {
             match io::save_with(&loaded, &text, &authorization) {
                 Ok(outcome) => {
-                    tab.loaded.borrow_mut().stamp = outcome.stamp;
+                    Self::apply_save_outcome(&tab, &outcome);
                     tab.dirty.set(false);
                     tab.conflict.set(false);
                     tab.disk_missing.set(false);
@@ -643,14 +673,17 @@ impl AppState {
                     state.record_usage(UsageEvent::ArtifactSaved);
                     state.notify_named(crate::i18n::Key::Saved, &tab.path);
                 }
-                Err(SaveError::Conflict) => {
-                    tab.disk_missing.set(false);
-                    state.note_conflict(&tab);
-                    state.notify_held(SharedString::from(crate::i18n::t(
-                        state.settings.get().language,
-                        crate::i18n::Key::SaveConflictDetail,
-                    )));
-                }
+                Err(SaveError::Conflict) => match Self::readable_regular_file(&tab.path) {
+                    Ok(()) => {
+                        tab.disk_missing.set(false);
+                        state.note_conflict(&tab);
+                        state.notify_held(SharedString::from(crate::i18n::t(
+                            state.settings.get().language,
+                            crate::i18n::Key::SaveConflictDetail,
+                        )));
+                    }
+                    Err(error) => state.notify_failure(crate::i18n::Key::OverwriteFailed, &error),
+                },
                 Err(error) => state.notify_failure(crate::i18n::Key::OverwriteFailed, &error),
             }
             state.focus_editor();
@@ -789,11 +822,11 @@ impl AppState {
         let text = tab.text.get().to_string();
         let saved = {
             let loaded = tab.loaded.borrow();
-            io::save(&loaded, &text, false)
+            io::save_with(&loaded, &text, &SaveAuthorization::normal())
         };
         match saved {
-            Ok(stamp) => {
-                tab.loaded.borrow_mut().stamp = stamp;
+            Ok(outcome) => {
+                Self::apply_save_outcome(&tab, &outcome);
                 tab.dirty.set(false);
                 tab.conflict.set(false);
                 Self::advance_disk_baseline(&tab);
