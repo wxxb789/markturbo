@@ -638,7 +638,7 @@ impl AppState {
 
     async fn save_as_tab(&self, tab: Tab) -> SaveAsOutcome {
         let language = self.settings.get().language;
-        let picked = pick_save_path(
+        let picked = self.pick_with_focus(pick_save_path(
             SaveDialog::new()
                 .title(crate::i18n::t(
                     self.settings.get().language,
@@ -649,7 +649,7 @@ impl AppState {
                     "Markdown",
                     ["md", "markdown"],
                 )),
-        );
+        ));
         // Test-only: the picker was asked before this stop and the answer is
         // not read until the test releases it.
         #[cfg(any(test, feature = "test-vault"))]

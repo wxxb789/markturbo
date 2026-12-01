@@ -151,7 +151,7 @@ and that absence stays pending, not a pass. Their unit tests run in
 `check native`, not the fast gate. Pass the release binary with
 `--exe target/release/markturbo.exe`.
 
-How nsh 0.7.1 exposes views to UIA, and so how the harnesses select them:
+How nsh 0.7.2 exposes views to UIA, and so how the harnesses select them:
 
 - A view's `test_id` is the UIA AutomationId, but only when the view is itself
   an element. An explicit role sets the control type; without one, text,
@@ -215,7 +215,7 @@ How nsh 0.7.1 exposes views to UIA, and so how the harnesses select them:
   `guard-reload`/`guard-cancel`. A harness locates the card by its heading,
   presses the decision's own Button, and proves the effect: the file holds
   the edited bytes only after `guard-overwrite`.
-- nsh 0.7.1 owns the IFileSaveDialog by the hidden window its surface draws
+- nsh 0.7.2 owns the IFileSaveDialog by the hidden window its surface draws
   into, not the visible main window, so Goal 03 finds the picker among the
   process's visible task dialogs (`#32770`) and the picker's own overwrite
   prompt among the task dialogs the picker owns. An owner-of-main-window
@@ -266,7 +266,7 @@ the app only where the behaviour itself needs a restart.
   `FIRST_LAUNCH_` or
   `RESTORE_LAUNCH_`. Headless: `tests/conflict.rs` (the refused save leaves
   the edit in the editor and nothing is written before Overwrite),
-  `tests/tab_close_guard.rs` (Cancel keeps the dirty mark, which nsh 0.7.1's
+  `tests/tab_close_guard.rs` (Cancel keeps the dirty mark, which nsh 0.7.2's
   UIA folds into the `title-file` Button), `tests/recovery_restore.rs` (a
   discarded record is not offered on the next launch),
   `tests/save_as_overwrite.rs` and `ui/revision.rs` `SaveConflictProbe`.
@@ -298,7 +298,7 @@ the app only where the behaviour itself needs a restart.
   and every hunk accepted (`tests/revision_flow.rs`); an edit over every hunk
   offering no Accept and Done writing nothing
   (`an_edit_over_every_hunk_offers_no_accept_and_done_writes_nothing`); the
-  dirty mark, folded away by nsh 0.7.1's UIA (`tests/revision_flow.rs`); the
+  dirty mark, folded away by nsh 0.7.2's UIA (`tests/revision_flow.rs`); the
   A, R and Ctrl+Z keys and A refused on a changed part (`ui/revision.rs`); a
   safe save over a file changed on disk (`ui/revision.rs`); frontmatter,
   fence and link anchoring (mt-core).
@@ -307,8 +307,20 @@ the app only where the behaviour itself needs a restart.
   (the four entry points, New file among them, each one enabled Button, and
   no recent row, in one UIA query on a clean profile), `PASTE`
   (CF_UNICODETEXT with CJK and a surrogate-pair emoji), `OVERWRITE_NO` (the
-  native dialog's No, then the picker's Escape: the cancel proof; focus and
-  the destination unchanged), `OVERWRITE_YES` (Yes writes the pasted bytes,
+  native dialog's No, then the picker's Escape: the cancel proof; the
+  foreground is sampled every 25 ms on the injected clock, without
+  activating, from a baseline sample taken before the input that closes each
+  picker is issued on its own worker, and until a sample that snapshots that
+  input's issue before its own reads finds the picker gone with the app's own
+  return of the keyboard to the main window, recorded as
+  `picker_focus_return_ms` from the input to the start of that final
+  unbroken return, which never predates the input's own issue, so a reading
+  taken before the input was issued never counts; a NULL foreground breaks
+  that return, and a NULL stretch whose neighbouring non-NULL samples bound
+  it at 500 ms — the baseline's own time
+  when the baseline is NULL — BLOCKs the run as a desktop loss, and the
+  destination stays unchanged),
+  `OVERWRITE_YES` (Yes writes the pasted bytes,
   then the `title-file` Button reads `Show agent context for <name>`),
   `SUBSEQUENT_SAVE` (a typed edit
   saved to the new path), `SAVED_CLOSE` (one recent row), `SAMPLE`
