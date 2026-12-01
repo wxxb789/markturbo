@@ -468,7 +468,7 @@ fn render_diagram(kind: &str, label: &str, source: &str, language: Language) -> 
 mod tests {
     use std::{
         collections::HashMap,
-        sync::{Arc, Mutex, OnceLock},
+        sync::{Arc, Mutex},
         time::Duration,
     };
 
@@ -478,29 +478,23 @@ mod tests {
 
     use super::*;
     use crate::state::AppState;
+    use crate::ui::test_support::probe_file;
 
     const INVALID_DIAGRAM: &str = "```mermaid\nnot a diagram\n```\n";
 
     /// The fixture the probes open: headings, inline code, strong text, two
     /// tasks and body lines.
-    fn probe_path() -> &'static std::path::Path {
-        static FIXTURE: OnceLock<(tempfile::TempDir, std::path::PathBuf)> = OnceLock::new();
-        FIXTURE
-            .get_or_init(|| {
-                let dir = tempfile::tempdir().expect("temp dir");
-                let path = dir.path().join("probe.md");
-                let mut text = String::from(
-                    "# Release plan\n\nthe `agent` runs\n\nlist **one** risk\n\n## Scope\n\n\
-                     - [ ] verify install\n- [x] verify uninstall\n\n",
-                );
-                for index in 0..20 {
-                    text.push_str(&format!("line {index}\n"));
-                }
-                std::fs::write(&path, text).expect("write the fixture");
-                (dir, path)
-            })
-            .1
-            .as_path()
+    fn probe_path() -> std::path::PathBuf {
+        probe_file("preview", "probe.md", || {
+            let mut text = String::from(
+                "# Release plan\n\nthe `agent` runs\n\nlist **one** risk\n\n## Scope\n\n\
+                 - [ ] verify install\n- [x] verify uninstall\n\n",
+            );
+            for index in 0..20 {
+                text.push_str(&format!("line {index}\n"));
+            }
+            text
+        })
     }
 
     /// The state with the fixture open (the tab arrives on a task).
@@ -509,21 +503,14 @@ mod tests {
         if let Some(parent) = probe_path().parent() {
             state.open_folder(parent.to_path_buf());
         }
-        state.open_file(probe_path().to_path_buf());
+        state.open_file(probe_path());
         state
     }
 
-    fn failure_path() -> &'static std::path::Path {
-        static FIXTURE: OnceLock<(tempfile::TempDir, std::path::PathBuf)> = OnceLock::new();
-        FIXTURE
-            .get_or_init(|| {
-                let dir = tempfile::tempdir().expect("temp dir");
-                let path = dir.path().join("failure.md");
-                std::fs::write(&path, INVALID_DIAGRAM).expect("write the invalid diagram");
-                (dir, path)
-            })
-            .1
-            .as_path()
+    fn failure_path() -> std::path::PathBuf {
+        probe_file("preview-failure", "failure.md", || {
+            INVALID_DIAGRAM.to_owned()
+        })
     }
 
     fn failure_state() -> AppState {

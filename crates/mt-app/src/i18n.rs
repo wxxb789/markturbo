@@ -31,6 +31,7 @@ pub enum Key {
     Revising,
     PreviewEmpty,
     PreviewLoading,
+    PreviewTooLarge,
     DiagramCouldNotRender,
     SaveConflictDetail,
     Opened,
@@ -748,6 +749,7 @@ fn english(key: Key) -> &'static str {
         Key::Revising => "Revising…",
         Key::PreviewEmpty => "Nothing to preview yet.",
         Key::PreviewLoading => "Preparing preview…",
+        Key::PreviewTooLarge => "This preview is too large to display.",
         Key::DiagramCouldNotRender => "could not render",
         Key::SaveConflictDetail => {
             "Save refused: the file changed on disk. Compare versions, keep yours, use the disk version, or choose Save As…."
@@ -965,6 +967,7 @@ fn chinese(key: Key) -> &'static str {
         Key::Revising => "正在修订…",
         Key::PreviewEmpty => "暂无内容可预览。",
         Key::PreviewLoading => "正在准备预览…",
+        Key::PreviewTooLarge => "预览内容过大，无法显示。",
         Key::DiagramCouldNotRender => "无法渲染",
         Key::SaveConflictDetail => {
             "保存被拒绝：磁盘上的文件已更改。请比较版本、保留你的版本、采用磁盘版本，或选择“另存为…”。"
@@ -1193,6 +1196,7 @@ mod tests {
         Key::ModeNative,
         Key::ModeWeb,
         Key::WebPreviewFailed,
+        Key::PreviewTooLarge,
         Key::Saved,
         Key::Open,
         Key::Theme,

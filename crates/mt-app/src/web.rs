@@ -94,10 +94,11 @@ pub(crate) fn build_html_localized(
     let page = neutralize_document_links(&page);
     let host = format!("{host_prefix}{}{host_suffix}", escape_srcdoc(&page));
     if host.encode_utf16().count() > MAX_HOST_UTF16_UNITS {
+        let too_large = crate::i18n::t(language, crate::i18n::Key::PreviewTooLarge);
         return format!(
-            "<!doctype html><html><head>{}<meta charset=\"utf-8\"></head>\
-             <body><p role=\"alert\">This preview is too large to display.</p></body></html>",
-            csp_meta("")
+            "<!doctype html><html><head>{csp}<meta charset=\"utf-8\"></head>\
+             <body><p role=\"alert\">{too_large}</p></body></html>",
+            csp = csp_meta(""),
         );
     }
     host
