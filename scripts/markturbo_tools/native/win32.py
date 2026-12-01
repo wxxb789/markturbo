@@ -1110,6 +1110,11 @@ class Win32:
 
 CLIPBOARD_OPEN_TIMEOUT_SECONDS = 3.0
 CLIPBOARD_OPEN_RETRY_SECONDS = 0.02
+CLIPBOARD_SETTLE_SECONDS = 0.15
+CLIPBOARD_SETTLE_TIMEOUT_SECONDS = 2.0
+CLIPBOARD_SETTLE_POLL_SECONDS = 0.02
+CLIPBOARD_VERIFY_ATTEMPTS = 4
+CLIPBOARD_VERIFY_TIMEOUT_SECONDS = 5.0
 
 
 def open_clipboard_with_retry(
@@ -1145,6 +1150,29 @@ def open_clipboard_with_retry(
         sleep(CLIPBOARD_OPEN_RETRY_SECONDS)
 
 
+def _wait_clipboard_settled(
+    sequence: Callable[[], int],
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    deadline: float,
+) -> None:
+    # The Remote Desktop clipboard relay round-trips content after every
+    # change: trust a read only once the change count has stopped moving.
+    if clock() >= deadline:
+        return
+    last = sequence()
+    stable_since = clock()
+    while clock() < deadline:
+        sleep(CLIPBOARD_SETTLE_POLL_SECONDS)
+        now = clock()
+        current = sequence()
+        if current != last:
+            last = current
+            stable_since = now
+        elif now - stable_since >= CLIPBOARD_SETTLE_SECONDS:
+            return
+
+
 class _ClipboardApi:
     """The Win32 text clipboard, declared once."""
 
@@ -1174,6 +1202,7 @@ class _ClipboardApi:
         kernel32.GlobalLock.restype = wt.LPVOID
         kernel32.GlobalUnlock.argtypes = [wt.HGLOBAL]
         kernel32.GlobalUnlock.restype = wt.BOOL
+        user32.GetClipboardSequenceNumber.restype = wt.DWORD
         self.user32 = user32
         self.kernel32 = kernel32
 
@@ -1188,6 +1217,67 @@ class _ClipboardApi:
             lambda: bool(self.user32.OpenClipboard(None)),
             lambda: bool(self.user32.GetOpenClipboardWindow()),
         )
+
+
+def clipboard_sequence_number() -> int:
+    """The clipboard's change count (`GetClipboardSequenceNumber`)."""
+    return int(_ClipboardApi.get().user32.GetClipboardSequenceNumber())
+
+
+def write_clipboard_text_verified(
+    value: str | None,
+    write: Callable[[str | None], None],
+    read: Callable[[], str | None],
+    sequence: Callable[[], int],
+    *,
+    clock: Callable[[], float] = time.perf_counter,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    """Write `value` and read it back until it holds; the number of rewrites.
+
+    A relay that replaces or empties the value before it settles gets one
+    rewrite per attempt; a value still unread after the attempt and time
+    budgets blocks the run with the content-free `CLIPBOARD_TEXT_READ_FAILED`.
+    """
+    deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
+    for attempt in range(CLIPBOARD_VERIFY_ATTEMPTS):
+        if attempt:
+            count("clipboard_retries")
+        write(value)
+        _wait_clipboard_settled(
+            sequence, clock, sleep, min(deadline, clock() + CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
+        )
+        if read() == value:
+            return attempt
+        if clock() >= deadline:
+            break
+    raise HarnessBlocked("CLIPBOARD_TEXT_READ_FAILED")
+
+
+def read_clipboard_text_settled(
+    read: Callable[[], str | None],
+    *,
+    sequence: Callable[[], int] = clipboard_sequence_number,
+    clock: Callable[[], float] = time.perf_counter,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str | None:
+    """The clipboard's text once its change count settles; None for no text.
+
+    The session's start-of-run save reads through this: a relay mid-round can
+    show an empty clipboard, so an empty read is retried the same way, and a
+    clipboard that truly holds no text is not an error.
+    """
+    deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
+    for _ in range(CLIPBOARD_VERIFY_ATTEMPTS):
+        _wait_clipboard_settled(
+            sequence, clock, sleep, min(deadline, clock() + CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
+        )
+        value = read()
+        if value is not None:
+            return value
+        if clock() >= deadline:
+            break
+    return None
 
 
 _CLIPBOARD_SENTINEL_COUNTER = itertools.count(1)

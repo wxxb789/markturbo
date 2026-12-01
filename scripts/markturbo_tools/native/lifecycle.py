@@ -46,6 +46,7 @@ from .win32 import (
     WTS_ACTIVE,
     Win32,
     read_clipboard_text,
+    read_clipboard_text_settled,
     remove_tree_with_retry,
     write_clipboard_text,
 )
@@ -179,7 +180,7 @@ class NativeSession:
                 win32, parent = _preflight(exe, expected_hash, scratch)
                 win32.keep_display_awake()
                 self._awake = win32
-                self._clipboard = read_clipboard_text()
+                self._clipboard = read_clipboard_text_settled(read_clipboard_text)
                 self._clipboard_saved = True
                 self._preflight_result = (win32, parent)
             except Exception as error:

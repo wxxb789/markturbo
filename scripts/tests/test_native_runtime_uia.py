@@ -1930,6 +1930,78 @@ class NestedTimeoutTests(unittest.TestCase):
         self.assertLess(elapsed_ms, (fake.now - started) * 1000)
 
 
+class RelayingClipboardWin32(FakeEditorWin32):
+    """The Remote Desktop relay replaces the clipboard on the read after a write."""
+
+    def __init__(self, document: str, replacements: int) -> None:
+        super().__init__(document)
+        self.replacements = replacements
+        self.raw_writes: list[str | None] = []
+
+    def raw_write(self, value: str | None) -> None:
+        self.raw_writes.append(value)
+        self.clipboard = value
+        self.sequence += 1
+
+    def relay_read(self) -> str | None:
+        if self.replacements:
+            self.replacements -= 1
+            self.clipboard = "relay content"
+            self.sequence += 1
+        return self.clipboard
+
+
+class ClipboardRelayTests(unittest.TestCase):
+    """A relay round trip around a sentinel write is retried, never read as the
+    editor's text."""
+
+    def relay_harness(self, win32: RelayingClipboardWin32) -> object:
+        harness = native_harness(FreshRootFactory([FakeRoot([editor_control()])]), 1.0)
+        harness.win32 = win32
+        harness.read_text_clipboard = win32.relay_read
+        harness.clipboard_sequence_number = lambda: win32.sequence
+        now = [0.0]
+        harness.clock = lambda: now[0]
+        harness.sleep = lambda seconds: now.__setitem__(0, now[0] + seconds)
+        return harness
+
+    def test_a_relay_that_replaces_the_sentinel_once_costs_one_retry(self) -> None:
+        win32 = RelayingClipboardWin32("text", replacements=1)
+        harness = self.relay_harness(win32)
+        metrics = runtime.RunMetrics()
+        token = runtime._ACTIVE_METRICS.set(metrics)
+        try:
+            with mock.patch.object(native_app, "write_clipboard_text", win32.raw_write):
+                actual = harness.read_editor_fingerprint(running_app())
+        finally:
+            runtime._ACTIVE_METRICS.reset(token)
+
+        self.assertEqual(actual, runtime.fingerprint_text("text"))
+        self.assertEqual(len(win32.raw_writes), 2)
+        self.assertNotEqual(win32.raw_writes[0], "relay content")
+        self.assertEqual(win32.raw_writes[0], win32.raw_writes[1])
+        self.assertEqual(win32.clipboard, "text")
+        self.assertEqual(metrics.counters["clipboard_retries"], 1)
+
+    def test_a_relay_that_keeps_replacing_the_sentinel_blocks_after_the_budget(self) -> None:
+        win32 = RelayingClipboardWin32("text", replacements=10_000)
+        harness = self.relay_harness(win32)
+        metrics = runtime.RunMetrics()
+        token = runtime._ACTIVE_METRICS.set(metrics)
+        try:
+            with mock.patch.object(native_app, "write_clipboard_text", win32.raw_write):
+                with self.assertRaises(runtime.HarnessBlocked) as raised:
+                    harness.read_editor_fingerprint(running_app())
+        finally:
+            runtime._ACTIVE_METRICS.reset(token)
+
+        self.assertEqual(raised.exception.code, "CLIPBOARD_TEXT_READ_FAILED")
+        self.assertEqual(len(win32.raw_writes), native_win32.CLIPBOARD_VERIFY_ATTEMPTS)
+        self.assertEqual(
+            metrics.counters["clipboard_retries"], native_win32.CLIPBOARD_VERIFY_ATTEMPTS - 1
+        )
+
+
 class ForegroundCauseTests(unittest.TestCase):
     class RefusingUser32:
         def IsIconic(self, _hwnd):

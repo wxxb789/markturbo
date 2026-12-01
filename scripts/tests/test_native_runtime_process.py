@@ -816,6 +816,174 @@ class ClipboardOpenRetryTests(unittest.TestCase):
         self.assertGreater(len(calls), 100)
 
 
+class ClipboardSettlementTests(unittest.TestCase):
+    """A write is verified only after the clipboard's change count settles."""
+
+    def fake_clock(self) -> tuple[list[float], Any, Any]:
+        now = [0.0]
+        return now, (lambda: now[0]), (lambda seconds: now.__setitem__(0, now[0] + seconds))
+
+    def test_a_write_is_verified_after_the_sequence_number_settles(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        sequence = [11]
+        clipboard: list[str | None] = [None]
+        writes: list[str | None] = []
+
+        def write(value: str | None) -> None:
+            writes.append(value)
+            clipboard[0] = value
+            sequence[0] += 1
+
+        retries = native_win32.write_clipboard_text_verified(
+            "sentinel", write, lambda: clipboard[0], lambda: sequence[0], clock=clock, sleep=sleep
+        )
+
+        self.assertEqual((retries, writes, clipboard[0]), (0, ["sentinel"], "sentinel"))
+        self.assertGreaterEqual(now[0], native_win32.CLIPBOARD_SETTLE_SECONDS)
+        self.assertLess(now[0], native_win32.CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
+
+    def test_a_settle_that_never_quiets_is_capped(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        clipboard: list[str | None] = [None]
+        moves = [0]
+
+        def write(value: str | None) -> None:
+            clipboard[0] = value
+
+        def moving() -> int:
+            moves[0] += 1
+            return moves[0]
+
+        retries = native_win32.write_clipboard_text_verified(
+            "sentinel", write, lambda: clipboard[0], moving, clock=clock, sleep=sleep
+        )
+
+        self.assertEqual(retries, 0)
+        self.assertGreaterEqual(now[0], native_win32.CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
+        self.assertLess(now[0], native_win32.CLIPBOARD_VERIFY_TIMEOUT_SECONDS)
+
+    def test_a_relay_that_replaces_the_write_costs_one_rewrite_and_is_counted(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        sequence = [11]
+        clipboard: list[str | None] = [None]
+        writes: list[str | None] = []
+        replacements = [1]
+
+        def write(value: str | None) -> None:
+            writes.append(value)
+            clipboard[0] = value
+            sequence[0] += 1
+
+        def read() -> str | None:
+            if replacements[0]:
+                replacements[0] -= 1
+                clipboard[0] = "relay content"
+                sequence[0] += 1
+            return clipboard[0]
+
+        metrics = runtime.RunMetrics()
+        token = runtime._ACTIVE_METRICS.set(metrics)
+        try:
+            retries = native_win32.write_clipboard_text_verified(
+                "sentinel", write, read, lambda: sequence[0], clock=clock, sleep=sleep
+            )
+        finally:
+            runtime._ACTIVE_METRICS.reset(token)
+
+        self.assertEqual((retries, writes), (1, ["sentinel", "sentinel"]))
+        self.assertEqual(clipboard[0], "sentinel")
+        self.assertEqual(metrics.counters["clipboard_retries"], 1)
+
+    def test_a_write_the_relay_keeps_replacing_blocks_after_the_attempt_budget(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        sequence = [11]
+        clipboard: list[str | None] = [None]
+        writes: list[str | None] = []
+
+        def write(value: str | None) -> None:
+            writes.append(value)
+            clipboard[0] = value
+            sequence[0] += 1
+
+        def read() -> str | None:
+            clipboard[0] = "relay content"
+            sequence[0] += 1
+            return clipboard[0]
+
+        metrics = runtime.RunMetrics()
+        token = runtime._ACTIVE_METRICS.set(metrics)
+        try:
+            with self.assertRaises(runtime.HarnessBlocked) as raised:
+                native_win32.write_clipboard_text_verified(
+                    "sentinel", write, read, lambda: sequence[0], clock=clock, sleep=sleep
+                )
+        finally:
+            runtime._ACTIVE_METRICS.reset(token)
+
+        self.assertEqual(raised.exception.code, "CLIPBOARD_TEXT_READ_FAILED")
+        self.assertEqual(len(writes), native_win32.CLIPBOARD_VERIFY_ATTEMPTS)
+        self.assertEqual(
+            metrics.counters["clipboard_retries"], native_win32.CLIPBOARD_VERIFY_ATTEMPTS - 1
+        )
+
+    def test_a_write_the_relay_keeps_replacing_ends_at_the_time_budget(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        clipboard: list[str | None] = [None]
+        writes: list[str | None] = []
+        moves = [0]
+
+        def write(value: str | None) -> None:
+            writes.append(value)
+            clipboard[0] = value
+
+        def moving() -> int:
+            moves[0] += 1
+            return moves[0]
+
+        def read() -> str | None:
+            clipboard[0] = "relay content"
+            return clipboard[0]
+
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            native_win32.write_clipboard_text_verified(
+                "sentinel", write, read, moving, clock=clock, sleep=sleep
+            )
+
+        self.assertEqual(raised.exception.code, "CLIPBOARD_TEXT_READ_FAILED")
+        self.assertGreaterEqual(now[0], native_win32.CLIPBOARD_VERIFY_TIMEOUT_SECONDS)
+        self.assertLess(len(writes), native_win32.CLIPBOARD_VERIFY_ATTEMPTS)
+
+    def test_a_settled_read_retries_a_transiently_empty_clipboard(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        values = iter([None, "user clipboard"])
+        reads: list[object] = []
+
+        def read() -> str | None:
+            reads.append(None)
+            return next(values)
+
+        value = native_win32.read_clipboard_text_settled(
+            read, sequence=lambda: 5, clock=clock, sleep=sleep
+        )
+
+        self.assertEqual(value, "user clipboard")
+        self.assertEqual(len(reads), 2)
+
+    def test_a_clipboard_with_no_text_reads_as_none_not_a_failure(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        reads: list[object] = []
+
+        def read() -> None:
+            reads.append(None)
+
+        self.assertIsNone(
+            native_win32.read_clipboard_text_settled(
+                read, sequence=lambda: 5, clock=clock, sleep=sleep
+            )
+        )
+        self.assertEqual(len(reads), native_win32.CLIPBOARD_VERIFY_ATTEMPTS)
+
+
 class ExecutionStateTests(unittest.TestCase):
     def test_the_run_keeps_the_display_on_and_releases_it(self) -> None:
         calls: list[int] = []

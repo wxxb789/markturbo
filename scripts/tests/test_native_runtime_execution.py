@@ -77,7 +77,13 @@ class PhaseTests(unittest.TestCase):
         self.assertTrue(all(timing["ms"] > 0 for timing in metrics["phase_timings"]))
         self.assertEqual(
             metrics["counters"],
-            {"editor_reads": 2, "copy_resends": 0, "foreground_recoveries": 0, "uia_queries": 1},
+            {
+                "editor_reads": 2,
+                "copy_resends": 0,
+                "clipboard_retries": 0,
+                "foreground_recoveries": 0,
+                "uia_queries": 1,
+            },
         )
         evidence.validate_metrics(metrics)
         # Outside a goal run nothing is recorded or counted.
@@ -631,6 +637,27 @@ class NativeSessionTests(unittest.TestCase):
         self.assertEqual((code, value["status"], reason), (2, "BLOCKED", "CLIPBOARD_CONTAINS_NON_TEXT"))
         # Nothing was saved, so nothing is written back; the display is released.
         self.assertEqual(fake.events, ["preflight", "awake", "sleep"])
+
+    def test_the_session_save_retries_an_empty_clipboard_read(self) -> None:
+        fake = SessionFake()
+        reads = iter([None, "user clipboard"])
+
+        def transient() -> str | None:
+            fake.events.append("save-clipboard")
+            return next(reads)
+
+        with tempfile.TemporaryDirectory() as temporary, fake.patches():
+            exe = Path(temporary) / "markturbo.exe"
+            exe.write_bytes(b"test executable")
+            with mock.patch.object(native_lifecycle, "read_clipboard_text", transient):
+                code, _value, reason = native_lifecycle.run_native_acceptance(
+                    synthetic_args(exe),
+                    synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight),
+                )
+
+        self.assertEqual((code, reason), (0, "ALL_REQUIRED_CASES"))
+        self.assertEqual(fake.events.count("save-clipboard"), 2)
+        self.assertIn(("restore-clipboard", "user clipboard"), fake.events)
 
     def test_a_suite_preflights_copies_and_saves_the_clipboard_once(self) -> None:
         fake = SessionFake()
