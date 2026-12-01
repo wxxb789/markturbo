@@ -277,6 +277,13 @@ fn open_snapshot_file(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
+/// Prove `path` names a readable regular file, without waiting on a FIFO or a
+/// device substituted for it: the one opened handle decides, as it does for a
+/// snapshot read.
+pub fn readable_regular_file(path: &Path) -> std::io::Result<()> {
+    open_snapshot_file(path).map(|_| ())
+}
+
 #[cfg(windows)]
 pub fn file_object_id(file: &File) -> std::io::Result<Option<FileObjectId>> {
     use std::os::windows::io::AsRawHandle;
@@ -1867,6 +1874,46 @@ mod tests {
 
         let start = std::time::Instant::now();
         let error = load(&fifo).expect_err("a FIFO is never read");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "the open must not wait for a writer"
+        );
+    }
+
+    /// The probe the conflict banner uses accepts a regular file and refuses
+    /// a directory, whoever named the path first.
+    #[test]
+    fn the_readable_probe_accepts_a_regular_file_and_refuses_a_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = write_file(directory.path(), "plan.md", b"plan\n");
+
+        assert!(readable_regular_file(&path).is_ok());
+        assert!(
+            readable_regular_file(directory.path()).is_err(),
+            "a directory is never read as a document"
+        );
+        assert!(
+            readable_regular_file(&directory.path().join("absent.md")).is_err(),
+            "a missing path is never read as a document"
+        );
+    }
+
+    /// The same FIFO race through that probe: no writer ever appears, so the
+    /// open must return at once.
+    #[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
+    #[test]
+    fn the_readable_probe_refuses_a_fifo_without_waiting_for_a_writer() {
+        let directory = tempfile::tempdir().unwrap();
+        let fifo = directory.path().join("notes.md");
+        let status = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(
+            status.is_ok_and(|status| status.success()),
+            "mkfifo must create {fifo:?}"
+        );
+
+        let start = std::time::Instant::now();
+        let error = readable_regular_file(&fifo).expect_err("a FIFO is never read");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert!(
             start.elapsed() < std::time::Duration::from_secs(5),
