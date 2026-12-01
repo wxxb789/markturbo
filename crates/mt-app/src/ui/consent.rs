@@ -109,7 +109,7 @@ enum KeyRole {
 /// The watched key of a raw event's logical key. Windows reports Space as
 /// `" "` and the modifier as `Control`; other backends spell
 /// `"Space"`/`"ControlLeft"`. macOS reports Command's press and its release
-/// as `Meta`/`MetaLeft`/`MetaRight` (nsh-platform-macos-0.7.1
+/// as `Meta`/`MetaLeft`/`MetaRight` (nsh-platform-macos-0.7.2
 /// `src/keyboard.rs`), so releasing Command ends the hold as releasing
 /// Control does.
 fn role_of(key: &str) -> KeyRole {
@@ -1882,6 +1882,7 @@ impl S {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::test_support::press_without_settling;
     use mt_core::model::{ModelOperation, ModelRequestDisclosure, OutboundScope, Provider};
     use nsh_core::keymap::Modifiers;
     use nsh_engine::EngineConfig;
@@ -2284,25 +2285,6 @@ mod tests {
         let mut app = Headless::start(config).expect("start the harness");
         app.wait_for("id:consent-card").expect("the card");
         app
-    }
-
-    fn press_without_settling(app: &Headless, selector: &str) {
-        use std::sync::mpsc;
-
-        let id = app.screen().id(selector).expect("the control");
-        let engine = app.engine().control();
-        engine.dispatch_event(
-            id,
-            nsh_core::EventKind::Press,
-            nsh_core::EventPayload::Press(Default::default()),
-        );
-        let (sent, received) = mpsc::channel();
-        engine.flush(move |_| {
-            let _ = sent.send(());
-        });
-        received
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the press flushed");
     }
 
     /// One `PressDown` on `selector`, flushed but not settled: the hold

@@ -768,7 +768,7 @@ mod tests {
         )
         .unwrap();
         let request = ReviewRequest::agent_skill(package, SourceSnapshot::default()).unwrap();
-        let canonical = request.outbound_bytes();
+        let canonical = request.outbound_bytes().expect("frame the package");
         let inspection = inspection_json_for_request(&request).unwrap();
 
         assert_eq!(inspection["source_byte_size"], serde_json::json!(12));

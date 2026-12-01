@@ -1,7 +1,6 @@
 //! The palette: it names the missing folder instead of pretending a search
 //! ran, and a search ticket keeps a stale answer from landing over a newer one.
 
-use std::sync::Mutex;
 use std::time::Duration;
 
 use nsh_engine::{EngineConfig, Points, Root};
@@ -117,10 +116,8 @@ fn an_open_title_menu_keeps_the_keyboard_from_a_finishing_load() {
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-
 fn start_app(workspace: &std::path::Path, config: &std::path::Path) -> Headless {
-    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
+    // SAFETY: the caller holds `test_env::lock` for the whole test.
     unsafe {
         std::env::remove_var("MARKTURBO_OPEN");
         std::env::set_var("MARKTURBO_CONFIG_DIR", config);
@@ -164,7 +161,7 @@ fn workspace_with_two_documents() -> (tempfile::TempDir, tempfile::TempDir) {
 
 #[test]
 fn a_stale_search_never_overwrites_a_newer_result() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = mt_app::test_env::lock();
     let (workspace, config) = workspace_with_two_documents();
     let mut app = start_app(workspace.path(), config.path());
 
@@ -215,7 +212,7 @@ fn a_stale_search_never_overwrites_a_newer_result() {
 
 #[test]
 fn a_stale_search_never_refills_a_cleared_palette() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = mt_app::test_env::lock();
     let (workspace, config) = workspace_with_two_documents();
     let mut app = start_app(workspace.path(), config.path());
 
@@ -261,7 +258,7 @@ fn a_stale_search_never_refills_a_cleared_palette() {
 
 #[test]
 fn a_released_old_search_keeps_the_newer_search_busy() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = mt_app::test_env::lock();
     let (workspace, config) = workspace_with_two_documents();
     let mut app = start_app(workspace.path(), config.path());
 

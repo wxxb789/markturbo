@@ -37,9 +37,20 @@ fn disk_file_stamp_round_trips_object_identity_and_omits_none() {
     })
     .unwrap();
     let json = serde_json::to_string(&none).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert!(
-        !json.contains("object_id"),
+        contains_key_where(&value, &|key: &str| key == "digest"),
+        "the walk must see the stamp's own keys"
+    );
+    assert!(
+        !contains_key_where(&value, &|key: &str| key.contains("object_id")),
         "portable recovery records omit unavailable object identities"
+    );
+    let mut renamed = value.clone();
+    renamed["source_object_id"] = serde_json::Value::Null;
+    assert!(
+        contains_key_where(&renamed, &|key: &str| key.contains("object_id")),
+        "a renamed object identity field must fail the omission check"
     );
 }
 
@@ -49,11 +60,20 @@ fn old_record_without_object_identity_recovers() {
     let checkpoint = checkpoint("old-record", "preserved text\n");
     let disk = DiskRecord::from_checkpoint(&checkpoint, SystemTime::now()).unwrap();
     let plaintext = serde_json::to_vec(&disk).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
     assert!(
-        !std::str::from_utf8(&plaintext)
-            .unwrap()
-            .contains("object_id"),
+        contains_key_where(&value, &|key: &str| key == "digest"),
+        "the walk must see the record's keys"
+    );
+    assert!(
+        !contains_key_where(&value, &|key: &str| key.contains("object_id")),
         "the old record format has no object identity field"
+    );
+    let mut renamed = value.clone();
+    renamed["metadata"]["original_stamp"]["source_object_id"] = serde_json::Value::Null;
+    assert!(
+        contains_key_where(&renamed, &|key: &str| key.contains("object_id")),
+        "a renamed object identity field must fail the omission check"
     );
     let ciphertext = store.protector.protect(&plaintext).unwrap();
     store
@@ -85,10 +105,20 @@ fn old_source_stamp_without_identity_recovers_as_conflicted() {
     checkpoint.metadata.original_stamp.object_id = None;
     let disk = DiskRecord::from_checkpoint(&checkpoint, SystemTime::now()).unwrap();
     let plaintext = serde_json::to_vec(&disk).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
     assert!(
-        !std::str::from_utf8(&plaintext)
-            .unwrap()
-            .contains("object_id")
+        contains_key_where(&value, &|key: &str| key == "digest"),
+        "the walk must see the record's keys"
+    );
+    assert!(
+        !contains_key_where(&value, &|key: &str| key.contains("object_id")),
+        "the old stamp format has no object identity field"
+    );
+    let mut renamed = value.clone();
+    renamed["metadata"]["original_stamp"]["source_object_id"] = serde_json::Value::Null;
+    assert!(
+        contains_key_where(&renamed, &|key: &str| key.contains("object_id")),
+        "a renamed object identity field must fail the omission check"
     );
     let ciphertext = store.protector.protect(&plaintext).unwrap();
     store

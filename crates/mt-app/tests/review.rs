@@ -3,15 +3,12 @@
 //! newer Review supersedes the loading one; the hint and glow timers step
 //! independently.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use mt_core::recovery::RecoveryKey;
-use nsh_engine::{EngineConfig, Root};
+use mt_core::test_support::loopback::{CannedResponse, serve};
 use nsh_testing::Headless;
 
 mod support;
@@ -20,6 +17,8 @@ const SKILL: &str = "---\nname: tool\ndescription: Runs the tool.\n---\n# Tool\n
 
 #[test]
 fn a_package_missing_a_referenced_file_is_reviewed_as_partial() {
+    // Take the app lock before starting the endpoint's accept deadline.
+    let fixture = support::AppFixture::new();
     let output = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "agent_skill_package"},
@@ -36,30 +35,19 @@ fn a_package_missing_a_referenced_file_is_reviewed_as_partial() {
         "findings": [],
         "clarification_questions": []
     });
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let review_text = output.to_string();
-    let (bodies, received) = mpsc::channel();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else {
-                return;
-            };
-            let body = read_http_body(&mut stream);
-            let _ = bodies.send(String::from_utf8_lossy(&body).into_owned());
-            write_review_json(&mut stream, &review_text);
-        }
-    });
+    let response = CannedResponse::json(review_body(&output.to_string()));
+    let server = serve(2, move |_, _| response.clone());
+    let base_url = server.base_url();
+    let received = server.requests();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let fixture = support::AppFixture::new();
     let skill_root = dir.path().join("tool");
     std::fs::create_dir_all(skill_root.join("references")).expect("skill directory");
     let skill = skill_root.join("SKILL.md");
     std::fs::write(&skill, SKILL).expect("write the skill");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
@@ -112,9 +100,10 @@ fn a_package_missing_a_referenced_file_is_reviewed_as_partial() {
     assert!(app.shows("references/guide.md"), "the omitted path");
     assert!(app.shows("referenced file not found"), "why it is not sent");
     support::hold_send(&mut app);
-    let body = received
+    let request = received
         .recv_timeout(Duration::from_secs(20))
         .expect("the request reached the endpoint");
+    let body = String::from_utf8_lossy(&request.body);
     assert!(
         body.contains("Follow [the guide]"),
         "the entrypoint is sent"
@@ -137,9 +126,10 @@ fn a_package_missing_a_referenced_file_is_reviewed_as_partial() {
         "nothing stays behind"
     );
     support::hold_send(&mut app);
-    let body = received
+    let request = received
         .recv_timeout(Duration::from_secs(20))
         .expect("the second request reached the endpoint");
+    let body = String::from_utf8_lossy(&request.body);
     assert!(body.contains("Guide."), "the supporting file is sent");
     app.wait_for_within("text:run the tool", Duration::from_secs(20))
         .expect("the second result");
@@ -150,28 +140,8 @@ fn a_package_missing_a_referenced_file_is_reviewed_as_partial() {
     );
 }
 
-fn read_http_body(stream: &mut TcpStream) -> Vec<u8> {
-    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-    let mut content_length = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read header");
-        if line == "\r\n" || line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().expect("content length");
-        }
-    }
-    let mut body = vec![0; content_length];
-    reader.read_exact(&mut body).expect("read body");
-    body
-}
-
-fn write_review_json(stream: &mut TcpStream, output: &str) {
-    let response = serde_json::json!({
+fn review_body(output: &str) -> String {
+    serde_json::json!({
         "id": "chatcmpl-review",
         "object": "chat.completion",
         "model": "review-model",
@@ -181,17 +151,8 @@ fn write_review_json(stream: &mut TcpStream, output: &str) {
             "finish_reason": "stop"
         }]
     })
-    .to_string();
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        response.len(),
-    );
-    let _ = stream.write_all(response.as_bytes());
-    let _ = stream.flush();
+    .to_string()
 }
-
-static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 const RESULT: &str = "keep the document intent";
 
@@ -203,9 +164,7 @@ static LATE_GENERATION_CHECKED: AtomicBool = AtomicBool::new(false);
 
 #[test]
 fn a_preserved_review_reopens_and_escapes_the_wait() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let fixture = support::AppFixture::new();
     let output = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "document"},
@@ -223,70 +182,40 @@ fn a_preserved_review_reopens_and_escapes_the_wait() {
         "clarification_questions": []
     })
     .to_string();
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let response = CannedResponse::json(review_body(&output));
     let (release_late, late_waiting) = mpsc::channel();
-    let server = std::thread::spawn(move || -> std::io::Result<usize> {
-        for request in 0..3 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return Ok(0);
-            };
-            let _ = read_http_body(&mut stream);
-            if request == 2 {
-                late_waiting
-                    .recv_timeout(Duration::from_secs(20))
-                    .expect("release the late review");
-            }
-            write_review_json(&mut stream, &output);
-            if request == 2 {
-                // The response is written; whether the client reads it is
-                // not the test's business — the test-side hook reports when
-                // the Review task reached its generation check.
-                return Ok(0);
-            }
+    let server = serve(3, move |request, _| {
+        if request == 2 {
+            late_waiting
+                .recv_timeout(Duration::from_secs(20))
+                .expect("release the late review");
         }
-        Ok(0)
+        response.clone()
     });
+    let base_url = server.base_url();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
     let document = dir.path().join("plan.md");
     let other = dir.path().join("other.md");
     std::fs::write(&document, "# Plan\nA document under review.\n").expect("write fixture");
     std::fs::write(&other, "# Other\n").expect("write other fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\n"
         ),
     )
     .expect("write settings");
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1280.0),
-        nsh_engine::Points(800.0),
-    ))
-    .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().open(&document));
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -398,7 +327,6 @@ fn a_preserved_review_reopens_and_escapes_the_wait() {
         LATE_GENERATION_CHECKED.store(true, Ordering::SeqCst);
     });
     release_late.send(()).expect("release the late answer");
-    let _ = server.join();
     // A plain poll rechecks the marker itself: the engine's own wait can
     // report a timeout even after the marker is set, when no interface
     // batch follows it.
@@ -445,9 +373,7 @@ fn a_preserved_review_reopens_and_escapes_the_wait() {
 // still lands on its own tab.
 #[test]
 fn a_review_in_flight_elsewhere_blocks_a_second_review() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let fixture = support::AppFixture::new();
     let output = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "document"},
@@ -465,60 +391,35 @@ fn a_review_in_flight_elsewhere_blocks_a_second_review() {
         "clarification_questions": []
     })
     .to_string();
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let (started_tx, started_rx) = mpsc::sync_channel::<()>(1);
     let (release, waiting) = mpsc::channel();
-    let server = std::thread::spawn(move || {
-        let Some(mut stream) = accept_within(&listener, Duration::from_secs(20)) else {
-            return;
-        };
-        let _ = read_http_body(&mut stream);
-        let _ = started_tx.send(());
+    let server = serve(1, move |_, _| {
         let _ = waiting.recv_timeout(Duration::from_secs(60));
-        write_review_json(&mut stream, &output);
+        CannedResponse::json(review_body(&output))
     });
+    let base_url = server.base_url();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
     let document = dir.path().join("plan.md");
     let other = dir.path().join("other.md");
     std::fs::write(&document, "# Plan\nA document under review.\n").expect("write fixture");
     std::fs::write(&other, "# Other\n").expect("write other fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\n"
         ),
     )
     .expect("write settings");
 
-    // SAFETY: this binary serializes app lifetimes and environment changes
-    // behind `TEST_LOCK`.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1280.0),
-        nsh_engine::Points(800.0),
-    ))
-    .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().open(&document));
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -527,7 +428,8 @@ fn a_review_in_flight_elsewhere_blocks_a_second_review() {
     app.wait_for("id:consent-card").expect("A's disclosure");
     support::hold_send(&mut app);
     app.wait_for("id:review-cancel").expect("A's waiting line");
-    started_rx
+    server
+        .requests()
         .recv_timeout(Duration::from_secs(20))
         .expect("A's Review reached the server");
 
@@ -596,7 +498,6 @@ fn a_review_in_flight_elsewhere_blocks_a_second_review() {
         .expect("A's result landed on A");
     app.wait_for(&format!("text:{RESULT}"))
         .expect("A's result text");
-    let _ = server.join();
 }
 
 // A late Review result never takes the keyboard from an open consent card:
@@ -604,9 +505,7 @@ fn a_review_in_flight_elsewhere_blocks_a_second_review() {
 // behind it, and the card's own handlers still measure `Ctrl+Enter`.
 #[test]
 fn a_late_review_result_leaves_the_card_its_focus() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let fixture = support::AppFixture::new();
     let question = "Which audience should this revision prioritize?";
     let output = serde_json::json!({
         "schema_version": "review-v1",
@@ -629,62 +528,42 @@ fn a_late_review_result_leaves_the_card_its_focus() {
         }]
     })
     .to_string();
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
     let (release, waiting) = mpsc::channel();
-    std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let _ = read_http_body(&mut stream);
+    let server = serve(1, move |_, _| {
         waiting
             .recv_timeout(Duration::from_secs(20))
             .expect("release the Review answer");
-        write_review_json(&mut stream, &output);
+        CannedResponse::json(review_body(&output))
     });
+    let base_url = server.base_url();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
     let document = dir.path().join("plan.md");
     std::fs::write(&document, "# Plan\nA document under review.\n").expect("write fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\ntranslate-to = \"zh\"\n"
         ),
     )
     .expect("write settings");
 
-    // SAFETY: this binary serializes app lifetimes and environment changes
-    // behind `TEST_LOCK`.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
     // A platform that delivers raw key events to the focused card, as the
     // Windows host does: the headless backend does so on `Os::Linux`.
-    engine.environment.os = nsh_core::element::Os::Linux;
-    engine.environment.idiom = nsh_core::element::Idiom::Desktop;
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1280.0),
-        nsh_engine::Points(800.0),
-    ))
-    .expect("wide viewport");
+    let mut app = fixture.start_with(
+        support::Start::new()
+            .open(&document)
+            .os(nsh_core::element::Os::Linux)
+            .idiom(nsh_core::element::Idiom::Desktop),
+    );
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -726,33 +605,12 @@ fn a_late_review_result_leaves_the_card_its_focus() {
         .expect("the card measured the press");
 }
 
-fn accept_within(listener: &TcpListener, timeout: Duration) -> Option<TcpStream> {
-    listener
-        .set_nonblocking(true)
-        .expect("nonblocking listener");
-    let deadline = Instant::now() + timeout;
-    loop {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                stream.set_nonblocking(false).expect("blocking stream");
-                return Some(stream);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if Instant::now() >= deadline {
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => return None,
-        }
-    }
-}
-
 const DOCUMENT: &str = "# Plan\n\nIntro OUTSIDE-BEFORE-SENTINEL.\n\nSELECTED-SENTINEL keep the target words.\n\nAfter OUTSIDE-AFTER-SENTINEL.\n";
 const SELECTED: &str = "SELECTED-SENTINEL keep the target words.";
 
 #[test]
 fn a_selection_review_sends_only_the_selection_and_anchors_its_findings() {
+    let fixture = support::AppFixture::new();
     let start = DOCUMENT.find(SELECTED).unwrap();
     let end = start + SELECTED.len();
     let output = serde_json::json!({
@@ -779,30 +637,18 @@ fn a_selection_review_sends_only_the_selection_and_anchors_its_findings() {
         }],
         "clarification_questions": []
     });
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let review_text = output.to_string();
-    let (bodies, received) = mpsc::channel();
-    std::thread::spawn(move || {
-        // Every request that reaches the endpoint is reported; only a review
-        // is answered.
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else {
-                return;
-            };
-            let body = read_http_body(&mut stream);
-            let _ = bodies.send(String::from_utf8_lossy(&body).into_owned());
-            write_review_json(&mut stream, &review_text);
-        }
-    });
+    let response = CannedResponse::json(review_body(&output.to_string()));
+    // Keep accepting after the first request so the test can detect a duplicate.
+    let server = serve(2, move |_, _| response.clone());
+    let base_url = server.base_url();
+    let received = server.requests();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     std::fs::write(&document, DOCUMENT).expect("write fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
@@ -879,9 +725,10 @@ fn a_selection_review_sends_only_the_selection_and_anchors_its_findings() {
         .expect("the selection's bytes again");
 
     support::hold_send(&mut app);
-    let body = received
+    let request = received
         .recv_timeout(Duration::from_secs(20))
         .expect("the request reached the endpoint");
+    let body = String::from_utf8_lossy(&request.body);
     assert!(body.contains("SELECTED-SENTINEL"), "the selection is sent");
     for outside in [
         "OUTSIDE-BEFORE-SENTINEL",
@@ -1064,6 +911,7 @@ fn a_selection_the_editor_no_longer_shows_is_not_reviewed() {
 
 #[test]
 fn editing_the_reviewed_document_marks_the_result_stale() {
+    let fixture = support::AppFixture::new();
     let output = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "document"},
@@ -1080,24 +928,16 @@ fn editing_the_reviewed_document_marks_the_result_stale() {
         "findings": [],
         "clarification_questions": []
     });
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let review_text = output.to_string();
-    std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let _ = read_http_body(&mut stream);
-        write_review_json(&mut stream, &review_text);
-    });
+    let output = output.to_string();
+    let server = serve(1, move |_, _| CannedResponse::json(review_body(&output)));
+    let base_url = server.base_url();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     std::fs::write(&document, "# Plan\nPRIVATE-REVIEW-DOCUMENT-SENTINEL\n").expect("write fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
@@ -1158,7 +998,7 @@ fn editing_the_reviewed_document_marks_the_result_stale() {
             "PRIVATE-REVIEW-DOCUMENT-SENTINEL",
             "plan.md",
             "loopback-test-key",
-            &base_url,
+            base_url,
             &document.to_string_lossy(),
         ] {
             assert!(
@@ -1171,6 +1011,7 @@ fn editing_the_reviewed_document_marks_the_result_stale() {
 
 #[test]
 fn an_external_reload_marks_the_result_stale_without_dirtying_the_tab() {
+    let fixture = support::AppFixture::new();
     let output = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "document"},
@@ -1187,24 +1028,16 @@ fn an_external_reload_marks_the_result_stale_without_dirtying_the_tab() {
         "findings": [],
         "clarification_questions": []
     });
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let review_text = output.to_string();
-    std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let _ = read_http_body(&mut stream);
-        write_review_json(&mut stream, &review_text);
-    });
+    let output = output.to_string();
+    let server = serve(1, move |_, _| CannedResponse::json(review_body(&output)));
+    let base_url = server.base_url();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     std::fs::write(&document, "# Plan\n").expect("write fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
@@ -1268,6 +1101,7 @@ fn an_external_reload_marks_the_result_stale_without_dirtying_the_tab() {
 
 #[test]
 fn a_second_review_replaces_the_loading_state_of_the_first() {
+    let fixture = support::AppFixture::new();
     let output = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "document"},
@@ -1284,30 +1118,24 @@ fn a_second_review_replaces_the_loading_state_of_the_first() {
         "findings": [],
         "clarification_questions": []
     });
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let review_text = output.to_string();
+    let output = output.to_string();
     let (release_response, response_waiting) = mpsc::channel();
-    std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let _ = read_http_body(&mut stream);
+    let server = serve(1, move |_, _| {
         // The answer is held back: the loading line must be up while the test
         // prepares the next review.
         response_waiting
             .recv_timeout(Duration::from_secs(20))
             .expect("release the superseded answer");
-        write_review_json(&mut stream, &review_text);
+        CannedResponse::json(review_body(&output))
     });
+    let base_url = server.base_url();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     std::fs::write(&document, "# Plan\nA document under review.\n").expect("write fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
@@ -1376,6 +1204,7 @@ fn a_second_review_replaces_the_loading_state_of_the_first() {
 
 #[test]
 fn the_hint_timer_advances_while_the_glow_clock_is_stopped_and_steps_after_the_review() {
+    let fixture = support::AppFixture::new();
     let output = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "document"},
@@ -1393,32 +1222,24 @@ fn the_hint_timer_advances_while_the_glow_clock_is_stopped_and_steps_after_the_r
         "clarification_questions": []
     })
     .to_string();
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let review_text = output;
+    let response = CannedResponse::json(review_body(&output));
     // The second Review's answer waits until the test releases it, so the
     // field is observably busy while the glow clock should still step.
     let (release, waiting) = mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        for request in 0..2 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
-            let _ = read_http_body(&mut stream);
-            if request == 1 {
-                let _ = waiting.recv_timeout(Duration::from_secs(30));
-            }
-            write_review_json(&mut stream, &review_text);
+    let server = serve(2, move |request, _| {
+        if request == 1 {
+            let _ = waiting.recv_timeout(Duration::from_secs(30));
         }
+        response.clone()
     });
+    let base_url = server.base_url();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     std::fs::write(&document, "# Plan\nA document under review.\n").expect("write fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
@@ -1523,6 +1344,7 @@ fn the_hint_timer_advances_while_the_glow_clock_is_stopped_and_steps_after_the_r
 
 #[test]
 fn the_slot_keeps_a_reviewed_tab_that_is_not_on_screen() {
+    let fixture = support::AppFixture::new();
     let output = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "document"},
@@ -1539,19 +1361,11 @@ fn the_slot_keeps_a_reviewed_tab_that_is_not_on_screen() {
         "findings": [],
         "clarification_questions": []
     });
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let review_text = output.to_string();
-    std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let _ = read_http_body(&mut stream);
-        write_review_json(&mut stream, &review_text);
-    });
+    let output = output.to_string();
+    let server = serve(1, move |_, _| CannedResponse::json(review_body(&output)));
+    let base_url = server.base_url();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let fixture = support::AppFixture::new();
     let startup = dir.path().join("b.md");
     let reviewed = dir.path().join("a.md");
     let later = dir.path().join("c.md");
@@ -1560,7 +1374,7 @@ fn the_slot_keeps_a_reviewed_tab_that_is_not_on_screen() {
     std::fs::write(&later, "# C\n").expect("write later");
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
+        Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();

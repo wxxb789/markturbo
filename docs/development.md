@@ -93,7 +93,9 @@ with `cargo install cargo-nextest --locked`. `--test suite` is the mt-app
 default: plain `cargo test` builds each `tests/*.rs` file as its own
 executable, so a library change relinks all of them and Windows Defender scans
 each new executable on first open. `suite` links the same files once while
-nextest still gives every test its own process, which those tests need.
+nextest still gives every test its own process; the tests that own the process
+environment hold one process-wide lock (`mt_app::test_env::lock`) as well, so
+the binary stays correct under a threaded runner.
 `cargo test` remains the only one of the two that runs doctests, but both
 workspace libraries set `doctest = false` and no gate pays for the zero-test
 `--doc` compile. `check fast` reads the workspace manifests and fails when a

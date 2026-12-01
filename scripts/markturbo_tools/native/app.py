@@ -51,16 +51,18 @@ from .win32 import (
     VK_ESCAPE,
     Win32,
     build_launch_spec,
+    clipboard_sequence_number,
     clipboard_sentinel,
     launch_failure_code,
     mouse_input,
     read_clipboard_text,
     write_clipboard_text,
+    write_clipboard_text_verified,
 )
 
 
-# How the nsh 0.7.1 UI appears in Windows UI Automation. Verified against the
-# nsh-platform-windows 0.7.1 crate source:
+# How the nsh 0.7.2 UI appears in Windows UI Automation. Verified against the
+# nsh-platform-windows 0.7.2 crate source:
 #
 # * AutomationId is the view's `.test_id(..)` (access/uia.rs), but only on a
 #   view that is itself a UIA element. Plain wrappers are looked through
@@ -802,8 +804,11 @@ class NativeHarness:
             # never presses a key within those frames, so neither does this.
             self.win32.wait_frames()
 
-    def read_text_clipboard(self) -> str | None:
-        return read_clipboard_text()
+    def read_text_clipboard(self, timeout: float | None = None) -> str | None:
+        return read_clipboard_text(timeout)
+
+    def clipboard_sequence_number(self) -> int:
+        return clipboard_sequence_number()
 
     def _clipboard_copy_seen(self, sentinel: str, timeout: float) -> bool:
         """Whether the clipboard holds text other than `sentinel` within
@@ -822,7 +827,20 @@ class NativeHarness:
             self.sleep(CLIPBOARD_POLL_SECONDS)
 
     def write_text_clipboard(self, value: str | None) -> None:
-        write_clipboard_text(value)
+        """Put `value` on the clipboard only once it reads back.
+
+        The Remote Desktop clipboard relay can replace the write before it
+        reaches the clipboard, so every write is verified and rewritten; the
+        retries a relay costs are counted as `clipboard_retries`.
+        """
+        write_clipboard_text_verified(
+            value,
+            write_clipboard_text,
+            self.read_text_clipboard,
+            self.clipboard_sequence_number,
+            clock=self.clock,
+            sleep=self.sleep,
+        )
 
     def forget_clipboard_text(self, expected: Fingerprint) -> None:
         """Empties the clipboard when it already holds `expected`.
@@ -918,7 +936,7 @@ class NativeHarness:
             return actual
         self.win32.send_key(app.hwnd, VK_BACK)
         # An empty document copies line-wise as its one empty line, "\n"
-        # (nsh-base 0.7.1 `editor/commands.rs` `copy`). Backspace over Select
+        # (nsh-base 0.7.2 `editor/commands.rs` `copy`). Backspace over Select
         # All leaves no line break behind, so here "\n" can only mean empty.
         self.wait_editor_fingerprint(app, fingerprint_text("\n"), self.ui_timeout)
         return fingerprint_text("")

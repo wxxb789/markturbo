@@ -7,8 +7,11 @@
 //! as modules and links once. It is `test = false` in `Cargo.toml`, so plain
 //! `cargo test` keeps running the individual binaries and never this one; the
 //! workflows select it with `--test suite` under `cargo nextest`, which runs
-//! each test in its own process. That matters: most of these tests set process
-//! environment variables and rely on being alone in their process.
+//! each test in its own process. Most of these tests read the process
+//! environment when their app starts, so every test that owns that environment
+//! holds the one process-wide lock (`mt_app::test_env::lock`, taken by
+//! `support::AppFixture`): a threaded run of this binary serializes them
+//! instead of interleaving their environments.
 //!
 //! Keep the list in step with the directory; `scripts/tests/test_checks.py`
 //! fails when a test file is missing here.

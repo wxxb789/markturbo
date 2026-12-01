@@ -3,21 +3,21 @@
 //! A test's app reads its config and data directories, its recovery lock
 //! namespace and the startup document from process-global variables, and
 //! tests in a binary run as threads of one process. The fixture owns those
-//! variables, the lock that serializes them and the temporary tree they
-//! point at; `Start` carries the engine choices a test used to make by hand.
+//! variables, the process-wide lock that serializes them
+//! ([`mt_app::test_env::lock`], one per test binary) and the temporary tree
+//! they point at; `Start` carries the engine choices a test used to make by
+//! hand.
 #![allow(dead_code)] // Each test binary uses a subset of these options.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::MutexGuard;
 use std::time::SystemTime;
 
 use nsh_core::platform::{ColorScheme, Idiom, Os};
 use nsh_core::time::Clock;
 use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::Headless;
-
-static APP_LOCK: Mutex<()> = Mutex::new(());
 
 /// One integration test's process-wide app state: the lock, the config tree
 /// and the environment every `AppState` reads at startup.
@@ -30,9 +30,7 @@ impl AppFixture {
     /// Takes the process lock and points the app's config and data
     /// directories at a fresh tree; the fixture owns them until it drops.
     pub fn new() -> Self {
-        let lock = APP_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lock = mt_app::test_env::lock();
         let config = tempfile::tempdir().expect("config dir");
         // SAFETY: the fixture holds the process lock for its whole life, so
         // no other test in this binary reads the environment concurrently.

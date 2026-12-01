@@ -7,14 +7,10 @@
 //! (`serve_companion_from`); no test build can reach the pinned remote host.
 
 use std::fs::{self, File, FileTimes};
-use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::TcpListener;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use mt_core::test_support::loopback::{CannedResponse, LoopbackEndpoint, serve};
 use nsh_core::{ApproxTextEngine, AttributedText, Size, TextEngine, TextLayout, font_family};
 use nsh_engine::Points;
 use nsh_testing::Headless;
@@ -51,50 +47,35 @@ impl TextEngine for FontProbe {
     }
 }
 
-/// A loopback server that returns `content`, optionally corrupting the first
-/// response or holding a request unanswered for Cancel. Returns its URL and
-/// request count.
-fn serve(
+fn serve_font(
+    request_limit: usize,
     content: &'static [u8],
     corrupt_first: bool,
     stall_at: Option<usize>,
-) -> (String, Arc<AtomicUsize>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let url = format!(
-        "http://{}/SourceHanSansCN-VF.otf",
-        listener.local_addr().unwrap()
-    );
-    let requests = Arc::new(AtomicUsize::new(0));
-    let heard = requests.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { return };
-            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
-                line.clear();
-            }
-            let request_number = heard.fetch_add(1, Ordering::SeqCst);
-            if stall_at == Some(request_number) {
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(10)))
-                    .unwrap();
-                let _ = reader.read_line(&mut line);
-                continue;
-            }
-            let mut body = content.to_vec();
-            if corrupt_first && request_number == 0 {
-                body[0] ^= 0xff;
-            }
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            )
-            .and_then(|()| stream.write_all(&body));
+) -> LoopbackEndpoint {
+    serve(request_limit, move |index, _| {
+        if stall_at == Some(index) {
+            return CannedResponse::Hold;
         }
-    });
-    (url, requests)
+        let mut body = content.to_vec();
+        if corrupt_first && index == 0 {
+            body[0] ^= 0xff;
+        }
+        CannedResponse::Reply {
+            status: "200 OK".to_owned(),
+            headers: Vec::new(),
+            content_type: "application/octet-stream",
+            body,
+        }
+    })
+}
+
+fn request_counter(endpoint: &LoopbackEndpoint) -> impl FnMut() -> usize + '_ {
+    let mut total = 0;
+    move || {
+        total += endpoint.requests().try_iter().count();
+        total
+    }
 }
 
 fn start(fixture: &support::AppFixture) -> (Headless, Registrations) {
@@ -125,8 +106,9 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     );
     drop(app);
 
-    let (url, requests) = serve(FONT, true, Some(2));
-    mt_app::ui::fonts::serve_companion_from(&url, FONT);
+    let endpoint = serve_font(3, FONT, true, Some(2));
+    let mut request_count = request_counter(&endpoint);
+    mt_app::ui::fonts::serve_companion_from(endpoint.base_url(), FONT);
 
     fs::write(&installed, INVALID_FONT).expect("corrupt font");
     #[cfg(windows)]
@@ -176,7 +158,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     app.wait_for("text:Not installed. Chinese text uses the system's font.")
         .expect("no font was applied before removal");
     assert!(!installed.exists());
-    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    assert_eq!(request_count(), 0);
     drop(app);
 
     // Keep restore pending while Settings opens: the stale-part sweep first
@@ -197,7 +179,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
             .expect("valid download selector"),
         "download is hidden while restore is applying"
     );
-    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    assert_eq!(request_count(), 0);
     drop(lock);
     app.wait_for("id:settings-cjk-font-download")
         .expect("download offered once restore finds no valid copy");
@@ -230,11 +212,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     app.wait_for("id:settings-cjk-font-download")
         .expect("the download action");
     app.idle(Duration::from_millis(300)).expect("idle");
-    assert_eq!(
-        requests.load(Ordering::SeqCst),
-        0,
-        "no request before the press"
-    );
+    assert_eq!(request_count(), 0, "no request before the press");
     assert!(
         !registrations
             .lock()
@@ -275,7 +253,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     );
     assert!(!app.shows("Download and apply"));
     assert_eq!(std::fs::read(&installed).expect("installed file"), FONT);
-    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert_eq!(request_count(), 2);
     drop(app);
 
     // A later launch applies it from disk, without a request.
@@ -293,11 +271,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
             .any(|family| family == "KaTeX_Main"),
         "the restored companion face was registered"
     );
-    assert_eq!(
-        requests.load(Ordering::SeqCst),
-        2,
-        "startup fetched nothing"
-    );
+    assert_eq!(request_count(), 2, "startup fetched nothing");
 
     fs::remove_file(&installed).expect("clear the installed file");
     fs::create_dir(&installed).expect("make the file path unremovable as a file");
@@ -334,6 +308,10 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
         .expect("download again");
     app.wait_for("id:settings-cjk-font-cancel")
         .expect("cancel offered");
+    endpoint
+        .requests()
+        .recv_timeout(wait)
+        .expect("the third request reached the server before Cancel");
     app.press("id:settings-cjk-font-cancel").expect("cancel");
     app.wait_for_within(
         "text:Removed. Chinese text keeps Source Han Sans CN until MarkTurbo restarts.",
@@ -344,8 +322,10 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     drop(app);
 
     // Registration failures are reported after a verified file reaches nsh.
-    let (invalid_url, invalid_requests) = serve(INVALID_FONT, false, None);
-    mt_app::ui::fonts::serve_companion_from(&invalid_url, INVALID_FONT);
+    // Keep room for an unexpected fetch during restore.
+    let invalid_endpoint = serve_font(2, INVALID_FONT, false, None);
+    let mut invalid_request_count = request_counter(&invalid_endpoint);
+    mt_app::ui::fonts::serve_companion_from(invalid_endpoint.base_url(), INVALID_FONT);
     let (mut app, _) = start(&fixture);
     app.wait_for("id:settings-cjk-font-download")
         .expect("download offered once restore finds no valid copy");
@@ -365,7 +345,7 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
         std::fs::read(&installed).expect("verified font file"),
         INVALID_FONT
     );
-    assert_eq!(invalid_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(invalid_request_count(), 1);
     drop(app);
 
     // Restore uses the same registration result and does not claim success.
@@ -384,5 +364,5 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     app.wait_for("text:Not installed. Chinese text uses the system's font.")
         .expect("no font is applied after removing an unregistered copy");
     assert!(!installed.exists());
-    assert_eq!(invalid_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(invalid_request_count(), 1);
 }

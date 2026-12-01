@@ -569,7 +569,7 @@ fn line_number_style(reading: bool) -> Style {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::OnceLock, time::Duration};
+    use std::time::Duration;
 
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -577,30 +577,24 @@ mod tests {
     use super::*;
     use crate::state::AppState;
     use crate::state::Pane;
+    use crate::ui::test_support::probe_file;
 
     /// The fixture the probes open; the dir travels with it so it outlives the
     /// app. Sixty lines with a sentinel near the top, a heading and inline code
     /// for the punctuation ink, and the document's end spelled out.
-    fn probe_path() -> &'static std::path::Path {
-        static FIXTURE: OnceLock<(tempfile::TempDir, std::path::PathBuf)> = OnceLock::new();
-        FIXTURE
-            .get_or_init(|| {
-                let dir = tempfile::tempdir().expect("temp dir");
-                let path = dir.path().join("probe.md");
-                let mut text = String::from("# Release plan\n\nthe `agent` runs\n");
-                for index in 4..59 {
-                    if index == 4 {
-                        text.push_str("PRIVATE-CAMERA-SENTINEL\n");
-                    } else {
-                        text.push_str(&format!("line {index}\n"));
-                    }
+    fn probe_path() -> std::path::PathBuf {
+        probe_file("document", "probe.md", || {
+            let mut text = String::from("# Release plan\n\nthe `agent` runs\n");
+            for index in 4..59 {
+                if index == 4 {
+                    text.push_str("PRIVATE-CAMERA-SENTINEL\n");
+                } else {
+                    text.push_str(&format!("line {index}\n"));
                 }
-                text.push_str("END-OF-THE-DOCUMENT\n");
-                std::fs::write(&path, text).expect("write the fixture");
-                (dir, path)
-            })
-            .1
-            .as_path()
+            }
+            text.push_str("END-OF-THE-DOCUMENT\n");
+            text
+        })
     }
 
     /// The state with the fixture open, or `None` (the probe's own view).
@@ -609,7 +603,7 @@ mod tests {
         if let Some(parent) = probe_path().parent() {
             state.open_folder(parent.to_path_buf());
         }
-        state.open_file(probe_path().to_path_buf());
+        state.open_file(probe_path());
         state
     }
 

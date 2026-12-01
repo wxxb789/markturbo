@@ -10,9 +10,16 @@
 pub mod provider;
 
 use std::ops::Range;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use crate::document::block::{Block, BlockKind};
 use crate::document::doc::Document;
+
+/// Default upper bound for one translation provider request. The provider
+/// transport applies it as a per-call deadline shared with Review and
+/// Revision instead of relying on the HTTP client timeout alone.
+pub const TRANSLATION_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A slice of the document, classified for translation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +54,19 @@ pub trait TranslationService: Send + Sync {
     /// Translate each string into `target_lang`, preserving order and length of
     /// the slice. Implementations must return exactly `texts.len()` items.
     fn translate(&self, texts: &[String], target_lang: &str) -> anyhow::Result<Vec<String>>;
+
+    /// Bounded variant for transports that own a socket. Deterministic fakes
+    /// keep the default and ignore the token and deadline.
+    fn translate_with(
+        &self,
+        texts: &[String],
+        target_lang: &str,
+        cancelled: &AtomicBool,
+        timeout: Duration,
+    ) -> anyhow::Result<Vec<String>> {
+        let _ = (cancelled, timeout);
+        self.translate(texts, target_lang)
+    }
 }
 
 /// The result of a translation pass: the rewritten document text plus what was
@@ -118,12 +138,29 @@ impl TranslationRequest {
     }
 
     pub fn execute(
-        mut self,
+        self,
         target_lang: &str,
         service: &dyn TranslationService,
     ) -> anyhow::Result<Translation> {
+        self.execute_with(
+            target_lang,
+            service,
+            &AtomicBool::new(false),
+            TRANSLATION_REQUEST_TIMEOUT,
+        )
+    }
+
+    /// Execute through the bounded service path: the transport observes the
+    /// cancellation token and the per-call deadline.
+    pub fn execute_with(
+        mut self,
+        target_lang: &str,
+        service: &dyn TranslationService,
+        cancelled: &AtomicBool,
+        timeout: Duration,
+    ) -> anyhow::Result<Translation> {
         if !self.inputs.is_empty() {
-            let outputs = service.translate(&self.inputs, target_lang)?;
+            let outputs = service.translate_with(&self.inputs, target_lang, cancelled, timeout)?;
             anyhow::ensure!(
                 outputs.len() == self.inputs.len(),
                 "translation service returned {} results for {} inputs",

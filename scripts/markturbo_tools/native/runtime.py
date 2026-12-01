@@ -398,7 +398,13 @@ def wait_until(
 
 
 # The integer counters a goal run's `metrics` evidence carries.
-METRIC_COUNTERS = ("editor_reads", "copy_resends", "foreground_recoveries", "uia_queries")
+METRIC_COUNTERS = (
+    "editor_reads",
+    "copy_resends",
+    "clipboard_retries",
+    "foreground_recoveries",
+    "uia_queries",
+)
 
 
 class RunMetrics:

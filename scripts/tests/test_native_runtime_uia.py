@@ -288,6 +288,7 @@ class FakeEditorWin32:
         self.unicode_writes: list[tuple[int, str]] = []
         self.foreground: list[int] = []
         self.frames_waited: list[int] = []
+        self.pending_copy = False
 
     def require_foreground(self, hwnd: int, _timeout: float = 2.0) -> None:
         self.foreground.append(hwnd)
@@ -298,16 +299,22 @@ class FakeEditorWin32:
     def send_shortcut(self, hwnd: int, key: int) -> None:
         self.shortcuts.append((hwnd, key))
         if key == native_win32.VK_C:
-            # nsh-base 0.7.1 copies an empty selection line-wise, so an empty
+            self.pending_copy = True
+
+    def send_shortcuts(self, hwnd: int, keys: tuple[int, ...]) -> None:
+        for key in keys:
+            self.send_shortcut(hwnd, key)
+
+    def read_clipboard(self, timeout: float | None = None) -> str | None:
+        if self.pending_copy:
+            self.pending_copy = False
+            # nsh-base 0.7.2 copies an empty selection line-wise, so an empty
             # document copies as its one empty line (`editor/commands.rs` `copy`).
             copied = self.copies.pop(0) if self.copies else (self.document or "\n")
             if copied is not None:
                 self.clipboard = copied
                 self.sequence += 1
-
-    def send_shortcuts(self, hwnd: int, keys: tuple[int, ...]) -> None:
-        for key in keys:
-            self.send_shortcut(hwnd, key)
+        return self.clipboard
 
     def send_unicode(self, hwnd: int, value: str) -> None:
         self.unicode_writes.append((hwnd, value))
@@ -325,7 +332,8 @@ def editor_harness(
     editor = editor_control()
     harness = native_harness(FreshRootFactory([FakeRoot([editor, *(controls or [])])]), timeout)
     harness.win32 = win32
-    harness.read_text_clipboard = lambda: win32.clipboard
+    harness.read_text_clipboard = win32.read_clipboard
+    harness.clipboard_sequence_number = lambda: win32.sequence
     harness.write_text_clipboard = lambda value: setattr(win32, "clipboard", value)
     return harness, editor
 
@@ -1177,7 +1185,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "DISCARD_EDITOR_ABSENCE_UIA_CONTRACT_MISMATCH")
 
     def test_editor_text_is_copied_by_select_all_and_read_once_it_lands(self) -> None:
-        # An empty document copies line-wise as "\n" (nsh-base 0.7.1
+        # An empty document copies line-wise as "\n" (nsh-base 0.7.2
         # `editor/commands.rs` `copy`), like a document of one line break: a
         # read cannot tell them apart and reports exactly what was copied.
         for value, copied in (
@@ -1235,7 +1243,8 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         root = FakeRoot([editor_control()])
         harness = native_harness(FreshRootFactory([root]))
         harness.win32 = win32
-        harness.read_text_clipboard = lambda: win32.clipboard
+        harness.read_text_clipboard = win32.read_clipboard
+        harness.clipboard_sequence_number = lambda: win32.sequence
         harness.write_text_clipboard = lambda value: setattr(win32, "clipboard", value)
         metrics = runtime.RunMetrics()
         token = runtime._ACTIVE_METRICS.set(metrics)
@@ -1930,6 +1939,90 @@ class NestedTimeoutTests(unittest.TestCase):
         self.assertLess(elapsed_ms, (fake.now - started) * 1000)
 
 
+class RelayingClipboardWin32(FakeEditorWin32):
+    """The Remote Desktop relay replaces the clipboard on the read after a write."""
+
+    def __init__(self, document: str, replacements: int) -> None:
+        super().__init__(document)
+        self.replacements = replacements
+        self.raw_writes: list[str | None] = []
+
+    def raw_write(self, value: str | None, timeout: float | None = None) -> None:
+        self.raw_writes.append(value)
+        self.clipboard = value
+        self.sequence += 1
+
+    def relay_read(self, timeout: float | None = None) -> str | None:
+        self.read_clipboard(timeout)
+        if self.replacements:
+            self.replacements -= 1
+            self.clipboard = "relay content"
+            self.sequence += 1
+        return self.clipboard
+
+
+class ClipboardRelayTests(unittest.TestCase):
+    """A relay that replaces a write mid-verify is rewritten until it reads
+    back."""
+
+    def relay_harness(self, win32: RelayingClipboardWin32) -> object:
+        harness = native_harness(FreshRootFactory([FakeRoot([editor_control()])]), 1.0)
+        harness.win32 = win32
+        harness.read_text_clipboard = win32.relay_read
+        harness.clipboard_sequence_number = lambda: win32.sequence
+        now = [0.0]
+        harness.clock = lambda: now[0]
+        harness.sleep = lambda seconds: now.__setitem__(0, now[0] + seconds)
+        return harness
+
+    def test_a_relay_that_replaces_the_sentinel_once_costs_one_retry(self) -> None:
+        win32 = RelayingClipboardWin32("text", replacements=1)
+        harness = self.relay_harness(win32)
+        metrics = runtime.RunMetrics()
+        token = runtime._ACTIVE_METRICS.set(metrics)
+        try:
+            with mock.patch.object(native_app, "write_clipboard_text", win32.raw_write):
+                actual = harness.read_editor_fingerprint(running_app())
+        finally:
+            runtime._ACTIVE_METRICS.reset(token)
+
+        self.assertEqual(actual, runtime.fingerprint_text("text"))
+        self.assertEqual(len(win32.raw_writes), 2)
+        self.assertNotEqual(win32.raw_writes[0], "relay content")
+        self.assertEqual(win32.raw_writes[0], win32.raw_writes[1])
+        self.assertEqual(win32.clipboard, "text")
+        self.assertEqual(metrics.counters["clipboard_retries"], 1)
+
+    def test_a_relay_that_keeps_replacing_the_sentinel_blocks_after_the_budget(self) -> None:
+        win32 = RelayingClipboardWin32("text", replacements=10_000)
+        harness = self.relay_harness(win32)
+        metrics = runtime.RunMetrics()
+        token = runtime._ACTIVE_METRICS.set(metrics)
+        try:
+            with mock.patch.object(native_app, "write_clipboard_text", win32.raw_write):
+                with self.assertRaises(runtime.HarnessBlocked) as raised:
+                    harness.read_editor_fingerprint(running_app())
+        finally:
+            runtime._ACTIVE_METRICS.reset(token)
+
+        self.assertEqual(raised.exception.code, "CLIPBOARD_TEXT_READ_FAILED")
+        self.assertEqual(len(win32.raw_writes), native_win32.CLIPBOARD_VERIFY_ATTEMPTS)
+        self.assertEqual(
+            metrics.counters["clipboard_retries"], native_win32.CLIPBOARD_VERIFY_ATTEMPTS - 1
+        )
+
+    def test_a_copy_matching_a_harness_write_is_accepted_once_it_lands(self) -> None:
+        win32 = RelayingClipboardWin32("pasted text", replacements=0)
+        harness = self.relay_harness(win32)
+
+        with mock.patch.object(native_app, "write_clipboard_text", win32.raw_write):
+            harness.write_text_clipboard("pasted text")
+            self.assertEqual(
+                harness.read_editor_fingerprint(running_app()),
+                runtime.fingerprint_text("pasted text"),
+            )
+
+
 class ForegroundCauseTests(unittest.TestCase):
     class RefusingUser32:
         def IsIconic(self, _hwnd):
@@ -2077,6 +2170,23 @@ class ForegroundRecoveryTests(unittest.TestCase):
         self.assertEqual(user32.foreground, 123)
         self.assertEqual(metrics.counters["foreground_recoveries"], 1)
         self.assertLess(user32.now[0], 12.0 + 1.0)
+
+    def test_the_recovery_wait_alone_never_activates(self) -> None:
+        user32 = ForegroundRecoveryUser32(foreground=0)
+        user32.restored_at = 1.0
+        win32 = self.win32(user32)
+        metrics = runtime.RunMetrics()
+        token = runtime._ACTIVE_METRICS.set(metrics)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                win32.wait_foreground_recovery()
+        finally:
+            runtime._ACTIVE_METRICS.reset(token)
+
+        self.assertEqual(user32.foreground, 456)
+        self.assertEqual([call for call in user32.calls if call[0] == "SetForegroundWindow"], [])
+        self.assertEqual(stderr.getvalue(), native_win32.FOREGROUND_RECOVERY_PROMPT + "\n")
+        self.assertEqual(metrics.counters["foreground_recoveries"], 1)
 
     def test_a_foreground_that_never_returns_blocks_after_the_recovery_window(self) -> None:
         user32 = ForegroundRecoveryUser32(foreground=0)

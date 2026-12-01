@@ -87,13 +87,31 @@ impl AppState {
             language,
             crate::i18n::Key::ModelRequestWaiting,
         )));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_requested = Arc::clone(&cancelled);
         let target_for_request = target.clone();
         let state = self.clone();
-        let ticket = self.translation_request.begin((), None);
+        let ticket = self
+            .translation_request
+            .begin((), Some(Arc::clone(&cancelled)));
         self.spawn_task(async move {
-            let result =
-                blocking(move || prepared.execute(authorization, &target_for_request)).await;
-            if !state.translation_request.owns(ticket) {
+            let result = blocking(move || {
+                #[cfg(any(test, feature = "test-vault"))]
+                crate::test_vault::wait_for_translation_start();
+                prepared.execute_with(
+                    authorization,
+                    &target_for_request,
+                    &cancelled,
+                    TRANSLATION_REQUEST_TIMEOUT,
+                )
+            })
+            .await;
+            let withdrawn =
+                cancel_requested.load(Ordering::Acquire) || !state.translation_request.owns(ticket);
+            state.translation_request.finish(ticket);
+            #[cfg(any(test, feature = "test-vault"))]
+            crate::test_vault::note_translation_finished();
+            if withdrawn {
                 // Withdrawn while the request was out: its answer is not this
                 // surface's to apply.
                 #[cfg(any(test, feature = "test-vault"))]
@@ -104,7 +122,6 @@ impl AppState {
                 }
                 return;
             }
-            state.translation_request.finish(ticket);
             match result {
                 Ok(Ok(translation)) => {
                     let translated = translation.text;
@@ -139,14 +156,18 @@ impl AppState {
                     state.notify(flow_copy::translation_done(language, segments, &target));
                 }
                 Ok(Err(error)) => {
-                    if let Some(error) = error.downcast_ref::<TranslationError>() {
+                    let translation_error = error.downcast_ref::<TranslationError>();
+                    if let Some(error) = translation_error {
                         state.record_translation_failure(error);
                     } else {
                         state.record_usage(UsageEvent::ProviderFailure);
                     }
-                    state.notify_error(flow_copy::translation_failed(language, &error));
+                    let hint = translation_error.and_then(flow_copy::translation_request_hint);
+                    state.notify_error(flow_copy::translation_failed(language, &error, hint));
                 }
-                Err(error) => state.notify_error(flow_copy::translation_failed(language, &error)),
+                Err(error) => {
+                    state.notify_error(flow_copy::translation_failed(language, &error, None));
+                }
             }
         });
     }
@@ -156,16 +177,24 @@ impl AppState {
         self.focus_editor();
     }
 
-    /// Withdraw a Translation whose request is already in flight: the task's
-    /// ticket becomes stale, so its late answer is discarded, and the notice
-    /// says nothing will be applied.
-    pub fn cancel_translation_in_flight(&self) {
-        self.translation_request.cancel();
+    /// Withdraw a Translation whose request is already in flight: set the
+    /// cancellation token its task was handed, so its late answer is
+    /// discarded, and the notice says nothing will be applied. The slot stays
+    /// occupied until the task's own exit releases it. False when the token
+    /// was already set: this Escape did nothing, so the next layer may take it.
+    pub fn cancel_translation_in_flight(&self) -> bool {
+        let Some(cancelled) = self.translation_request.cancel_token() else {
+            return false;
+        };
+        if cancelled.swap(true, Ordering::AcqRel) {
+            return false;
+        }
         self.notify_at(
             StatusSurface::Editor,
             StatusKind::Info,
             flow_copy::S::CancelledNothingApplied.text(self.settings.get().language),
         );
         self.focus_editor();
+        true
     }
 }

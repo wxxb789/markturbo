@@ -821,6 +821,26 @@ class Win32:
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
 
+    def wait_foreground_recovery(self) -> None:
+        """Ask the operator once to give the session a foreground window back
+        and wait for any window to hold it. Raise
+        `FOREGROUND_PERMISSION_DENIED` when none returns within
+        `FOREGROUND_RECOVERY_SECONDS`. Never activates: the caller decides
+        what the restored foreground means."""
+        print(FOREGROUND_RECOVERY_PROMPT, file=sys.stderr, flush=True)
+        try:
+            wait_until(
+                lambda: int(self.user32.GetForegroundWindow() or 0) != 0,
+                FOREGROUND_RECOVERY_SECONDS,
+                "FOREGROUND_RECOVERY_TIMEOUT",
+                interval=0.1,
+                clock=self.clock,
+                sleep=self.sleep,
+            )
+        except HarnessFailure:
+            raise HarnessBlocked("FOREGROUND_PERMISSION_DENIED") from None
+        count("foreground_recoveries")
+
     def require_foreground(self, hwnd: int, timeout: float = FOREGROUND_TIMEOUT_SECONDS) -> None:
         """Make `hwnd` the foreground window within at most `FOREGROUND_TIMEOUT_SECONDS`.
 
@@ -843,19 +863,10 @@ class Win32:
                 or error.diagnostics.get("foreground_hwnd") != 0
             ):
                 raise
-            print(FOREGROUND_RECOVERY_PROMPT, file=sys.stderr, flush=True)
             try:
-                wait_until(
-                    lambda: int(self.user32.GetForegroundWindow() or 0) != 0,
-                    FOREGROUND_RECOVERY_SECONDS,
-                    "FOREGROUND_RECOVERY_TIMEOUT",
-                    interval=0.1,
-                    clock=self.clock,
-                    sleep=self.sleep,
-                )
-            except HarnessFailure:
+                self.wait_foreground_recovery()
+            except HarnessBlocked:
                 raise error from None
-            count("foreground_recoveries")
             self._activate(hwnd, min(timeout, FOREGROUND_TIMEOUT_SECONDS))
 
     def _restore_if_minimized(self, hwnd: int) -> bool:
@@ -923,7 +934,7 @@ class Win32:
     def task_dialogs(self, process_id: int, owner_hwnd: int | None = None) -> list[int]:
         """Visible task dialogs (`#32770`) of `process_id`.
 
-        nsh 0.7.1 gives the IFileSaveDialog an owner of the hidden surface
+        nsh 0.7.2 gives the IFileSaveDialog an owner of the hidden surface
         window, not the visible main window, so a picker is found by its
         process. `owner_hwnd` narrows the search to one owner, for the
         nested dialog the picker itself owns (its overwrite confirmation).
@@ -1079,6 +1090,10 @@ class Win32:
         if not self.user32.SetCursorPos(x, y):
             raise HarnessFailure("SET_CURSOR_POS_FAILED")
 
+    def click_at(self, x: int, y: int) -> None:
+        self.move_cursor(x, y)
+        self.send_inputs([mouse_input(MOUSEEVENTF_LEFTDOWN), mouse_input(MOUSEEVENTF_LEFTUP)])
+
     def press_and_hold(self, hwnd: int, x: int, y: int, seconds: float) -> None:
         """Hold the primary button at a screen point: a real pointer hold."""
         self.require_foreground(hwnd)
@@ -1110,6 +1125,11 @@ class Win32:
 
 CLIPBOARD_OPEN_TIMEOUT_SECONDS = 3.0
 CLIPBOARD_OPEN_RETRY_SECONDS = 0.02
+CLIPBOARD_SETTLE_SECONDS = 0.15
+CLIPBOARD_SETTLE_TIMEOUT_SECONDS = 2.0
+CLIPBOARD_SETTLE_POLL_SECONDS = 0.02
+CLIPBOARD_VERIFY_ATTEMPTS = 4
+CLIPBOARD_VERIFY_TIMEOUT_SECONDS = 5.0
 
 
 def open_clipboard_with_retry(
@@ -1145,6 +1165,29 @@ def open_clipboard_with_retry(
         sleep(CLIPBOARD_OPEN_RETRY_SECONDS)
 
 
+def _wait_clipboard_settled(
+    sequence: Callable[[], int],
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    deadline: float,
+) -> int | None:
+    """The change count once it holds still before `deadline`; None if it does not."""
+    if clock() >= deadline:
+        return None
+    last = sequence()
+    stable_since = clock()
+    while clock() < deadline:
+        sleep(CLIPBOARD_SETTLE_POLL_SECONDS)
+        now = clock()
+        current = sequence()
+        if current != last:
+            last = current
+            stable_since = now
+        elif now - stable_since >= CLIPBOARD_SETTLE_SECONDS:
+            return last
+    return None
+
+
 class _ClipboardApi:
     """The Win32 text clipboard, declared once."""
 
@@ -1174,6 +1217,7 @@ class _ClipboardApi:
         kernel32.GlobalLock.restype = wt.LPVOID
         kernel32.GlobalUnlock.argtypes = [wt.HGLOBAL]
         kernel32.GlobalUnlock.restype = wt.BOOL
+        user32.GetClipboardSequenceNumber.restype = wt.DWORD
         self.user32 = user32
         self.kernel32 = kernel32
 
@@ -1183,11 +1227,121 @@ class _ClipboardApi:
             cls._instance = cls()
         return cls._instance
 
-    def open(self) -> None:
+    def open(self, timeout: float | None = None) -> None:
         open_clipboard_with_retry(
             lambda: bool(self.user32.OpenClipboard(None)),
             lambda: bool(self.user32.GetOpenClipboardWindow()),
+            CLIPBOARD_OPEN_TIMEOUT_SECONDS if timeout is None else timeout,
         )
+
+
+def clipboard_sequence_number() -> int:
+    """The clipboard's change count (`GetClipboardSequenceNumber`)."""
+    return int(_ClipboardApi.get().user32.GetClipboardSequenceNumber())
+
+
+def write_clipboard_text_verified(
+    value: str | None,
+    write: Callable[[str | None, float], None],
+    read: Callable[[float], str | None],
+    sequence: Callable[[], int],
+    *,
+    clock: Callable[[], float] = time.perf_counter,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    """Write `value` and read it back until it holds; the number of rewrites.
+
+    One deadline bounds the whole verify: every write, settle and read-back
+    consumes its remaining time, and a matching read that lands at or past the
+    deadline is not a success. An unsettled change count is a failed attempt,
+    never the value a relay happened to expose mid-round, and a read-back that
+    transiently fails with `CLIPBOARD_TEXT_READ_FAILED` is one too; any other
+    blocked code propagates. A value still unread after the attempt and time
+    budgets blocks the run with the content-free `CLIPBOARD_TEXT_READ_FAILED`.
+    """
+    deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
+    for attempt in range(CLIPBOARD_VERIFY_ATTEMPTS):
+        if attempt:
+            count("clipboard_retries")
+        remaining = deadline - clock()
+        if remaining <= 0.0:
+            break
+        write(value, remaining)
+        settled = _wait_clipboard_settled(
+            sequence, clock, sleep, min(deadline, clock() + CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
+        )
+        if settled is None:
+            continue
+        remaining = deadline - clock()
+        if remaining <= 0.0:
+            break
+        try:
+            observed = read(remaining)
+        except HarnessBlocked as error:
+            if error.code != "CLIPBOARD_TEXT_READ_FAILED":
+                raise
+            continue
+        if observed == value:
+            if clock() >= deadline or sequence() != settled:
+                continue
+            return attempt
+        if clock() >= deadline:
+            break
+    raise HarnessBlocked("CLIPBOARD_TEXT_READ_FAILED")
+
+
+class ClipboardSnapshotUnknown:
+    """A snapshot whose change count never settled: its text is unknown, not
+    empty."""
+
+
+CLIPBOARD_SNAPSHOT_UNKNOWN = ClipboardSnapshotUnknown()
+
+
+def read_clipboard_text_settled(
+    read: Callable[[float], str | None],
+    *,
+    sequence: Callable[[], int] = clipboard_sequence_number,
+    clock: Callable[[], float] = time.perf_counter,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str | None | ClipboardSnapshotUnknown:
+    """The clipboard's text once its change count settles; None for no text.
+
+    The session's start-of-run save reads through this: a relay mid-round can
+    show an empty clipboard, so an empty read is retried the same way, and a
+    clipboard that truly holds no text is not an error. An unsettled change
+    count is a failed attempt that reads nothing, so the snapshot never keeps
+    the relay's intermediate text, and neither does a change count that moves
+    across the read. A read that transiently fails with
+    `CLIPBOARD_TEXT_READ_FAILED` is also a failed attempt that reads nothing;
+    any other blocked code propagates. None answers only when a settled,
+    still-settled read landed before the deadline and found no text, and any
+    other end of the loop is `CLIPBOARD_SNAPSHOT_UNKNOWN`, never an empty
+    clipboard.
+    """
+    deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
+    snapshot: str | None | ClipboardSnapshotUnknown = CLIPBOARD_SNAPSHOT_UNKNOWN
+    for _ in range(CLIPBOARD_VERIFY_ATTEMPTS):
+        snapshot = CLIPBOARD_SNAPSHOT_UNKNOWN
+        settled = _wait_clipboard_settled(
+            sequence, clock, sleep, min(deadline, clock() + CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
+        )
+        if settled is None:
+            continue
+        remaining = deadline - clock()
+        if remaining <= 0.0:
+            break
+        try:
+            snapshot = read(remaining)
+        except HarnessBlocked as error:
+            if error.code != "CLIPBOARD_TEXT_READ_FAILED":
+                raise
+            continue
+        if clock() >= deadline or sequence() != settled:
+            snapshot = CLIPBOARD_SNAPSHOT_UNKNOWN
+        elif snapshot is not None:
+            return snapshot
+    return snapshot
 
 
 _CLIPBOARD_SENTINEL_COUNTER = itertools.count(1)
@@ -1203,14 +1357,15 @@ def clipboard_sentinel() -> str:
     return f"markturbo-harness-clipboard-{os.getpid()}-{next(_CLIPBOARD_SENTINEL_COUNTER)}"
 
 
-def read_clipboard_text() -> str | None:
+def read_clipboard_text(timeout: float | None = None) -> str | None:
     """The clipboard's Unicode text, None when it holds none.
 
     A clipboard with other formats but no text blocks the run: the harness
-    could neither use nor restore it faithfully."""
+    could neither use nor restore it faithfully. `timeout` bounds the open
+    retries when a caller shares one verify deadline."""
     api = _ClipboardApi.get()
     user32, kernel32 = api.user32, api.kernel32
-    api.open()
+    api.open(timeout)
     try:
         formats: set[int] = set()
         format_id = 0
@@ -1234,11 +1389,13 @@ def read_clipboard_text() -> str | None:
         user32.CloseClipboard()
 
 
-def write_clipboard_text(value: str | None) -> None:
-    """Replace the clipboard with `value`, or empty it for None."""
+def write_clipboard_text(value: str | None, timeout: float | None = None) -> None:
+    """Replace the clipboard with `value`, or empty it for None.
+
+    `timeout` bounds the open retries when a caller shares one deadline."""
     api = _ClipboardApi.get()
     user32, kernel32 = api.user32, api.kernel32
-    api.open()
+    api.open(timeout)
     try:
         if not user32.EmptyClipboard():
             raise HarnessBlocked("CLIPBOARD_WRITE_FAILED")

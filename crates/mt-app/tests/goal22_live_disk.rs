@@ -32,7 +32,7 @@ fn file_uri(path: &Path) -> String {
 
 /// The app with `MARKTURBO_OPEN` pointed at `open` (a folder or a file).
 fn start(config: &Path, open: Option<&Path>) -> Headless {
-    // SAFETY: nextest runs each test in its own process.
+    // SAFETY: The caller holds `test_env::lock` for the whole test.
     unsafe {
         match open {
             Some(path) => std::env::set_var("MARKTURBO_OPEN", path),
@@ -204,6 +204,7 @@ impl SlipMarks {
 
 #[test]
 fn a_blocked_watch_registration_does_not_freeze_the_ui() {
+    let _env = mt_app::test_env::lock();
     let document_dir = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
     let path = document_dir.path().join("dropped.md");
@@ -244,6 +245,7 @@ fn a_blocked_watch_registration_does_not_freeze_the_ui() {
 
 #[test]
 fn a_renamed_parent_directory_tab_moves_to_outside_folder() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     std::fs::create_dir(workspace.path().join("drafts")).expect("create drafts");
@@ -280,6 +282,7 @@ fn a_renamed_parent_directory_tab_moves_to_outside_folder() {
 
 #[test]
 fn a_save_as_scan_never_overwrites_a_newer_watcher_scan() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("plan.md"), "# Plan\n").expect("write plan.md");
@@ -332,6 +335,7 @@ fn a_save_as_scan_never_overwrites_a_newer_watcher_scan() {
 
 #[test]
 fn a_retargeted_link_back_to_its_baseline_closes_the_comparison() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let first = tempfile::tempdir().expect("first target dir");
     let second = tempfile::tempdir().expect("second target dir");
@@ -379,6 +383,7 @@ fn a_retargeted_link_back_to_its_baseline_closes_the_comparison() {
 
 #[test]
 fn an_external_write_reloads_a_clean_tab_and_says_updated_from_disk() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
@@ -421,6 +426,7 @@ fn an_external_write_reloads_a_clean_tab_and_says_updated_from_disk() {
 
 #[test]
 fn an_external_write_to_a_dirty_tab_raises_the_conflict_banner() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
@@ -457,6 +463,7 @@ fn an_external_write_to_a_dirty_tab_raises_the_conflict_banner() {
 
 #[test]
 fn the_apps_own_save_never_reloads_or_conflicts() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
@@ -499,6 +506,7 @@ fn the_apps_own_save_never_reloads_or_conflicts() {
 
 #[test]
 fn a_delete_during_a_reloads_read_keeps_the_missing_banner() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
@@ -553,6 +561,7 @@ fn a_delete_during_a_reloads_read_keeps_the_missing_banner() {
 
 #[test]
 fn an_edit_during_a_reloads_read_keeps_the_edits_and_raises_the_banner() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
@@ -597,6 +606,7 @@ fn an_edit_during_a_reloads_read_keeps_the_edits_and_raises_the_banner() {
 
 #[test]
 fn a_document_opened_without_a_workspace_is_still_watched() {
+    let _env = mt_app::test_env::lock();
     let directory = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
     let path = directory.path().join("dropped.md");
@@ -615,6 +625,7 @@ fn a_document_opened_without_a_workspace_is_still_watched() {
 
 #[test]
 fn a_workspace_with_no_tabs_keeps_its_tree_current() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("plan.md"), "# Plan\n").expect("write plan.md");
@@ -661,6 +672,7 @@ fn linked_document(workspace: &Path, outside: &Path) -> Option<std::path::PathBu
 
 #[test]
 fn an_external_write_to_a_symlink_target_outside_the_workspace_reloads_the_clean_tab() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let outside = tempfile::tempdir().expect("outside dir");
     let config = tempfile::tempdir().expect("config dir");
@@ -680,6 +692,7 @@ fn an_external_write_to_a_symlink_target_outside_the_workspace_reloads_the_clean
 
 #[test]
 fn an_external_write_to_a_symlink_target_raises_the_banner_on_a_dirty_tab() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let outside = tempfile::tempdir().expect("outside dir");
     let config = tempfile::tempdir().expect("config dir");
@@ -709,6 +722,7 @@ fn an_external_write_to_a_symlink_target_raises_the_banner_on_a_dirty_tab() {
 /// normalized spelling matches them after the target is gone.
 #[test]
 fn deleting_a_symlink_target_inside_the_workspace_raises_the_missing_banner() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let link = workspace.path().join("link.md");
@@ -730,6 +744,7 @@ fn deleting_a_symlink_target_inside_the_workspace_raises_the_missing_banner() {
 
 #[test]
 fn a_retargeted_symlink_watch_follows_the_new_target() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let first = tempfile::tempdir().expect("first target dir");
     let second = tempfile::tempdir().expect("second target dir");
@@ -765,6 +780,7 @@ fn a_retargeted_symlink_watch_follows_the_new_target() {
 
 #[test]
 fn typing_right_after_a_save_does_not_raise_a_conflict() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
@@ -801,6 +817,7 @@ fn typing_right_after_a_save_does_not_raise_a_conflict() {
 
 #[test]
 fn a_manual_reload_answer_after_a_delete_keeps_the_missing_banner() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
@@ -852,6 +869,7 @@ fn a_manual_reload_answer_after_a_delete_keeps_the_missing_banner() {
 
 #[test]
 fn a_newer_disk_version_after_the_overwrite_card_is_not_clobbered() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
@@ -896,6 +914,7 @@ fn a_newer_disk_version_after_the_overwrite_card_is_not_clobbered() {
 
 #[test]
 fn a_pending_reload_never_overwrites_a_just_kept_version() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
@@ -953,6 +972,7 @@ fn a_pending_reload_never_overwrites_a_just_kept_version() {
 
 #[test]
 fn a_dirty_retargeted_symlink_keeps_watching_the_new_target() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let first = tempfile::tempdir().expect("first target dir");
     let second = tempfile::tempdir().expect("second target dir");
@@ -1004,6 +1024,7 @@ fn a_dirty_retargeted_symlink_keeps_watching_the_new_target() {
 
 #[test]
 fn a_newer_external_write_closes_an_open_comparison() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
@@ -1048,13 +1069,14 @@ fn a_newer_external_write_closes_an_open_comparison() {
 
 #[test]
 fn a_relative_workspace_path_still_matches_its_own_tree_events() {
+    let _env = mt_app::test_env::lock();
     let parent = tempfile::tempdir().expect("workspace parent");
     let config = tempfile::tempdir().expect("config dir");
     let workspace = parent.path().join("notes");
     std::fs::create_dir(&workspace).expect("create the workspace");
     std::fs::write(workspace.join("plan.md"), "# Plan\n").expect("write plan.md");
 
-    // SAFETY: nextest runs each test in its own process.
+    // SAFETY: This test holds `test_env::lock` for its whole duration.
     unsafe {
         std::env::set_var(
             "MARKTURBO_TEST_LOCK_NAMESPACE",
@@ -1081,6 +1103,7 @@ fn a_relative_workspace_path_still_matches_its_own_tree_events() {
 
 #[test]
 fn a_normal_open_leaves_the_editor_at_its_place() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("plan.md"), "# Original\n").expect("write plan.md");
@@ -1109,12 +1132,13 @@ fn a_normal_open_leaves_the_editor_at_its_place() {
 
 #[test]
 fn under_reduced_motion_a_reload_does_not_slide_the_text() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    // SAFETY: nextest runs each test in its own process.
+    // SAFETY: This test holds `test_env::lock` for its whole duration.
     unsafe {
         std::env::set_var("MARKTURBO_OPEN", workspace.path());
         std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
@@ -1169,6 +1193,7 @@ fn under_reduced_motion_a_reload_does_not_slide_the_text() {
 #[cfg(windows)]
 #[test]
 fn a_differently_cased_workspace_raises_the_missing_banner() {
+    let _env = mt_app::test_env::lock();
     let parent = tempfile::tempdir().expect("workspace parent");
     let config = tempfile::tempdir().expect("config dir");
     let real = parent.path().join("Notes");
@@ -1197,6 +1222,7 @@ fn a_differently_cased_workspace_raises_the_missing_banner() {
 
 #[test]
 fn a_deleted_file_tab_moves_to_outside_folder() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("plan.md"), "# Plan\n").expect("write plan.md");
@@ -1227,6 +1253,7 @@ fn a_deleted_file_tab_moves_to_outside_folder() {
 
 #[test]
 fn a_symlink_tab_whose_target_vanished_leaves_the_tree_marking() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let outside = tempfile::tempdir().expect("outside dir");
     let config = tempfile::tempdir().expect("config dir");
@@ -1260,6 +1287,7 @@ fn a_symlink_tab_whose_target_vanished_leaves_the_tree_marking() {
 
 #[test]
 fn a_file_created_between_the_workspace_scan_and_its_watch_still_reaches_the_tree() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("plan.md"), "# Plan\n").expect("write plan.md");
@@ -1294,6 +1322,7 @@ fn a_file_created_between_the_workspace_scan_and_its_watch_still_reaches_the_tre
 
 #[test]
 fn a_write_between_the_open_read_and_the_watch_still_reloads() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let other = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
@@ -1324,6 +1353,7 @@ fn a_write_between_the_open_read_and_the_watch_still_reloads() {
 
 #[test]
 fn a_tree_row_that_becomes_a_directory_renders_the_folder_control() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("notes.md");
@@ -1361,6 +1391,7 @@ fn a_tree_row_that_becomes_a_directory_renders_the_folder_control() {
 
 #[test]
 fn two_names_that_differ_only_in_case_stay_two_tabs() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     if !enable_case_sensitive_directory(workspace.path()) {
@@ -1395,6 +1426,7 @@ fn two_names_that_differ_only_in_case_stay_two_tabs() {
 
 #[test]
 fn opening_a_document_directory_as_the_workspace_keeps_its_recursive_watch() {
+    let _env = mt_app::test_env::lock();
     let parent = tempfile::tempdir().expect("workspace parent");
     let config = tempfile::tempdir().expect("config dir");
     let workspace = parent.path().join("A");
@@ -1434,6 +1466,7 @@ fn opening_a_document_directory_as_the_workspace_keeps_its_recursive_watch() {
 
 #[test]
 fn opening_a_workspace_over_a_documents_subdirectory_keeps_its_recursive_watch() {
+    let _env = mt_app::test_env::lock();
     let parent = tempfile::tempdir().expect("workspace parent");
     let config = tempfile::tempdir().expect("config dir");
     let workspace = parent.path().join("A");
@@ -1502,6 +1535,7 @@ fn enable_case_sensitive_directory(dir: &Path) -> bool {
 
 #[test]
 fn a_drop_and_a_tree_event_resolve_no_paths_on_the_ui_thread() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let other = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");

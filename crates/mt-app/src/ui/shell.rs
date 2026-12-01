@@ -1008,31 +1008,23 @@ fn surface_pointer(open: bool) -> PointerEvents {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::OnceLock;
-
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::{Headless, LayoutNode};
 
     use super::*;
     use crate::state::{GUARD_CANCEL_CHOICE, GUARD_DISCARD_CHOICE, Pane, ReviewUnavailable};
+    use crate::ui::test_support::{press_and_catch_up, probe_file};
 
     /// The document the probes open: a heading on its first line, so the
     /// first glyph the column draws is known.
-    fn probe_path() -> &'static std::path::Path {
-        static FIXTURE: OnceLock<(tempfile::TempDir, std::path::PathBuf)> = OnceLock::new();
-        FIXTURE
-            .get_or_init(|| {
-                let dir = tempfile::tempdir().expect("temp dir");
-                let path = dir.path().join("plan.md");
-                let mut text = String::from("# Release plan\n\nDescribe the next release.\n");
-                for index in 4..12 {
-                    text.push_str(&format!("line {index}\n"));
-                }
-                std::fs::write(&path, text).expect("write the fixture");
-                (dir, path)
-            })
-            .1
-            .as_path()
+    fn probe_path() -> std::path::PathBuf {
+        probe_file("shell", "plan.md", || {
+            let mut text = String::from("# Release plan\n\nDescribe the next release.\n");
+            for index in 4..12 {
+                text.push_str(&format!("line {index}\n"));
+            }
+            text
+        })
     }
 
     /// A control the test presses: a small box above the shell that runs
@@ -1112,7 +1104,7 @@ mod tests {
         if let Some(parent) = probe_path().parent() {
             state.open_folder(parent.to_path_buf());
         }
-        state.open_file(probe_path().to_path_buf());
+        state.open_file(probe_path());
         view()
             .w_full()
             .h(relative(1.0))
@@ -1241,7 +1233,7 @@ mod tests {
         if let Some(parent) = probe_path().parent() {
             state.open_folder(parent.to_path_buf());
         }
-        state.open_file(probe_path().to_path_buf());
+        state.open_file(probe_path());
         view()
             .w_full()
             .h(relative(1.0))
@@ -1268,7 +1260,7 @@ mod tests {
         if let Some(parent) = probe_path().parent() {
             state.open_folder(parent.to_path_buf());
         }
-        state.open_file(probe_path().to_path_buf());
+        state.open_file(probe_path());
         view()
             .w_full()
             .h(relative(1.0))
@@ -1454,7 +1446,7 @@ mod tests {
             .expect("the 1040 point window");
         app.wait_for("text:Original buffer")
             .expect("the conflict fixture loaded");
-        press_without_settling(&mut app, "probe-conflict");
+        press_and_catch_up(&mut app, "id:probe-conflict");
         app.wait_for("id:conflict-banner").expect("conflict banner");
         app.settle();
         assert_eq!(
@@ -1591,7 +1583,7 @@ mod tests {
 
     fn conflict_probe() -> Headless {
         let mut app = file_probe();
-        press_without_settling(&mut app, "probe-conflict");
+        press_and_catch_up(&mut app, "id:probe-conflict");
         app.wait_for_within("id:conflict-banner", std::time::Duration::from_secs(20))
             .expect("conflict banner");
         app
@@ -1607,7 +1599,7 @@ mod tests {
         app.settle();
         let batches = capture_batches(&mut app);
         for expected_open in [false, true] {
-            press_without_settling(&mut app, "probe-switch-tab");
+            press_and_catch_up(&mut app, "id:probe-switch-tab");
             wait_for_banner_open(&mut app, expected_open);
             let height = node(&app, "conflict-banner-slot").bounds.size.height.0;
             assert_eq!(height > 0.0, expected_open, "banner must follow the tab");
@@ -1637,9 +1629,9 @@ mod tests {
         app.settle();
         let ids = ["conflict-banner-slot", "tab-document-slot"];
         let final_bounds = ids.map(|id| node(&app, id).bounds);
-        press_without_settling(&mut app, "probe-switch-tab");
+        press_and_catch_up(&mut app, "id:probe-switch-tab");
         let batches = capture_batches(&mut app);
-        press_without_settling(&mut app, "probe-conflict");
+        press_and_catch_up(&mut app, "id:probe-conflict");
         let entering = ids.map(|id| node(&app, id).id);
         batches
             .try_iter()
@@ -1650,7 +1642,7 @@ mod tests {
             .expect("both equal-height target frames must have an entry tween");
         app.run_for(std::time::Duration::from_millis(32))
             .expect("advance partway through the entry tween");
-        press_without_settling(&mut app, "probe-switch-tab");
+        press_and_catch_up(&mut app, "id:probe-switch-tab");
         let switched = ids.map(|id| node(&app, id));
         // Headless reports target frames, not native tween samples.
         assert!(
@@ -1678,7 +1670,7 @@ mod tests {
         app.type_text("label:Markdown source", "x")
             .expect("edit the file");
         let editor = node(&app, "source-editor").id;
-        press_without_settling(&mut app, "probe-conflict");
+        press_and_catch_up(&mut app, "id:probe-conflict");
         app.wait(Duration::from_millis(32)).expect("mid-reflow");
         app.set_environment("reduced motion", |env| env.reduce_motion = true)
             .expect("reduce motion");
@@ -1706,9 +1698,9 @@ mod tests {
         app.settle();
         let ids = ["conflict-banner-slot", "tab-document-slot"];
         let final_bounds = ids.map(|id| node(&app, id).bounds);
-        press_without_settling(&mut app, "probe-switch-tab");
+        press_and_catch_up(&mut app, "id:probe-switch-tab");
         let batches = capture_batches(&mut app);
-        press_without_settling(&mut app, "probe-conflict");
+        press_and_catch_up(&mut app, "id:probe-conflict");
         let moving = ids.map(|id| node(&app, id).id);
         batches
             .try_iter()
@@ -1749,7 +1741,7 @@ mod tests {
         // The banner's entry settles before its controls are pressed: a
         // remount still queued would leave the press on a stale node.
         app.settle();
-        press_without_settling(&mut app, "conflict-compare");
+        press_and_catch_up(&mut app, "id:conflict-compare");
         app.wait_for_within("id:conflict-previous", std::time::Duration::from_secs(20))
             .expect("comparison");
         let before = app.screen().layout_nodes();
@@ -1764,11 +1756,11 @@ mod tests {
             })
             .collect();
         assert_eq!(watched.len(), 3, "Compare controls, counter and disk text");
-        press_without_settling(&mut app, "conflict-use-disk");
+        press_and_catch_up(&mut app, "id:conflict-use-disk");
         app.wait_for_within("id:guard-reload", std::time::Duration::from_secs(20))
             .expect("the reload guard");
         // Answer without Headless's settle step, which would finish the fade.
-        press_without_settling(&mut app, "guard-reload");
+        press_and_catch_up(&mut app, "id:guard-reload");
         // The answer comes from the reload's read thread: wait for its batch
         // without moving the manual clock, so the exit fade stays where the
         // answer left it.
@@ -1807,7 +1799,7 @@ mod tests {
                 .count()
         };
         assert_eq!(tab_count(&app), 2);
-        press_without_settling(&mut app, "probe-close-other-tab");
+        press_and_catch_up(&mut app, "id:probe-close-other-tab");
         assert_eq!(tab_count(&app), 1);
         assert_eq!(node(&app, "conflict-previous").id, comparison);
         app.run_for(Duration::from_millis(motion::EXIT_MS as u64 / 2))
@@ -2037,10 +2029,10 @@ mod tests {
         app.wait_for("text:Saved content")
             .expect("the fixture document");
 
-        press_without_settling(&mut app, "probe-close");
+        press_and_catch_up(&mut app, "id:probe-close");
         app.wait_for("id:guard-save").expect("the close guard");
-        press_without_settling(&mut app, "probe-break-save");
-        press_without_settling(&mut app, "guard-save");
+        press_and_catch_up(&mut app, "id:probe-break-save");
+        press_and_catch_up(&mut app, "id:guard-save");
         let error = "Could not save this document, so it stays open. Check file permissions or try Save As….";
         app.wait_for(&format!("text:{error}"))
             .expect("the failed-save notice");
@@ -2057,7 +2049,7 @@ mod tests {
         let before_notice_bounds = before_notice.bounds;
         let before_card_bounds = node(&app, "guard-card").bounds;
 
-        press_without_settling(&mut app, "guard-cancel");
+        press_and_catch_up(&mut app, "id:guard-cancel");
 
         let after_nodes = app.screen().layout_nodes();
         let notice_row_unchanged = after_nodes.iter().any(|row| {
@@ -2161,28 +2153,6 @@ mod tests {
         receive
     }
 
-    fn press_without_settling(app: &mut Headless, id: &str) {
-        let target = app
-            .screen()
-            .press_target(&format!("id:{id}"))
-            .unwrap()
-            .unwrap();
-        let engine = app.engine().control();
-        engine.dispatch_event(
-            target,
-            nsh_core::EventKind::Press,
-            nsh_core::EventPayload::Press(Default::default()),
-        );
-        let (send, receive) = std::sync::mpsc::channel();
-        engine.flush(move |_| {
-            let _ = send.send(());
-        });
-        receive
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        app.catch_up();
-    }
-
     /// Waits until the conflict banner slot's height follows the tab the
     /// press switched to, applying the switch's own batches.
     fn wait_for_banner_open(app: &mut Headless, expected_open: bool) {
@@ -2282,7 +2252,7 @@ mod tests {
 
         // The palette over the comparison: its close hands Compare back.
         let mut app = conflict_probe();
-        press_without_settling(&mut app, "conflict-compare");
+        press_and_catch_up(&mut app, "id:conflict-compare");
         app.wait_for("id:conflict-previous")
             .expect("the comparison");
         app.press_key("mod+p").expect("open the palette");
@@ -2378,7 +2348,7 @@ mod tests {
             let mut app = Headless::start(config).expect("start the probe");
             app.wait_for(&format!("id:{open}")).expect("open control");
             let batches = capture_batches(&mut app);
-            press_without_settling(&mut app, open);
+            press_and_catch_up(&mut app, &format!("id:{open}"));
             let entry: Vec<_> = batches.try_iter().flatten().collect();
             let layer_id = node(&app, layer).id;
             let card_id = node(&app, card).id;
@@ -2398,7 +2368,7 @@ mod tests {
             }
             animator.tick(0.0);
             animator.tick(0.04);
-            press_without_settling(&mut app, close);
+            press_and_catch_up(&mut app, &format!("id:{close}"));
             for item in batches.try_iter().flatten() {
                 animator.apply(&item);
             }
@@ -2411,7 +2381,7 @@ mod tests {
                 "{layer}: expected mid-fade, got {exit:?}"
             );
 
-            press_without_settling(&mut app, open);
+            press_and_catch_up(&mut app, &format!("id:{open}"));
             for item in batches.try_iter().flatten() {
                 animator.apply(&item);
             }
@@ -2470,7 +2440,7 @@ mod tests {
         press(&mut app, "title-settings");
         press(&mut app, "title-menu-settings");
         let _ = batches.try_iter().count();
-        press_without_settling(&mut app, "settings-close");
+        press_and_catch_up(&mut app, "id:settings-close");
 
         let targets = ids.map(|id| node(&app, id).id);
         let returned: Vec<_> = batches.try_iter().collect();
@@ -2523,7 +2493,7 @@ mod tests {
         let mut app = recovery_probe();
         let no_banner_top = node(&app, "document-slot").bounds.origin.y.0;
         let batches = capture_batches(&mut app);
-        press_without_settling(&mut app, "probe-show-recovery");
+        press_and_catch_up(&mut app, "id:probe-show-recovery");
         app.run_for(Duration::from_millis(motion::ENTER_MS as u64))
             .expect("finish the banner entry");
         let open_slot = node(&app, "recovery-banner-slot");
@@ -2534,7 +2504,7 @@ mod tests {
             &batches.try_iter().flatten().collect::<Vec<_>>(),
             node(&app, "banner-fade").id,
         )[0];
-        press_without_settling(&mut app, "recovery-restore-0");
+        press_and_catch_up(&mut app, "id:recovery-restore-0");
         assert!(app.screen().shows("Recovered text"));
 
         app.wait(Duration::from_millis(motion::EXIT_MS as u64 / 2))
@@ -3211,20 +3181,20 @@ mod tests {
         app: &mut Headless,
         batches: &std::sync::mpsc::Receiver<Vec<nsh_core::MountItem>>,
     ) -> Vec<nsh_core::MountItem> {
-        press_without_settling(app, "title-settings");
+        press_and_catch_up(app, "id:title-settings");
         app.wait_for("id:title-menu-settings")
             .expect("the Settings menu item");
-        press_without_settling(app, "title-menu-settings");
+        press_and_catch_up(app, "id:title-menu-settings");
         app.wait_for("id:settings-close")
             .expect("the Settings close control");
         let _ = batches.try_iter().count();
-        press_without_settling(app, "probe-settings-close");
+        press_and_catch_up(app, "id:probe-settings-close");
         app.catch_up();
         batches.try_iter().flatten().collect()
     }
 
     fn save_status(app: &mut Headless) {
-        press_without_settling(app, "probe-save");
+        press_and_catch_up(app, "id:probe-save");
         app.wait_for("text:Saved status-save.md")
             .expect("the save status");
         app.next_frame(std::time::Duration::from_millis(16))

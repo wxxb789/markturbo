@@ -228,6 +228,7 @@ def goal03_observations(case_id: str) -> dict[str, Any]:
         overwrite_no_destination_before=original,
         overwrite_no_destination_after=original,
         overwrite_yes_destination=pasted,
+        picker_focus_return_ms=420.0,
         subsequent_save_destination=resaved,
         saved_close_recent_rows=1,
         reopen_editor=resaved,

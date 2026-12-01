@@ -70,8 +70,10 @@ runs the Rust checks that its draft pushes skipped.
 | release-tests (windows-2022) | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci -p mt-core --features model-transport,test-support` and `cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite` |
 
 The app suites run under `cargo nextest`, which gives every test its own
-process and runs them in parallel; the environment-variable tests need that
-isolation. nextest does not run
+process and runs them in parallel. The environment-variable tests do not depend
+on that isolation: each test that owns the process-global variables holds the
+one process-wide lock (`mt_app::test_env::lock`, taken by the app fixture), so
+a threaded run serializes them. nextest does not run
 doctests; both libraries set `doctest = false` and `cargo test --doc --workspace`
 compiles a separate unit set for zero tests (measured 11m33s), so no gate pays
 for it today. `check fast` reads the workspace manifests and fails when a
@@ -151,7 +153,7 @@ and that absence stays pending, not a pass. Their unit tests run in
 `check native`, not the fast gate. Pass the release binary with
 `--exe target/release/markturbo.exe`.
 
-How nsh 0.7.1 exposes views to UIA, and so how the harnesses select them:
+How nsh 0.7.2 exposes views to UIA, and so how the harnesses select them:
 
 - A view's `test_id` is the UIA AutomationId, but only when the view is itself
   an element. An explicit role sets the control type; without one, text,
@@ -181,9 +183,22 @@ How nsh 0.7.1 exposes views to UIA, and so how the harnesses select them:
   clipboard and accepts only text that differs from it, so a dropped copy
   leaves a value the read rejects even when the Remote Desktop clipboard relay
   moves the change count without copying, and a copy still missing after
-  300 ms is asked for once more. The run saves the user's text clipboard once
-  and restores it once at its end. Selection and Review use the editor's own
-  keys (Ctrl+A, Ctrl+Enter).
+  300 ms is asked for once more. Every clipboard write is read back only after
+  the change count has been still for 150 ms (capped at 2 s), and a count that
+  is unsettled before the read, moves across it, or has passed the deadline is
+  a failed attempt, never the value a relay had exposed mid-round; a read that
+  transiently fails with `CLIPBOARD_TEXT_READ_FAILED` (advertised text, briefly
+  no data) is one too; a write the relay replaces or empties is rewritten, at
+  most four attempts within one 5 s deadline that also caps every clipboard
+  open, before the read blocks as `CLIPBOARD_TEXT_READ_FAILED`; the rewrites
+  are counted as `clipboard_retries`. The run saves the user's text clipboard
+  once, accepting a read only when the change count held still across it before
+  the deadline, retrying an empty read the same way, and restores it once at
+  its end through the same verified write; a restore the relay replaces reports
+  `CLIPBOARD_RESTORE_FAILED`. A snapshot the run could not read under those
+  rules blocks it before any case as `CLIPBOARD_SNAPSHOT_UNKNOWN` and writes
+  nothing to the clipboard. Selection and Review use the editor's own keys
+  (Ctrl+A, Ctrl+Enter).
 - UIA Invoke is one tap. The consent card's `consent-send` sends only after a
   held press, so the harnesses hold the real pointer past the control's 900 ms
   threshold; an Invoke is never consent.
@@ -202,7 +217,7 @@ How nsh 0.7.1 exposes views to UIA, and so how the harnesses select them:
   `guard-reload`/`guard-cancel`. A harness locates the card by its heading,
   presses the decision's own Button, and proves the effect: the file holds
   the edited bytes only after `guard-overwrite`.
-- nsh 0.7.1 owns the IFileSaveDialog by the hidden window its surface draws
+- nsh 0.7.2 owns the IFileSaveDialog by the hidden window its surface draws
   into, not the visible main window, so Goal 03 finds the picker among the
   process's visible task dialogs (`#32770`) and the picker's own overwrite
   prompt among the task dialogs the picker owns. An owner-of-main-window
@@ -253,7 +268,7 @@ the app only where the behaviour itself needs a restart.
   `FIRST_LAUNCH_` or
   `RESTORE_LAUNCH_`. Headless: `tests/conflict.rs` (the refused save leaves
   the edit in the editor and nothing is written before Overwrite),
-  `tests/close_guards.rs` (Cancel keeps the dirty mark, which nsh 0.7.1's
+  `tests/close_guards.rs` (Cancel keeps the dirty mark, which nsh 0.7.2's
   UIA folds into the `title-file` Button), `tests/recovery_restore.rs` (a
   discarded record is not offered on the next launch),
   `tests/save_as_overwrite.rs` and `ui/revision.rs` `SaveConflictProbe`.
@@ -285,7 +300,7 @@ the app only where the behaviour itself needs a restart.
   and every hunk accepted (`tests/revision_flow.rs`); an edit over every hunk
   offering no Accept and Done writing nothing
   (`an_edit_over_every_hunk_offers_no_accept_and_done_writes_nothing`); the
-  dirty mark, folded away by nsh 0.7.1's UIA (`tests/revision_flow.rs`); the
+  dirty mark, folded away by nsh 0.7.2's UIA (`tests/revision_flow.rs`); the
   A, R and Ctrl+Z keys and A refused on a changed part (`ui/revision.rs`); a
   safe save over a file changed on disk (`ui/revision.rs`); frontmatter,
   fence and link anchoring (mt-core).
@@ -294,8 +309,20 @@ the app only where the behaviour itself needs a restart.
   (the four entry points, New file among them, each one enabled Button, and
   no recent row, in one UIA query on a clean profile), `PASTE`
   (CF_UNICODETEXT with CJK and a surrogate-pair emoji), `OVERWRITE_NO` (the
-  native dialog's No, then the picker's Escape: the cancel proof; focus and
-  the destination unchanged), `OVERWRITE_YES` (Yes writes the pasted bytes,
+  native dialog's No, then the picker's Escape: the cancel proof; the
+  foreground is sampled every 25 ms on the injected clock, without
+  activating, from a baseline sample taken before the input that closes each
+  picker is issued on its own worker, and until a sample that snapshots that
+  input's issue before its own reads finds the picker gone with the app's own
+  return of the keyboard to the main window, recorded as
+  `picker_focus_return_ms` from the input to the start of that final
+  unbroken return, which never predates the input's own issue, so a reading
+  taken before the input was issued never counts; a NULL foreground breaks
+  that return, and a NULL stretch whose neighbouring non-NULL samples bound
+  it at 500 ms — the baseline's own time
+  when the baseline is NULL — BLOCKs the run as a desktop loss, and the
+  destination stays unchanged),
+  `OVERWRITE_YES` (Yes writes the pasted bytes,
   then the `title-file` Button reads `Show agent context for <name>`),
   `SUBSEQUENT_SAVE` (a typed edit
   saved to the new path), `SAVED_CLOSE` (one recent row), `SAMPLE`
@@ -385,7 +412,8 @@ bounded by the outer deadline and at most 2 s; an editor-text duration ends
 when the matching copy was requested, not after the harness's clipboard
 retries. Each goal's evidence `metrics` records every phase's wall time
 (`phase_timings`) and the content-free counters `editor_reads`,
-`copy_resends`, `foreground_recoveries` and `uia_queries`. Goal thresholds (the 10 000 ms recovery checkpoint, the consent hold,
+`copy_resends`, `clipboard_retries`, `foreground_recoveries` and
+`uia_queries`. Goal thresholds (the 10 000 ms recovery checkpoint, the consent hold,
 the 15 s default UI timeout, exact bytes) are unchanged.
 
 Goal 09's release-build screenshot matrix is produced by:

@@ -33,7 +33,7 @@ fn folder_uri(path: &Path) -> String {
 
 /// The app, with `MARKTURBO_OPEN` pointed at `open` when there is one.
 fn start(config: &Path, open: Option<&Path>) -> Headless {
-    // SAFETY: nextest runs each test in its own process.
+    // SAFETY: The caller holds `test_env::lock` for the whole test.
     unsafe {
         match open {
             Some(path) => std::env::set_var("MARKTURBO_OPEN", path),
@@ -149,6 +149,7 @@ fn short_path(path: &Path) -> Option<std::path::PathBuf> {
 
 #[test]
 fn a_drop_opens_each_document_and_the_last_one_is_active() {
+    let _env = mt_app::test_env::lock();
     let directory = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
     let first = directory.path().join("a.md");
@@ -173,6 +174,7 @@ fn a_drop_opens_each_document_and_the_last_one_is_active() {
 
 #[test]
 fn a_drop_with_no_position_opens_documents_too() {
+    let _env = mt_app::test_env::lock();
     let directory = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
     let path = directory.path().join("notes.md");
@@ -194,6 +196,7 @@ fn a_drop_with_no_position_opens_documents_too() {
 
 #[test]
 fn a_folder_drop_opens_it_as_the_workspace_and_keeps_the_tabs() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace dir");
     let dropped = tempfile::tempdir().expect("dropped folder");
     let config = tempfile::tempdir().expect("config dir");
@@ -224,6 +227,7 @@ fn a_folder_drop_opens_it_as_the_workspace_and_keeps_the_tabs() {
 
 #[test]
 fn an_unsupported_drop_shows_one_count_notice_and_names_no_path() {
+    let _env = mt_app::test_env::lock();
     let directory = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
     let picture = directory.path().join("photo.png");
@@ -248,6 +252,7 @@ fn an_unsupported_drop_shows_one_count_notice_and_names_no_path() {
 
 #[test]
 fn the_drop_screen_follows_the_confirmed_and_unknown_cases() {
+    let _env = mt_app::test_env::lock();
     let directory = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
     let document = directory.path().join("plan.md");
@@ -392,6 +397,7 @@ impl ScreenBindings {
 
 #[test]
 fn the_drop_screen_slides_in_from_the_right_edge_unless_motion_is_reduced() {
+    let _env = mt_app::test_env::lock();
     let directory = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
     let document = directory.path().join("plan.md");
@@ -425,12 +431,13 @@ fn the_drop_screen_slides_in_from_the_right_edge_unless_motion_is_reduced() {
 
 #[test]
 fn under_reduced_motion_the_drop_screen_fades_without_translating() {
+    let _env = mt_app::test_env::lock();
     let directory = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
     let document = directory.path().join("plan.md");
     std::fs::write(&document, "# plan\n").expect("write plan.md");
 
-    // SAFETY: nextest runs each test in its own process.
+    // SAFETY: This test holds `test_env::lock` for its whole duration.
     unsafe {
         std::env::remove_var("MARKTURBO_OPEN");
         std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
@@ -477,6 +484,7 @@ fn under_reduced_motion_the_drop_screen_fades_without_translating() {
 
 #[test]
 fn a_drop_behind_a_card_changes_nothing() {
+    let _env = mt_app::test_env::lock();
     let directory = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
     let open_path = directory.path().join("open.md");
@@ -539,6 +547,7 @@ fn a_drop_behind_a_card_changes_nothing() {
 
 #[test]
 fn a_drop_that_lands_behind_settings_does_not_open() {
+    let _env = mt_app::test_env::lock();
     let directory = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
     let dropped = directory.path().join("slow.md");
@@ -587,6 +596,7 @@ fn a_drop_that_lands_behind_settings_does_not_open() {
 
 #[test]
 fn a_folder_scan_that_lands_behind_settings_does_not_open() {
+    let _env = mt_app::test_env::lock();
     let dropped = tempfile::tempdir().expect("dropped folder");
     let config = tempfile::tempdir().expect("config dir");
     std::fs::write(dropped.path().join("inside.md"), "# Inside\n").expect("write inside.md");
@@ -637,6 +647,7 @@ fn a_folder_scan_that_lands_behind_settings_does_not_open() {
 
 #[test]
 fn a_folder_drop_blocked_by_a_card_clears_its_opening_notice() {
+    let _env = mt_app::test_env::lock();
     let work = tempfile::tempdir().expect("workspace");
     let dropped = tempfile::tempdir().expect("dropped folder");
     let config = tempfile::tempdir().expect("config dir");
@@ -680,18 +691,24 @@ fn a_folder_drop_blocked_by_a_card_clears_its_opening_notice() {
         Duration::from_secs(20),
         |_| mt_app::test_vault::blocked_drops() > before,
     );
-    assert!(
-        !app.screen()
-            .texts()
-            .iter()
-            .any(|text| text.contains("Opening folder")),
-        "a blocked folder drop clears its held notice: {:?}",
-        app.screen().texts()
+    // The marker is counted before the held line is cleared, so the clear
+    // itself is what this waits for.
+    support::wait_for_marker(
+        &mut app,
+        "a blocked folder drop to clear its held notice",
+        Duration::from_secs(20),
+        |screen| {
+            !screen
+                .texts()
+                .iter()
+                .any(|text| text.contains("Opening folder"))
+        },
     );
 }
 
 #[test]
 fn a_superseded_mixed_drop_publishes_no_skipped_notice() {
+    let _env = mt_app::test_env::lock();
     let first = tempfile::tempdir().expect("dropped folder");
     let other = tempfile::tempdir().expect("picked folder");
     let config = tempfile::tempdir().expect("config dir");
@@ -758,6 +775,7 @@ fn a_superseded_mixed_drop_publishes_no_skipped_notice() {
 
 #[test]
 fn a_superseded_document_only_drop_publishes_no_skipped_notice() {
+    let _env = mt_app::test_env::lock();
     let first = tempfile::tempdir().expect("dropped dir");
     let other = tempfile::tempdir().expect("picked folder");
     let config = tempfile::tempdir().expect("config dir");
@@ -809,6 +827,7 @@ fn a_superseded_document_only_drop_publishes_no_skipped_notice() {
 
 #[test]
 fn a_drop_behind_the_review_consent_changes_nothing() {
+    let _env = mt_app::test_env::lock();
     let directory = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
     let open_path = directory.path().join("open.md");
@@ -830,7 +849,7 @@ fn a_drop_behind_the_review_consent_changes_nothing() {
         ),
     )
     .expect("write settings");
-    // SAFETY: nextest runs each test in its own process.
+    // SAFETY: This test holds `test_env::lock` for its whole duration.
     unsafe {
         std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
     }
@@ -883,6 +902,7 @@ fn a_drop_behind_the_review_consent_changes_nothing() {
 
 #[test]
 fn a_slow_drop_never_overrides_a_newer_workspace_choice() {
+    let _env = mt_app::test_env::lock();
     let first = tempfile::tempdir().expect("dropped folder");
     let other = tempfile::tempdir().expect("picked folder");
     let config = tempfile::tempdir().expect("config dir");
@@ -1019,12 +1039,14 @@ fn a_link_to_an_open_target_focuses_its_tab(workspace: &Path) {
 
 #[test]
 fn dropping_a_symlink_to_an_open_target_focuses_the_existing_tab() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     a_link_to_an_open_target_focuses_its_tab(workspace.path());
 }
 
 #[test]
 fn renaming_a_file_on_disk_gives_its_new_name_its_own_tab() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let before = workspace.path().join("a.md");
@@ -1068,6 +1090,7 @@ fn renaming_a_file_on_disk_gives_its_new_name_its_own_tab() {
 
 #[test]
 fn two_hard_links_to_one_file_are_two_tabs() {
+    let _env = mt_app::test_env::lock();
     let workspace = tempfile::tempdir().expect("workspace");
     let config = tempfile::tempdir().expect("config dir");
     let first = workspace.path().join("first.md");
@@ -1109,6 +1132,7 @@ fn two_hard_links_to_one_file_are_two_tabs() {
 #[cfg(windows)]
 #[test]
 fn dropping_a_plain_file_through_a_short_name_path_focuses_the_existing_tab() {
+    let _env = mt_app::test_env::lock();
     let directory = tempfile::tempdir().expect("short-name root");
     let long = directory
         .path()
@@ -1176,6 +1200,7 @@ fn dropping_a_plain_file_through_a_short_name_path_focuses_the_existing_tab() {
 
 #[test]
 fn a_superseded_drops_read_failure_publishes_no_notice() {
+    let _env = mt_app::test_env::lock();
     let first = tempfile::tempdir().expect("dropped dir");
     let other = tempfile::tempdir().expect("picked folder");
     let config = tempfile::tempdir().expect("config dir");
@@ -1226,6 +1251,7 @@ fn a_superseded_drops_read_failure_publishes_no_notice() {
 
 #[test]
 fn a_successful_mixed_drop_publishes_the_skipped_count() {
+    let _env = mt_app::test_env::lock();
     let dropped = tempfile::tempdir().expect("dropped folder");
     let config = tempfile::tempdir().expect("config dir");
     let document = dropped.path().join("plan.md");
@@ -1259,6 +1285,7 @@ fn a_successful_mixed_drop_publishes_the_skipped_count() {
 
 #[test]
 fn a_file_dropped_twice_opens_one_tab() {
+    let _env = mt_app::test_env::lock();
     let directory = tempfile::tempdir().expect("document dir");
     let config = tempfile::tempdir().expect("config dir");
     let path = directory.path().join("notes.md");

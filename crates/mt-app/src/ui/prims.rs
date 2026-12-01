@@ -449,7 +449,7 @@ fn press_target(
 }
 
 /// Pointer press-down snaps the plate; release eases ink over [`PRESS_RELEASE_MS`].
-/// Win32 nsh 0.7.1 keyboard activation dispatches `Press`, not `PressDown` or `PressUp`.
+/// Win32 nsh 0.7.2 keyboard activation dispatches `Press`, not `PressDown` or `PressUp`.
 pub(crate) fn press_feedback<T: PressControl<Kind>, Kind>(control: T) -> T {
     press_feedback_with_duration(control, press_color_duration())
 }

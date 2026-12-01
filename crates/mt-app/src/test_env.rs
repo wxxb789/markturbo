@@ -1,4 +1,4 @@
-//! The unit-test binary's process environment.
+//! The test binaries' process environment.
 //!
 //! Every `AppState` reads its settings, recovery records and usage counters
 //! from `$MARKTURBO_CONFIG_DIR` and `$MARKTURBO_DATA_DIR`, which are
@@ -9,13 +9,19 @@
 //! writes the person's own settings.
 //!
 //! A test that must point another process-global variable somewhere of its
-//! own holds [`lock`] for as long as its probe reads it.
+//! own holds [`lock`] for as long as its probe reads it. The lock is one per
+//! process, a static of this library rather than of a test module, so it also
+//! serializes the tests of different modules linked into one binary — the
+//! integration suite.
 
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 
 /// Points the app's config and data directories at this process's own
 /// temporary directory, once.
+#[cfg(test)]
 pub(crate) fn hermetic() {
+    use std::sync::OnceLock;
+
     static ROOT: OnceLock<tempfile::TempDir> = OnceLock::new();
     ROOT.get_or_init(|| {
         let root = tempfile::tempdir().expect("the test binary's config dir");
@@ -33,8 +39,10 @@ pub(crate) fn hermetic() {
     });
 }
 
-/// Serializes the tests that set any other process-global variable.
-pub(crate) fn lock() -> MutexGuard<'static, ()> {
+/// Serializes the tests that set any other process-global variable: one lock
+/// per binary, whether the test module is a unit test, a single integration
+/// test file, or a module of the suite.
+pub fn lock() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }

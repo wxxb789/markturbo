@@ -156,8 +156,9 @@ pub fn title_row(state: AppState, language: Language) -> impl IntoElement {
     let menu = MenuMotion::new(state.title_menu_open);
 
     // Escape stands a waiting Translation down, as it does a waiting Review:
-    // the late answer is discarded by generation and nothing is applied. The
-    // menu is the topmost layer: while it is open, Escape closes it alone.
+    // the late answer is discarded by the cancellation token and nothing is
+    // applied. The menu is the topmost layer: while it is open, Escape closes
+    // it alone.
     let translation_state = state.clone();
     effect(move || {
         if !translation_state.translation_busy() || consent::is_open(&translation_state) {
@@ -743,12 +744,22 @@ fn menu_panel(state: AppState, language: Language, menu: MenuMotion) -> impl Int
                         |state| state.save_as_active(),
                     ))
                     .child(web_row(&state, language, menu, web))
-                    .child(row(
-                        "title-menu-translate",
-                        i18n::t(language, Key::Translate),
-                        None,
-                        |state| state.translate_active(),
-                    ))
+                    .child({
+                        let translate_state = state.clone();
+                        let translate_enabled = state.clone();
+                        menu_row(
+                            menu,
+                            "title-menu-translate",
+                            i18n::t(language, Key::Translate),
+                            None,
+                            move || !translate_enabled.translation_busy(),
+                            move || {
+                                menu.close();
+                                translate_state.translate_active();
+                            },
+                        )
+                        .into_element()
+                    })
                     .child({
                         let enabled_state = state.clone();
                         let waiting_state = state.clone();
@@ -1143,6 +1154,7 @@ fn review_blocked_label(language: Language) -> &'static str {
 mod tests {
     use super::*;
     use crate::state::Pane;
+    use crate::ui::test_support::press_without_settling;
     use std::sync::mpsc::{self, Receiver, Sender};
 
     use nsh_engine::{EngineConfig, Points, Root};
@@ -1239,23 +1251,6 @@ mod tests {
         app.set_viewport(nsh_core::Size::new(Points(600.0), Points(400.0)))
             .expect("set the viewport");
         app
-    }
-
-    // Headless::press settles animations. Dispatch its press event directly so
-    // this test can choose exactly when to advance the manual clock.
-    fn press_without_settling(app: &Headless, selector: &str) {
-        let id = app.screen().press_target(selector).unwrap().unwrap();
-        let engine = app.engine().control();
-        engine.dispatch_event(
-            id,
-            nsh_core::EventKind::Press,
-            nsh_core::EventPayload::Press(Default::default()),
-        );
-        let (sent, received) = mpsc::channel();
-        engine.flush(move |_| {
-            let _ = sent.send(());
-        });
-        received.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     fn menu_values(app: &mut Headless, samples: &Receiver<(f32, f32)>) -> (f32, f32) {
