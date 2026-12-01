@@ -17,9 +17,13 @@ from scripts.markturbo_tools.native import goal03 as HARNESS, selectors, win32 a
 from scripts.markturbo_tools.native import app as native_app, runtime, win32 as native_win32
 
 from ._native_support import (
+    FakeControl,
+    FakeRoot,
+    FreshRootFactory,
     fingerprint,
     goal03_complete as complete,
     goal03_evidence as valid_evidence,
+    native_harness,
     process_context,
     sample_observation,
 )
@@ -526,98 +530,30 @@ class ColdReopenClipboardTests(unittest.TestCase):
 
 class RecentControlBehaviorTests(unittest.TestCase):
     @staticmethod
-    def harness(elements: list[object], query_error: BaseException | None = None) -> object:
-        class ElementArray:
-            def __init__(self, values: list[object]) -> None:
-                self.values = values
-                self.Length = len(values)
+    def harness(elements: list[FakeControl], query_error: BaseException | None = None) -> object:
+        """A Goal 03 harness over the shared UIA root fake."""
 
-            def GetElement(self, index: int) -> object:
-                return self.values[index]
+        factory = FreshRootFactory([FakeRoot(elements, find_error=query_error)])
+        return native_harness(factory, 0.1, harness_type=HARNESS.Goal03Harness)
 
-        class RootElement:
-            def FindAll(self, _scope: object, _condition: object) -> ElementArray:
-                if query_error is not None:
-                    raise query_error
-                return ElementArray(elements)
-
-        class FakeIUIA:
-            @staticmethod
-            def CreatePropertyCondition(property_id: object, value: object) -> object:
-                return (property_id, value)
-
-        class FakeUIA:
-            UIA_dll = type(
-                "UIADll",
-                (),
-                {
-                    "UIA_AutomationIdPropertyId": "automation-id",
-                    "UIA_ControlTypePropertyId": "control-type",
-                },
-            )()
-            iuia = FakeIUIA()
-            tree_scope = {"descendants": object()}
-            known_control_types = {"Button": 1}
-
-        class ElementInfo:
-            def __init__(self, element: object) -> None:
-                self.automation_id = element.CurrentAutomationId
-                self.control_type = "Button" if element.CurrentControlType == 1 else "Text"
-                self.visible = element.visible
-                self.enabled = element.enabled
-
-        class Control:
-            def __init__(self, element_info: ElementInfo) -> None:
-                self.element_info = element_info
-
-            def is_visible(self) -> bool:
-                return self.element_info.visible
-
-            def is_enabled(self) -> bool:
-                return self.element_info.enabled
-
-        harness = object.__new__(HARNESS.Goal03Harness)
-        harness.ui_timeout = 0.1
-        harness.iuia_class = FakeUIA
-        harness.fresh_uia_root = lambda _hwnd: type(
-            "Root", (), {"element": RootElement()}
-        )()
-        harness.uia_wrapper_class = Control
-        harness.uia_element_info_class = ElementInfo
-        return harness
-
-    @staticmethod
-    def element(
-        automation_id: str, control_type: int, *, visible: bool = True, enabled: bool = True
-    ) -> object:
-        return type(
-            "Element",
-            (),
-            {
-                "CurrentAutomationId": automation_id,
-                "CurrentControlType": control_type,
-                "visible": visible,
-                "enabled": enabled,
-            },
-        )()
-
-    def welcome(self, *, recent_rows: int = 0, **overrides: dict) -> list[object]:
+    def welcome(self, *, recent_rows: int = 0, **overrides: dict) -> list[FakeControl]:
         """The welcome's Buttons: each action once (or as `overrides` says),
         `recent_rows` recent rows and an unrelated title-row Button."""
-        elements = [self.element("title-settings", 1)]
+        elements = [FakeControl("title-settings", "Button")]
         for automation_id in HARNESS.WELCOME_ACTION_AUTOMATION_IDS:
             options = overrides.get(automation_id, {})
             elements.extend(
-                self.element(
+                FakeControl(
                     automation_id,
-                    1,
+                    "Button",
                     visible=options.get("visible", True),
                     enabled=options.get("enabled", True),
                 )
                 for _ in range(options.get("count", 1))
             )
         elements.extend(
-            self.element(HARNESS.WELCOME_RECENT_AUTOMATION_ID, 1) for _ in range(recent_rows)
+            FakeControl(HARNESS.WELCOME_RECENT_AUTOMATION_ID, "Button")
+            for _ in range(recent_rows)
         )
         return elements
 
@@ -652,7 +588,7 @@ class RecentControlBehaviorTests(unittest.TestCase):
 
         def open_sidebar(_app: object) -> None:
             rows.extend(
-                self.element(selectors.TAB_CLOSE_AUTOMATION_ID, 1, visible=visible)
+                FakeControl(selectors.TAB_CLOSE_AUTOMATION_ID, "Button", visible=visible)
                 for visible in (False, True)
             )
 
@@ -693,8 +629,8 @@ class RecentControlBehaviorTests(unittest.TestCase):
 
     def test_recent_query_returns_every_recent_row_button(self) -> None:
         elements = [
-            self.element(HARNESS.WELCOME_RECENT_AUTOMATION_ID, 1),
-            self.element(HARNESS.WELCOME_RECENT_AUTOMATION_ID, 1),
+            FakeControl(HARNESS.WELCOME_RECENT_AUTOMATION_ID, "Button"),
+            FakeControl(HARNESS.WELCOME_RECENT_AUTOMATION_ID, "Button"),
         ]
         harness = self.harness(elements)
 
@@ -707,19 +643,31 @@ class RecentControlBehaviorTests(unittest.TestCase):
 
     def test_recent_query_rejects_a_hidden_or_mistyped_row(self) -> None:
         for element in (
-            self.element(HARNESS.WELCOME_RECENT_AUTOMATION_ID, 2),
-            self.element(HARNESS.WELCOME_RECENT_AUTOMATION_ID, 1, visible=False),
+            FakeControl(HARNESS.WELCOME_RECENT_AUTOMATION_ID, "Text"),
+            FakeControl(HARNESS.WELCOME_RECENT_AUTOMATION_ID, "Button", visible=False),
         ):
             with self.subTest(element=element), self.assertRaises(HARNESS_FAILURE) as raised:
                 self.harness([element]).recent_controls(type("App", (), {"hwnd": 42})())
             self.assertEqual(raised.exception.code, "RECENT_UIA_CONTRACT_MISMATCH")
 
+    def test_a_wrong_control_type_query_finds_no_button(self) -> None:
+        """The root fake applies the control-type condition: a query for
+        another type sees no Button, so the welcome never becomes ready."""
+        app = type("App", (), {"hwnd": 42})()
+        harness = self.harness(self.welcome())
+        harness.iuia_class().known_control_types["Button"] = "Edit"
+
+        with self.assertRaises(HARNESS_FAILURE) as raised:
+            harness.welcome_entry_points(app)
+
+        self.assertEqual(raised.exception.code, "WELCOME_UIA_TIMEOUT")
+
     def test_workspace_home_rows_share_their_own_id_and_failure_codes(self) -> None:
-        harness = self.harness([self.element(HARNESS.WORKSPACE_HOME_FILE_AUTOMATION_ID, 1)])
+        harness = self.harness([FakeControl(HARNESS.WORKSPACE_HOME_FILE_AUTOMATION_ID, "Button")])
         controls = harness.workspace_home_files(type("App", (), {"hwnd": 42})())
         self.assertEqual(len(controls), 1)
 
-        harness = self.harness([self.element(HARNESS.WORKSPACE_HOME_FILE_AUTOMATION_ID, 2)])
+        harness = self.harness([FakeControl(HARNESS.WORKSPACE_HOME_FILE_AUTOMATION_ID, "Text")])
         with self.assertRaises(HARNESS_FAILURE) as raised:
             harness.workspace_home_files(type("App", (), {"hwnd": 42})())
         self.assertEqual(raised.exception.code, "WORKSPACE_HOME_UIA_CONTRACT_MISMATCH")

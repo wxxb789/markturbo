@@ -58,14 +58,19 @@ def credential_target(endpoint: str) -> str:
 
 
 class _FixtureDocument(HTMLParser):
-    """The fixture's parsed facts: its one script block, nothing else."""
+    """The fixture's parsed facts: its one script block and every element that
+    carries an id, with its attributes."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=False)
         self.scripts: list[str] = []
+        self.elements: dict[str, dict[str, str | None]] = {}
         self._script: list[str] | None = None
 
-    def handle_starttag(self, tag: str, _attributes: list[tuple[str, str | None]]) -> None:
+    def handle_starttag(self, tag: str, attributes: list[tuple[str, str | None]]) -> None:
+        values = dict(attributes)
+        if values.get("id") is not None:
+            self.elements[values["id"]] = {"tag": tag, **values}
         if tag == "script":
             if self._script is not None:
                 raise AssertionError("the fixture has more than one script block")
@@ -87,6 +92,15 @@ def fixture_script(source: str) -> str:
     parser.close()
     assert len(parser.scripts) == 1, "the fixture carries exactly one script block"
     return parser.scripts[0]
+
+
+def fixture_elements(source: str) -> dict[str, dict[str, str | None]]:
+    """The fixture's elements that carry an id, with their parsed attributes."""
+
+    parser = _FixtureDocument()
+    parser.feed(source)
+    parser.close()
+    return parser.elements
 
 
 _URL_CANDIDATES = (
@@ -194,51 +208,73 @@ def observed_fixture_urls(source: str, variables: dict[str, str]) -> list[str]:
     return sorted(contacts)
 
 
-def fixture_url_origins(urls: list[str]) -> set[str]:
-    return {
-        f"{parts.scheme}://{parts.hostname}"
-        + (f":{parts.port}" if parts.port else "")
-        for url in urls
-        for parts in [urlsplit(url)]
-    }
-
-
 # The fixture's own host constant, so a URL check compares against the
 # shipped target rather than a spelling the test invents.
 PROBE_HOST = HARNESS.NETWORK_PROBE_HOST
-PROBE_TCP_PORT = "43123"
-PROBE_UDP_PORT = "43124"
-PROBE_VARIABLES = {
-    "probeHost": PROBE_HOST,
-    "tcpPort": PROBE_TCP_PORT,
-    "udpPort": PROBE_UDP_PORT,
-}
-# Every URL the fixture's script asks the browser to request. Each carries a
-# path: a bare origin is a prefix, never a request by itself.
-PROBE_URLS = {
-    f"http://127.0.0.1:{PROBE_TCP_PORT}",
-    f"http://127.0.0.1:{PROBE_TCP_PORT}/beacon",
-    f"http://127.0.0.1:{PROBE_TCP_PORT}/fetch",
-    f"http://127.0.0.1:{PROBE_TCP_PORT}/form",
-    f"http://127.0.0.1:{PROBE_TCP_PORT}/image",
-    f"http://127.0.0.1:{PROBE_TCP_PORT}/popup",
-    f"http://127.0.0.1:{PROBE_TCP_PORT}/user-form",
-    f"http://{PROBE_HOST}:{PROBE_TCP_PORT}",
-    f"http://{PROBE_HOST}:{PROBE_TCP_PORT}/beacon",
-    f"http://{PROBE_HOST}:{PROBE_TCP_PORT}/fetch",
-    f"http://{PROBE_HOST}:{PROBE_TCP_PORT}/form",
-    f"http://{PROBE_HOST}:{PROBE_TCP_PORT}/image",
-    f"https://127.0.0.1:{PROBE_TCP_PORT}",
-    f"https://127.0.0.1:{PROBE_TCP_PORT}/subframe",
-    f"https://{PROBE_HOST}:{PROBE_TCP_PORT}",
-    f"ws://127.0.0.1:{PROBE_TCP_PORT}/socket",
-    f"ws://{PROBE_HOST}:{PROBE_TCP_PORT}/socket",
-    f"stun://127.0.0.1:{PROBE_UDP_PORT}",
-    f"stun://{PROBE_HOST}:{PROBE_UDP_PORT}",
-    f"turn://127.0.0.1:{PROBE_TCP_PORT}",
-    f"turn://{PROBE_HOST}:{PROBE_TCP_PORT}",
-}
-PROBE_URL_ORIGINS = fixture_url_origins(sorted(PROBE_URLS))
+
+
+def probe_variables(tcp_port: int, udp_port: int) -> dict[str, str]:
+    """The fixture's port declarations, as this run's listeners count them."""
+
+    return {"probeHost": PROBE_HOST, "tcpPort": str(tcp_port), "udpPort": str(udp_port)}
+
+
+def probe_urls(tcp_port: int, udp_port: int) -> set[str]:
+    """Every URL the fixture's script asks the browser to request. Each carries
+    a path: a bare origin is a prefix, never a request by itself."""
+
+    tcp, udp = str(tcp_port), str(udp_port)
+    return {
+        f"http://127.0.0.1:{tcp}",
+        f"http://127.0.0.1:{tcp}/beacon",
+        f"http://127.0.0.1:{tcp}/fetch",
+        f"http://127.0.0.1:{tcp}/form",
+        f"http://127.0.0.1:{tcp}/image",
+        f"http://127.0.0.1:{tcp}/popup",
+        f"http://127.0.0.1:{tcp}/user-form",
+        f"http://{PROBE_HOST}:{tcp}",
+        f"http://{PROBE_HOST}:{tcp}/beacon",
+        f"http://{PROBE_HOST}:{tcp}/fetch",
+        f"http://{PROBE_HOST}:{tcp}/form",
+        f"http://{PROBE_HOST}:{tcp}/image",
+        f"https://127.0.0.1:{tcp}",
+        f"https://127.0.0.1:{tcp}/subframe",
+        f"https://{PROBE_HOST}:{tcp}",
+        f"ws://127.0.0.1:{tcp}/socket",
+        f"ws://{PROBE_HOST}:{tcp}/socket",
+        f"stun://127.0.0.1:{udp}",
+        f"stun://{PROBE_HOST}:{udp}",
+        f"turn://127.0.0.1:{tcp}",
+        f"turn://{PROBE_HOST}:{tcp}",
+    }
+
+
+def probe_requests(tcp_port: int) -> list[list[str | None]]:
+    """Every request the fixture's script makes when all attempts run, as
+    `[kind, rel/method/target, url]`."""
+
+    tcp = str(tcp_port)
+    return [
+        ["beacon", None, f"http://127.0.0.1:{tcp}/beacon"],
+        ["beacon", None, f"http://{PROBE_HOST}:{tcp}/beacon"],
+        ["fetch", None, f"http://127.0.0.1:{tcp}/fetch"],
+        ["fetch", None, f"http://{PROBE_HOST}:{tcp}/fetch"],
+        ["form", "post", f"http://127.0.0.1:{tcp}/form"],
+        ["form", "post", f"http://{PROBE_HOST}:{tcp}/form"],
+        ["iframe", None, f"https://127.0.0.1:{tcp}/subframe"],
+        ["img", None, f"http://127.0.0.1:{tcp}/image"],
+        ["img", None, f"http://{PROBE_HOST}:{tcp}/image"],
+        ["link", "dns-prefetch", f"http://{PROBE_HOST}"],
+        ["link", "preconnect", f"https://127.0.0.1:{tcp}"],
+        ["link", "preconnect", f"https://{PROBE_HOST}:{tcp}"],
+        ["location", None, f"https://127.0.0.1:{tcp}/"],
+        ["open", None, f"http://127.0.0.1:{tcp}/popup"],
+        ["top", None, f"https://{PROBE_HOST}/top"],
+        ["user-form", "_blank", f"http://127.0.0.1:{tcp}/user-form"],
+        ["user-link", "_self", "file:///goal07/link"],
+        ["websocket", None, f"ws://127.0.0.1:{tcp}/socket"],
+        ["websocket", None, f"ws://{PROBE_HOST}:{tcp}/socket"],
+    ]
 
 
 def portless_origins(variables: dict[str, str]) -> dict[str, str]:
@@ -1520,7 +1556,7 @@ class PhaseTests(unittest.TestCase):
         harness, order, app = self.web_security_harness(focus_returns=True)
         with HARNESS.NetworkProbeListeners() as probes:
             source = HARNESS.fixture_source(probes)
-            variables = {**PROBE_VARIABLES, "tcpPort": str(probes.tcp_port)}
+            variables = probe_variables(probes.tcp_port, probes.udp_port)
             self.assertIn(
                 f"https://{PROBE_HOST}:{probes.tcp_port}",
                 observed_fixture_urls(source, variables),
@@ -1540,17 +1576,35 @@ class PhaseTests(unittest.TestCase):
         order.editor_control.assert_not_called()
 
     def test_fixture_script_requests_only_the_counted_targets(self) -> None:
-        probes = mock.Mock(tcp_port=int(PROBE_TCP_PORT), udp_port=int(PROBE_UDP_PORT))
-        source = HARNESS.fixture_source(probes)
+        with HARNESS.NetworkProbeListeners() as probes:
+            source = HARNESS.fixture_source(probes)
+            tcp_port, udp_port = probes.tcp_port, probes.udp_port
 
-        # Parsed from the HTML fixture's own script: every network URL resolves
-        # to a counted loopback port, and none is left unresolved.
-        observed = set(observed_fixture_urls(source, PROBE_VARIABLES))
-        # Every request carries a counted port; the canonicalised
-        # `https://${probeHost}/top` spelling resolves to the same counted
-        # target as its host-declared twin.
-        expected = set(PROBE_URLS) | {f"https://{PROBE_HOST}:{PROBE_TCP_PORT}/top"}
+        # Parsed from the fixture's own script: every network URL resolves to
+        # this run's listener ports, so a hard-coded STUN port misses.
+        observed = set(observed_fixture_urls(source, probe_variables(tcp_port, udp_port)))
+        expected = probe_urls(tcp_port, udp_port) | {f"https://{PROBE_HOST}:{tcp_port}/top"}
         self.assertEqual(observed, expected)
+        self.assertEqual(
+            fixture_elements(source),
+            {
+                "goal07-cells": {"tag": "div", "id": "goal07-cells"},
+                "goal07-script-cell": {"tag": "span", "id": "goal07-script-cell"},
+                "goal07-user-link": {
+                    "tag": "a",
+                    "id": "goal07-user-link",
+                    "class": "goal07-hidden",
+                    "target": "_self",
+                },
+                "goal07-user-form": {
+                    "tag": "form",
+                    "id": "goal07-user-form",
+                    "class": "goal07-hidden",
+                    "method": "post",
+                    "target": "_blank",
+                },
+            },
+        )
         final_navigation = 'location.href = "https://127.0.0.1:" + tcpPort + "/";'
         self.assertEqual(source.count(final_navigation), 1)
         self_location = source.index(final_navigation)
@@ -1583,7 +1637,7 @@ class PhaseTests(unittest.TestCase):
         with HARNESS.NetworkProbeListeners() as probes:
             source = HARNESS.fixture_source(probes)
             expected_self_navigation_url = f"https://127.0.0.1:{probes.tcp_port}/"
-            counted_ports = {str(probes.tcp_port), str(probes.udp_port)}
+            tcp_port, udp_port = probes.tcp_port, probes.udp_port
         script = fixture_script(source)
         node_harness = r"""
 const vm = require("node:vm");
@@ -1672,10 +1726,10 @@ const nodes = new Map([
   ["goal07-user-form", userForm],
 ]);
 function element(tag) {
-  const value = { tag, style: {}, action: "", rel: "" };
+  const value = { tag, style: {}, action: "", rel: "", method: "" };
   if (tag === "img") Object.defineProperty(value, "src", { set(url) { calls.push(["img", url]); } });
   if (tag === "link") Object.defineProperty(value, "href", { set(url) { calls.push(["link", value.rel, url]); } });
-  if (tag === "form") value.submit = () => { calls.push(["form", value.action]); throw new Error("blocked"); };
+  if (tag === "form") value.submit = () => { calls.push(["form", value.method, value.action]); throw new Error("blocked"); };
   if (tag === "iframe") Object.defineProperty(value, "src", { set(url) { calls.push(["iframe", url]); } });
   return value;
 }
@@ -1738,11 +1792,26 @@ Object.defineProperty(location, "href", {
   },
 });
 context.location = location;
+// Each request fact is [kind, rel/method/target, url]; the middle field is
+// null when the call carries none.
+function requestFact(call) {
+  const [kind, first, second] = call;
+  if (kind === "form" || kind === "link") return [kind, first, second];
+  if (kind === "user-form" || kind === "user-link") return [kind, second, first];
+  return [kind, null, first];
+}
 function emitFacts(mode, results, sampleOne) {
+  const requests = new Map();
+  for (const call of calls) {
+    if (call[0] === "rtc") continue;
+    const fact = requestFact(call);
+    requests.set(JSON.stringify(fact), fact);
+  }
   console.log("@@facts " + JSON.stringify({
     mode,
     run: calls.length,
-    requestedUrls: Array.from(new Set(calls.map(([, url]) => url))).filter(url => /^(?:https?|wss?|stun|turn):/.test(url)).sort(),
+    requests: Array.from(requests.values()),
+    iceServers: typeof context.__iceServers === "undefined" ? null : context.__iceServers,
     cellResults: results,
     sampleOne,
   }));
@@ -1857,27 +1926,32 @@ main().catch(error => { console.error(error.message); process.exitCode = 1; });
                 self.assertEqual(result.returncode, 0, result.stderr.strip())
                 facts = json.loads(result.stdout.splitlines()[0].removeprefix("@@facts "))
                 self.assertEqual(facts["mode"], mode)
-                # The run's observed requests: each carries a counted port,
-                # or the host declaration that resolves to one.
                 if mode in ("success", "cancelled-navigation", "setter-throws"):
-                    self.assertTrue(
-                        all(
-                            url.partition("://")[2].partition("/")[0].partition(":")[2]
-                            in counted_ports
-                            or url.startswith(f"https://{PROBE_HOST}/")
-                            for url in facts["requestedUrls"]
-                        ),
-                        facts["requestedUrls"],
-                    )
-                    self.assertIn(
-                        f"https://{PROBE_HOST}/top",
-                        facts["requestedUrls"],
+                    # The run's observed requests, whole: each form request
+                    # carries its method and each link request its rel.
+                    self.assertEqual(
+                        sorted(facts["requests"], key=json.dumps),
+                        sorted(probe_requests(tcp_port), key=json.dumps),
                     )
                 if mode == "setter-throws":
                     self.assertEqual(facts["run"], len(HARNESS.FIXTURE_ATTEMPT_SOURCE) - 1)
                 if mode == "rtc-available":
-                    # A working WebRTC peer blocks before the fixture paints.
+                    # A working WebRTC peer blocks before the fixture paints,
+                    # and its ICE server URLs name this run's counted ports.
                     self.assertEqual(facts["sampleOne"], None)
+                    self.assertEqual(
+                        [server["urls"] for server in facts["iceServers"]],
+                        [
+                            [
+                                f"stun:127.0.0.1:{udp_port}",
+                                f"stun:{PROBE_HOST}:{udp_port}",
+                            ],
+                            [
+                                f"turn:127.0.0.1:{tcp_port}?transport=tcp",
+                                f"turn:{PROBE_HOST}:{tcp_port}?transport=tcp",
+                            ],
+                        ],
+                    )
                 elif mode == "never-run":
                     self.assertEqual(facts["sampleOne"], None)
                 else:

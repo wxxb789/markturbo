@@ -227,7 +227,7 @@ class FakeRoot:
         find_error: BaseException | None = None,
         get_error: BaseException | None = None,
     ) -> None:
-        self.controls = controls or []
+        self.controls = [] if controls is None else controls
         self.find_error = find_error
         self.get_error = get_error
         self.find_calls: list[tuple[str, tuple[str, str]]] = []
@@ -237,7 +237,11 @@ class FakeRoot:
         self.find_calls.append((scope, condition))
         if self.find_error is not None:
             raise self.find_error
-        attribute = {"automation-id": "automation_id", "name": "name"}[condition[0]]
+        attribute = {
+            "automation-id": "automation_id",
+            "control-type": "control_type",
+            "name": "name",
+        }[condition[0]]
         elements = [
             control for control in self.controls if getattr(control, attribute) == condition[1]
         ]
@@ -336,7 +340,11 @@ class FakeIUIA:
         self.UIA_dll = type(
             "UIADll",
             (),
-            {"UIA_AutomationIdPropertyId": "automation-id", "UIA_NamePropertyId": "name"},
+            {
+                "UIA_AutomationIdPropertyId": "automation-id",
+                "UIA_ControlTypePropertyId": "control-type",
+                "UIA_NamePropertyId": "name",
+            },
         )()
         self.iuia = self
         self.tree_scope = {"descendants": "descendants"}
@@ -376,8 +384,10 @@ class FreshRootFactory:
         return wrapper
 
 
-def native_harness(factory: FreshRootFactory, timeout: float = 1.0) -> object:
-    harness = object.__new__(HARNESS.Goal02Harness)
+def native_harness(
+    factory: FreshRootFactory, timeout: float = 1.0, harness_type: type = HARNESS.Goal02Harness
+) -> object:
+    harness = object.__new__(harness_type)
     harness.uia_element_info_class = factory.element_info
     harness.uia_wrapper_class = factory.wrapper
     harness.iuia_class = lambda: factory.uia

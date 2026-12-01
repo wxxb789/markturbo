@@ -930,6 +930,44 @@ class NativeSessionTests(unittest.TestCase):
             {case["reason_code"] for case in second["cases"]}, {"SKIPPED_AFTER_BLOCKED"}
         )
 
+    def test_a_suite_folds_a_skipped_goals_evidence_write_failure_into_the_outcome(self) -> None:
+        # A write failure while a stopped goal still persists its evidence is a
+        # behavioural FAIL, so it decides the exit status like any other goal.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            exe = root / "markturbo.exe"
+            exe.write_bytes(b"test executable")
+            runs = [
+                (
+                    "goal-a",
+                    synthetic_args(exe, root / "a.json"),
+                    synthetic_plan((runtime.HarnessBlocked("SESSION_NOT_ACTIVE"), {}, {})),
+                ),
+                ("goal-b", synthetic_args(exe, root / "b.json"), synthetic_plan(({}, {}, {}))),
+            ]
+            write_evidence = native_lifecycle.write_evidence
+
+            def refuse_the_skipped_evidence(path, *args, **kwargs):
+                if Path(path) == root / "b.json":
+                    raise OSError("denied")
+                return write_evidence(path, *args, **kwargs)
+
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(native_lifecycle, "write_evidence", refuse_the_skipped_evidence),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(stderr),
+            ):
+                code = native_lifecycle.main_native_acceptance_suite(runs, keep_going=False)
+
+            first = json.loads((root / "a.json").read_text("utf-8"))
+            self.assertFalse((root / "b.json").exists())
+
+        self.assertEqual(code, 1)
+        self.assertEqual(first["status"], "BLOCKED")
+        self.assertIn("FAIL: EVIDENCE_WRITE_FAILED", stderr.getvalue())
+        self.assertIn("overall: FAIL", stderr.getvalue())
+
     def test_the_suite_combines_goal_outcomes_worst_first(self) -> None:
         def statuses_and_reasons(root: Path, names: tuple[str, ...]) -> list[tuple[str, str]]:
             recorded = [

@@ -354,14 +354,6 @@ _DIFF_RECEIPT_DIGEST_FIELDS = (
 )
 
 
-def _is_within(path: Path, parent: Path) -> bool:
-    try:
-        path.resolve().relative_to(parent.resolve())
-    except ValueError:
-        return False
-    return True
-
-
 def _absolute_without_resolving(path: Path) -> Path:
     candidate = Path(path)
     if candidate.is_absolute():
@@ -393,7 +385,7 @@ def _external_path(path: Path, corpus_root: Path, *, field: str) -> Path:
         resolved = candidate.resolve(strict=False)
     except OSError as error:
         raise RevisionEvaluationError(f"{field} path is unavailable") from error
-    if _is_within(resolved, corpus_root):
+    if evaluation._is_within(resolved, corpus_root):
         raise RevisionEvaluationError(f"{field} must remain outside the immutable corpus")
     return candidate
 

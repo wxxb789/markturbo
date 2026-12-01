@@ -623,7 +623,7 @@ def main_native_acceptance_suite(
                     blocked=stopped[0] == 2,
                     finalize_evidence=plan.finalize_evidence,
                 )
-                _persist_and_report(args, plan, outcome, evidence, code)
+                outcome = _persist_and_report(args, plan, outcome, evidence, code)
             overall = RunOutcome.worst(overall, outcome)
     finally:
         close_failure = session.close()
