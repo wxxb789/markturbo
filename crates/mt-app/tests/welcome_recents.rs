@@ -3,36 +3,11 @@
 //! target that still exists reopens from its row. The history holds at most
 //! ten targets, on disk and across a restart.
 
-mod support;
-
-use std::sync::Mutex;
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::Headless;
 
-/// The tests in this binary set the process environment the app reads at
-/// startup.
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-fn start(config: &std::path::Path) -> Headless {
-    // SAFETY: the tests in this binary serialize app lifetimes and
-    // environment changes.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config);
-        std::env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
-    app
-}
+mod support;
 
 fn recent(path: &std::path::Path) -> String {
     // The app records the long spelling; the fixture writes the same one, so
@@ -47,21 +22,18 @@ fn recent(path: &std::path::Path) -> String {
 
 #[test]
 fn a_missing_recent_is_marked_disabled_and_opens_nothing() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let present = workspace.path().join("present.md");
     std::fs::write(&present, "# Present\n").expect("write the present target");
     let missing = workspace.path().join("gone.md");
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!("{}{}", recent(&missing), recent(&present)),
     )
     .expect("write the settings");
 
-    let mut app = start(config.path());
+    let mut app = fixture.start();
     app.wait_for("id:welcome-recents")
         .expect("the recent targets");
     let texts = app.screen().texts().join(" | ");
@@ -127,7 +99,7 @@ fn a_missing_recent_is_marked_disabled_and_opens_nothing() {
     .expect("the missing row is removed");
     support::wait_for_file(
         &mut app,
-        &config.path().join("settings.toml"),
+        &fixture.config().join("settings.toml"),
         |text| !text.contains("gone.md"),
         "the removal never reached settings.toml",
         Duration::from_secs(10),
@@ -144,17 +116,14 @@ fn a_missing_recent_is_marked_disabled_and_opens_nothing() {
 
 #[test]
 fn a_recent_that_vanishes_after_render_flips_to_missing() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let vanish = workspace.path().join("vanish.md");
     std::fs::write(&vanish, "# Vanish\n").expect("write the target");
-    std::fs::write(config.path().join("settings.toml"), recent(&vanish))
+    std::fs::write(fixture.config().join("settings.toml"), recent(&vanish))
         .expect("write the settings");
 
-    let mut app = start(config.path());
+    let mut app = fixture.start();
     app.wait_for("id:welcome-recents")
         .expect("the recent target");
     // The row is drawn as openable; the file goes missing behind it.
@@ -207,10 +176,7 @@ fn a_recent_that_vanishes_after_render_flips_to_missing() {
 /// five most recent of them.
 #[test]
 fn the_recent_history_holds_ten_targets_across_a_restart() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let targets: Vec<_> = (0..11)
         .map(|index| {
@@ -219,7 +185,7 @@ fn the_recent_history_holds_ten_targets_across_a_restart() {
             path
         })
         .collect();
-    let settings = config.path().join("settings.toml");
+    let settings = fixture.config().join("settings.toml");
     std::fs::write(
         &settings,
         targets.iter().map(|path| recent(path)).collect::<String>(),
@@ -242,7 +208,7 @@ fn the_recent_history_holds_ten_targets_across_a_restart() {
         );
     };
 
-    let mut app = start(config.path());
+    let mut app = fixture.start();
     app.wait_for("id:welcome-recents")
         .expect("the recent targets");
     listed(&app);
@@ -264,7 +230,7 @@ fn the_recent_history_holds_ten_targets_across_a_restart() {
     );
     drop(app);
 
-    let mut app = start(config.path());
+    let mut app = fixture.start();
     app.wait_for("id:welcome-recents")
         .expect("the recent targets after the restart");
     listed(&app);
@@ -295,10 +261,7 @@ fn reopened_first(settings: &str) -> bool {
 /// rows tell the files apart.
 #[test]
 fn shared_recent_filenames_carry_their_parent_folders() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let drafts = workspace.path().join("drafts");
     let archive = workspace.path().join("archive");
@@ -309,12 +272,12 @@ fn shared_recent_filenames_carry_their_parent_folders() {
     std::fs::write(&first, "# Drafts plan\n").expect("write first");
     std::fs::write(&second, "# Archive plan\n").expect("write second");
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!("{}{}", recent(&first), recent(&second)),
     )
     .expect("write the settings");
 
-    let mut app = start(config.path());
+    let mut app = fixture.start();
     app.wait_for("id:welcome-recents")
         .expect("the recent targets");
     assert!(

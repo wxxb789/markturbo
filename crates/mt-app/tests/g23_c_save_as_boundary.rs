@@ -7,9 +7,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
-
 mod support;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -33,7 +30,7 @@ fn a_translation_result_does_not_land_after_save_as() {
     });
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     let saved_as = dir.path().join("saved-as.md");
     std::fs::write(&document, "# Hello\n").expect("write fixture");
@@ -44,29 +41,15 @@ fn a_translation_result_does_not_land_after_save_as() {
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"translation-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\ntranslate-to = \"zh\"\n"
         ),
     )
     .expect("write settings");
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().open(&document));
     app.wait_for("label:Markdown source")
         .expect("source editor");
 

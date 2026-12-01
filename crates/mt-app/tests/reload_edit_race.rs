@@ -5,7 +5,6 @@
 use std::time::Duration;
 
 use mt_core::recovery::RecoveryKey;
-use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::Headless;
 
 mod support;
@@ -21,26 +20,12 @@ fn editor_text(app: &Headless) -> String {
 #[test]
 fn edits_during_the_reload_read_stay_in_the_buffer() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
     let path = dir.path().join("plan.md");
     let release = dir.path().join("release-reload");
     std::fs::write(&path, "# Original\n").expect("write fixture");
 
-    // SAFETY: nextest runs each test in its own process.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &path);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let fixture = support::AppFixture::new();
+    let mut app = fixture.start_with(support::Start::new().open(&path));
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -122,27 +107,13 @@ fn edits_during_the_reload_read_stay_in_the_buffer() {
 #[test]
 fn a_stale_reload_answer_does_not_reconflict_a_synced_tab() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
     let path = dir.path().join("plan.md");
     let first_release = dir.path().join("release-first");
     let second_release = dir.path().join("release-second");
     std::fs::write(&path, "# Original\n").expect("write fixture");
 
-    // SAFETY: nextest runs each test in its own process.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &path);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let fixture = support::AppFixture::new();
+    let mut app = fixture.start_with(support::Start::new().open(&path));
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -224,27 +195,13 @@ fn a_stale_reload_answer_does_not_reconflict_a_synced_tab() {
 #[test]
 fn a_stale_reload_failure_writes_no_notice() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
     let path = dir.path().join("plan.md");
     let first_release = dir.path().join("release-first");
     let second_release = dir.path().join("release-second");
     std::fs::write(&path, "# Original\n").expect("write fixture");
 
-    // SAFETY: nextest runs each test in its own process.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &path);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let fixture = support::AppFixture::new();
+    let mut app = fixture.start_with(support::Start::new().open(&path));
     app.wait_for("label:Markdown source")
         .expect("source editor");
 

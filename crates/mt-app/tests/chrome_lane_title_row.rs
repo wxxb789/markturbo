@@ -2,12 +2,12 @@
 //! nothing else, at any width; every other document command is in the
 //! glyph's menu and works from there, and pressing the name opens Context.
 
-mod support;
-
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
+use nsh_engine::Points;
 use nsh_testing::Headless;
+
+mod support;
 
 /// A name long enough to collide with `Review` if the row did not truncate it.
 const NAME: &str = "a-planning-document-whose-name-runs-long-enough-to-reach-review.md";
@@ -66,30 +66,14 @@ fn assert_row_fits(app: &Headless, width: f32) {
 #[test]
 fn the_title_row_holds_the_name_review_and_settings() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let codex_home = tempfile::tempdir().expect("codex home");
     let path = dir.path().join(NAME);
     std::fs::write(&path, "# Plan\n").expect("write fixture");
     let save_as = dir.path().join("copy.md");
+    fixture.set_var("CODEX_HOME", codex_home.path());
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &path);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        // The context chain reads the user's codex home; a fresh one keeps
-        // the resolution this fixture's own.
-        std::env::set_var("CODEX_HOME", codex_home.path());
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().viewport(1440.0, 900.0).open(&path));
     app.wait_for("label:Markdown source")
         .expect("source editor");
 

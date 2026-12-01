@@ -6,31 +6,18 @@ use std::time::Duration;
 use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::Headless;
 
+mod support;
+
 #[test]
 fn documents_open_in_source_then_in_the_pane_last_chosen() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let first = dir.path().join("first.md");
     let second = dir.path().join("second.md");
     std::fs::write(&first, "# First heading\n").expect("write first");
     std::fs::write(&second, "# Second heading\n").expect("write second");
 
-    // SAFETY: this test binary has one test, so no other test reads the
-    // environment concurrently.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &first);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().viewport(1440.0, 900.0).open(&first));
 
     // Source: the editor alone, no preview in the field.
     app.wait_for("label:Markdown source")

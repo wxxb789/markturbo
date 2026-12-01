@@ -2,32 +2,16 @@
 
 use std::time::{Duration, Instant};
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
+mod support;
 
 #[test]
 fn saving_twice_does_not_report_its_own_first_save_as_a_conflict() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let path = dir.path().join("notes.md");
     std::fs::write(&path, "# Notes\n").expect("write fixture");
 
-    // SAFETY: this test binary has one test, so no other test reads the
-    // environment concurrently.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &path);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().open(&path));
 
     app.wait_for("label:Markdown source")
         .expect("source editor");

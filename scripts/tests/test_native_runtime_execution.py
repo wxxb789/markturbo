@@ -9,12 +9,14 @@ import hashlib
 import io
 import json
 import shutil
+import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.markturbo_tools.native import evidence, goal03, goal06, goal07, runtime
+from scripts.markturbo_tools.native import evidence, goal03, goal06, goal07, lifecycle as native_lifecycle, lifecycle as native_lifecycle, runtime, win32 as native_win32, win32 as native_win32
 from scripts.markturbo_tools.native import goal02 as HARNESS
 
 from ._native_support import HASH
@@ -63,8 +65,8 @@ class PhaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             exe = Path(temporary) / "markturbo.exe"
             exe.write_bytes(b"test executable")
-            with mock.patch.object(runtime.time, "perf_counter", lambda: next(clock)):
-                code, value, reason = runtime.run_native_acceptance(synthetic_args(exe), plan)
+            with mock.patch.object(time, "perf_counter", lambda: next(clock)):
+                code, value, reason = native_lifecycle.run_native_acceptance(synthetic_args(exe), plan)
 
         self.assertEqual((code, reason), (1, "CLOSE_GUARD_CARD_UIA_TIMEOUT"))
         metrics = value["metrics"]
@@ -89,23 +91,23 @@ class PrivacyAndCliTests(unittest.TestCase):
         root = Path("temporary-native-root")
         with (
             mock.patch.object(
-                runtime.shutil,
+                shutil,
                 "rmtree",
                 side_effect=[PermissionError(), PermissionError(), None],
             ) as remove,
-            mock.patch.object(runtime.time, "sleep") as sleep,
+            mock.patch.object(time, "sleep") as sleep,
         ):
-            runtime.remove_tree_with_retry(root, timeout=1.0)
+            native_win32.remove_tree_with_retry(root, timeout=1.0)
 
         self.assertEqual(remove.call_count, 3)
         self.assertEqual(sleep.call_count, 2)
 
     def test_isolation_cleanup_still_fails_after_the_retry_budget(self) -> None:
         with mock.patch.object(
-            runtime.shutil, "rmtree", side_effect=PermissionError()
+            shutil, "rmtree", side_effect=PermissionError()
         ):
             with self.assertRaises(PermissionError):
-                runtime.remove_tree_with_retry(Path("temporary-native-root"), timeout=0.0)
+                native_win32.remove_tree_with_retry(Path("temporary-native-root"), timeout=0.0)
 
     def test_exception_sanitizer_never_returns_exception_text(self) -> None:
         secret = "UNIQUE-DOCUMENT-CONTENT"
@@ -139,7 +141,7 @@ class PrivacyAndCliTests(unittest.TestCase):
             workspace = root / "workspace"
             stderr = root / "stderr.log"
             with mock.patch("subprocess.Popen") as popen:
-                spec = runtime.build_launch_spec(
+                spec = native_win32.build_launch_spec(
                     exe,
                     target,
                     data,
@@ -241,7 +243,7 @@ class PrivacyAndCliTests(unittest.TestCase):
                     "Goal02Harness": FakeHarness,
                 },
             ):
-                returncode, evidence, code = runtime.run_native_acceptance(
+                returncode, evidence, code = native_lifecycle.run_native_acceptance(
                     args, HARNESS.native_run_plan()
                 )
 
@@ -274,7 +276,7 @@ class PrivacyAndCliTests(unittest.TestCase):
 
             with mock.patch.dict(HARNESS.__dict__, patch_run):
                 success_args = HARNESS.parse_args(["--exe", str(exe), "--expect-exe-sha256", expected])
-                success_code, _, _ = runtime.run_native_acceptance(
+                success_code, _, _ = native_lifecycle.run_native_acceptance(
                     success_args, HARNESS.native_run_plan()
                 )
 
@@ -289,7 +291,7 @@ class PrivacyAndCliTests(unittest.TestCase):
                         "--keep-workdir-on-failure",
                     ]
                 )
-                partial_code, _, partial_reason = runtime.run_native_acceptance(
+                partial_code, _, partial_reason = native_lifecycle.run_native_acceptance(
                     partial_args, HARNESS.native_run_plan()
                 )
 
@@ -327,7 +329,7 @@ class PrivacyAndCliTests(unittest.TestCase):
                     "Goal02Harness": FailingHarness,
                 },
             ):
-                returncode, _, code = runtime.run_native_acceptance(
+                returncode, _, code = native_lifecycle.run_native_acceptance(
                     args, HARNESS.native_run_plan()
                 )
 
@@ -358,9 +360,9 @@ class PrivacyAndCliTests(unittest.TestCase):
                         "load_pywinauto": lambda: (object(), object(), object(), object(), object()),
                     },
                 ),
-                mock.patch.object(runtime.shutil, "copy2", side_effect=OSError("denied")),
+                mock.patch.object(shutil, "copy2", side_effect=OSError("denied")),
             ):
-                returncode, evidence, code = runtime.run_native_acceptance(
+                returncode, evidence, code = native_lifecycle.run_native_acceptance(
                     args, HARNESS.native_run_plan()
                 )
 
@@ -385,7 +387,7 @@ class PrivacyAndCliTests(unittest.TestCase):
                         "load_pywinauto": lambda: (object(), object(), object(), object(), object()),
                     },
                 ),
-                mock.patch.object(runtime.shutil, "copy2", side_effect=OSError("denied")),
+                mock.patch.object(shutil, "copy2", side_effect=OSError("denied")),
             ):
                 with contextlib.redirect_stderr(io.StringIO()):
                     returncode = HARNESS.main(
@@ -428,7 +430,7 @@ class SyntheticHarness:
 
 def synthetic_plan(
     outcomes: tuple[object, ...], preflight: object | None = None
-) -> runtime.NativeRunPlan:
+) -> native_lifecycle.NativeRunPlan:
     """A plan whose cases pass ({}), FAIL or BLOCK (an exception to raise)."""
 
     def scenario(outcome: object):
@@ -439,7 +441,7 @@ def synthetic_plan(
 
         return run
 
-    return runtime.NativeRunPlan(
+    return native_lifecycle.NativeRunPlan(
         required_case_ids=SYNTHETIC_CASES,
         workdir_prefix="markturbo-synthetic-native-",
         new_evidence=lambda expected: evidence.new_evidence(SYNTHETIC_CONTRACT, expected),
@@ -472,7 +474,7 @@ class KeepGoingTests(unittest.TestCase):
             exe.write_bytes(b"test executable")
             args = synthetic_args(exe)
             args.keep_going = keep_going
-            return runtime.run_native_acceptance(args, synthetic_plan(outcomes))
+            return native_lifecycle.run_native_acceptance(args, synthetic_plan(outcomes))
 
     def statuses(self, value: dict) -> list[tuple[str, str | None]]:
         return [(case["status"], case["reason_code"]) for case in value["cases"]]
@@ -526,9 +528,9 @@ class KeepGoingTests(unittest.TestCase):
         self.assertEqual((code, value["status"], reason), (0, "PASS", "ALL_REQUIRED_CASES"))
 
     def test_fail_outranks_blocked_and_pass(self) -> None:
-        self.assertEqual(runtime.worst_returncode(0, 2), 2)
-        self.assertEqual(runtime.worst_returncode(2, 1, 0), 1)
-        self.assertEqual(runtime.worst_returncode(0, 0), 0)
+        self.assertEqual(native_lifecycle.worst_returncode(0, 2), 2)
+        self.assertEqual(native_lifecycle.worst_returncode(2, 1, 0), 1)
+        self.assertEqual(native_lifecycle.worst_returncode(0, 0), 0)
 
 
 class SessionFake:
@@ -566,9 +568,9 @@ class SessionFake:
 
     def patches(self) -> contextlib.ExitStack:
         stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch.object(runtime, "_preflight", self.preflight))
-        stack.enter_context(mock.patch.object(runtime, "read_clipboard_text", self.read))
-        stack.enter_context(mock.patch.object(runtime, "write_clipboard_text", self.write))
+        stack.enter_context(mock.patch.object(native_lifecycle, "_preflight", self.preflight))
+        stack.enter_context(mock.patch.object(native_lifecycle, "read_clipboard_text", self.read))
+        stack.enter_context(mock.patch.object(native_lifecycle, "write_clipboard_text", self.write))
         return stack
 
 
@@ -581,14 +583,14 @@ class NativeSessionTests(unittest.TestCase):
             observed.append(list(fake.events))
             return {}
 
-        plan = synthetic_plan(({}, {}, {}), preflight=runtime.preflight)
+        plan = synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight)
         plan = dataclasses.replace(
             plan, scenarios=lambda _harness: (scenario_events,) * len(SYNTHETIC_CASES)
         )
         with tempfile.TemporaryDirectory() as temporary, fake.patches():
             exe = Path(temporary) / "markturbo.exe"
             exe.write_bytes(b"test executable")
-            code, value, reason = runtime.run_native_acceptance(synthetic_args(exe), plan)
+            code, value, reason = native_lifecycle.run_native_acceptance(synthetic_args(exe), plan)
 
         self.assertEqual((code, reason), (0, "ALL_REQUIRED_CASES"))
         self.assertEqual(observed[0], ["preflight", "awake", "save-clipboard"])
@@ -597,15 +599,15 @@ class NativeSessionTests(unittest.TestCase):
             ["preflight", "awake", "save-clipboard", ("restore-clipboard", "user clipboard"), "sleep"],
         )
         self.assertEqual(value["environment"], {"input_desktop": "Default"})
-        self.assertIsNone(runtime._ACTIVE_SESSION.get())
+        self.assertIsNone(native_lifecycle._ACTIVE_SESSION.get())
 
     def test_a_clipboard_that_cannot_be_restored_fails_the_run(self) -> None:
         fake = SessionFake(restore_fails=True)
         with tempfile.TemporaryDirectory() as temporary, fake.patches():
             exe = Path(temporary) / "markturbo.exe"
             exe.write_bytes(b"test executable")
-            code, value, reason = runtime.run_native_acceptance(
-                synthetic_args(exe), synthetic_plan(({}, {}, {}), preflight=runtime.preflight)
+            code, value, reason = native_lifecycle.run_native_acceptance(
+                synthetic_args(exe), synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight)
             )
 
         self.assertEqual((code, value["status"], reason), (1, "FAIL", "CLIPBOARD_RESTORE_FAILED"))
@@ -621,9 +623,9 @@ class NativeSessionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, fake.patches():
             exe = Path(temporary) / "markturbo.exe"
             exe.write_bytes(b"test executable")
-            with mock.patch.object(runtime, "read_clipboard_text", non_text):
-                code, value, reason = runtime.run_native_acceptance(
-                    synthetic_args(exe), synthetic_plan(({}, {}, {}), preflight=runtime.preflight)
+            with mock.patch.object(native_lifecycle, "read_clipboard_text", non_text):
+                code, value, reason = native_lifecycle.run_native_acceptance(
+                    synthetic_args(exe), synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight)
                 )
 
         self.assertEqual((code, value["status"], reason), (2, "BLOCKED", "CLIPBOARD_CONTAINS_NON_TEXT"))
@@ -633,7 +635,7 @@ class NativeSessionTests(unittest.TestCase):
     def test_a_suite_preflights_copies_and_saves_the_clipboard_once(self) -> None:
         fake = SessionFake()
         copies: list[Path] = []
-        real_copy = runtime.shutil.copy2
+        real_copy = shutil.copy2
 
         def copy2(source, target):
             copies.append(Path(target))
@@ -647,17 +649,17 @@ class NativeSessionTests(unittest.TestCase):
                 (
                     name,
                     synthetic_args(exe, root / f"{name}.json"),
-                    synthetic_plan(({}, {}, {}), preflight=runtime.preflight),
+                    synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight),
                 )
                 for name in ("goal-a", "goal-b")
             ]
             stdout, stderr = io.StringIO(), io.StringIO()
             with (
-                mock.patch.object(runtime.shutil, "copy2", copy2),
+                mock.patch.object(shutil, "copy2", copy2),
                 contextlib.redirect_stdout(stdout),
                 contextlib.redirect_stderr(stderr),
             ):
-                code = runtime.main_native_acceptance_suite(runs, keep_going=False)
+                code = native_lifecycle.main_native_acceptance_suite(runs, keep_going=False)
 
             values = [json.loads((root / f"{name}.json").read_text("utf-8")) for name in ("goal-a", "goal-b")]
             self.assertFalse(copies[0].parent.exists())
@@ -686,7 +688,7 @@ class NativeSessionTests(unittest.TestCase):
                 ("goal-b", synthetic_args(exe, root / "b.json"), synthetic_plan(({}, {}, {}))),
             ]
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                code = runtime.main_native_acceptance_suite(runs, keep_going=keep_going)
+                code = native_lifecycle.main_native_acceptance_suite(runs, keep_going=keep_going)
             return code, [json.loads((root / name).read_text("utf-8")) for name in ("a.json", "b.json")]
 
     def test_a_suite_stops_after_a_failed_goal_unless_keep_going(self) -> None:

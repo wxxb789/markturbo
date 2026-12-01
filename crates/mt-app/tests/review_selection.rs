@@ -8,9 +8,6 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Root};
-use nsh_testing::Headless;
-
 mod support;
 
 const DOCUMENT: &str = "# Plan\n\nIntro OUTSIDE-BEFORE-SENTINEL.\n\nSELECTED-SENTINEL keep the target words.\n\nAfter OUTSIDE-AFTER-SENTINEL.\n";
@@ -62,7 +59,7 @@ fn a_selection_review_sends_only_the_selection_and_anchors_its_findings() {
     });
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let document = dir.path().join("plan.md");
     std::fs::write(&document, DOCUMENT).expect("write fixture");
     let endpoint = mt_core::model::EndpointIdentity::parse(
@@ -72,27 +69,15 @@ fn a_selection_review_sends_only_the_selection_and_anchors_its_findings() {
     .expect("endpoint");
     let identity = endpoint.credential_target().to_string();
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\n"
         ),
     )
     .expect("write settings");
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &document);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
+    let mut app = fixture.start_with(support::Start::new().open(&document));
     app.set_viewport(nsh_core::Size::new(
         nsh_engine::Points(1280.0),
         nsh_engine::Points(800.0),

@@ -1663,9 +1663,7 @@ fn a_background_reviews_answer_leaves_another_tabs_revision_card() {
     checked_rx
         .recv_timeout(Duration::from_secs(20))
         .expect("A's answer reached the app");
-    app.wait(Duration::from_millis(200))
-        .expect("the answer lands");
-    app.catch_up();
+    app.settle();
     assert!(
         app.shows("Ask for a revision?"),
         "A's answer closed B's Revision card: {:?}",
@@ -1816,9 +1814,7 @@ fn a_background_reviews_answer_leaves_a_sent_revisions_result_alone() {
     checked_rx
         .recv_timeout(Duration::from_secs(20))
         .expect("A's answer reached the app");
-    app.wait(Duration::from_millis(200))
-        .expect("the answer lands");
-    app.catch_up();
+    app.settle();
     assert!(
         app.screen()
             .matches("id:revision-busy")
@@ -1982,7 +1978,7 @@ fn sending_another_tabs_review_leaves_a_sent_revision_alone() {
     b_checked_rx
         .recv_timeout(Duration::from_secs(20))
         .expect("B's late answer reached its generation check");
-    app.catch_up();
+    app.settle();
     let ids: Vec<String> = app
         .screen()
         .layout_nodes()

@@ -3,33 +3,22 @@
 //! the Dock after the guard's Don't save.
 
 use nsh_core::platform::{Idiom, Os};
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
+
+mod support;
 
 #[test]
 fn quit_dont_save_exits_the_app_on_macos() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let path = dir.path().join("notes.md");
     std::fs::write(&path, "# Notes\n").expect("write fixture");
 
-    // SAFETY: this binary has one test.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &path);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    engine.environment.os = Os::MacOs;
-    engine.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(
+        support::Start::new()
+            .os(Os::MacOs)
+            .idiom(Idiom::Desktop)
+            .open(&path),
+    );
     app.wait_for("label:Markdown source")
         .expect("source editor");
     app.type_text("label:Markdown source", "\nUnsaved edit.")

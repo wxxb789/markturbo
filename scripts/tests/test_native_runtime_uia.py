@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import time
+
+import ctypes
+
 import contextlib
 import io
 import tempfile
@@ -9,8 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.markturbo_tools.native import goal02 as HARNESS
-from scripts.markturbo_tools.native import runtime
+from scripts.markturbo_tools.native import app as native_app, goal02 as HARNESS, lifecycle as native_lifecycle, selectors, win32 as native_win32
+from scripts.markturbo_tools.native import app as native_app, lifecycle as native_lifecycle, runtime, win32 as native_win32
 
 from ._native_support import HASH
 
@@ -267,7 +271,7 @@ def running_app(hwnd: int = 73, exited: bool = False) -> object:
 
 
 def editor_control() -> FakeControl:
-    return FakeControl("", "Edit", name=runtime.EDITOR_NAME)
+    return FakeControl("", "Edit", name=selectors.EDITOR_NAME)
 
 
 class FakeEditorWin32:
@@ -288,12 +292,12 @@ class FakeEditorWin32:
     def require_foreground(self, hwnd: int, _timeout: float = 2.0) -> None:
         self.foreground.append(hwnd)
 
-    def wait_frames(self, frames: int = runtime.FOCUS_SETTLE_FRAMES) -> None:
+    def wait_frames(self, frames: int = native_win32.FOCUS_SETTLE_FRAMES) -> None:
         self.frames_waited.append(frames)
 
     def send_shortcut(self, hwnd: int, key: int) -> None:
         self.shortcuts.append((hwnd, key))
-        if key == runtime.VK_C:
+        if key == native_win32.VK_C:
             # nsh-base 0.7.1 copies an empty selection line-wise, so an empty
             # document copies as its one empty line (`editor/commands.rs` `copy`).
             copied = self.copies.pop(0) if self.copies else (self.document or "\n")
@@ -311,7 +315,7 @@ class FakeEditorWin32:
 
     def send_key(self, hwnd: int, key: int) -> None:
         self.keys.append((hwnd, key))
-        if key == runtime.VK_BACK:
+        if key == native_win32.VK_BACK:
             self.document = ""
 
 
@@ -371,11 +375,11 @@ class SessionIntegrityAndOutcomeTests(unittest.TestCase):
             raise runtime.HarnessBlocked("INPUT_DESKTOP_LOCKED")
 
         with mock.patch.dict(HARNESS.__dict__, {"preflight": fail}):
-            fail_code, fail_evidence, fail_reason = runtime.run_native_acceptance(
+            fail_code, fail_evidence, fail_reason = native_lifecycle.run_native_acceptance(
                 args, HARNESS.native_run_plan()
             )
         with mock.patch.dict(HARNESS.__dict__, {"preflight": block}):
-            block_code, block_evidence, _ = runtime.run_native_acceptance(
+            block_code, block_evidence, _ = native_lifecycle.run_native_acceptance(
                 args, HARNESS.native_run_plan()
             )
 
@@ -402,7 +406,7 @@ class SessionIntegrityAndOutcomeTests(unittest.TestCase):
             def GetForegroundWindow(self):
                 return 456
 
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         win32.user32 = FakeUser32()
         win32.send_inputs = lambda _inputs: None
         win32.interactive_session_blocker = lambda: None
@@ -448,7 +452,7 @@ class SessionIntegrityAndOutcomeTests(unittest.TestCase):
                 return self.foreground
 
         user32 = FakeUser32()
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         win32.user32 = user32
         win32.send_inputs = lambda _inputs: None
 
@@ -481,8 +485,8 @@ class SessionIntegrityAndOutcomeTests(unittest.TestCase):
                 return self.foreground
 
         user32 = FakeUser32()
-        sent: list[list[runtime.INPUT]] = []
-        win32 = object.__new__(runtime.Win32)
+        sent: list[list[native_win32.INPUT]] = []
+        win32 = object.__new__(native_win32.Win32)
         win32.user32 = user32
 
         def send_inputs(inputs):
@@ -494,35 +498,35 @@ class SessionIntegrityAndOutcomeTests(unittest.TestCase):
         win32.require_foreground(123, timeout=0.0)
 
         self.assertEqual(len(sent), 1)
-        self.assertEqual([item.ki.wVk for item in sent[0]], [runtime.VK_MENU, runtime.VK_MENU])
+        self.assertEqual([item.ki.wVk for item in sent[0]], [native_win32.VK_MENU, native_win32.VK_MENU])
         self.assertEqual(
             [item.ki.dwFlags for item in sent[0]],
-            [0, runtime.KEYEVENTF_KEYUP],
+            [0, native_win32.KEYEVENTF_KEYUP],
         )
         self.assertEqual(user32.foreground, 123)
 
 
 class ShortcutBatchTests(unittest.TestCase):
     def test_select_all_and_copy_go_out_as_one_input_batch_with_ctrl_held(self) -> None:
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         foreground: list[int] = []
-        batches: list[list[runtime.INPUT]] = []
+        batches: list[list[native_win32.INPUT]] = []
         win32.require_foreground = foreground.append
         win32.send_inputs = batches.append
 
-        win32.send_shortcuts(73, (runtime.VK_A, runtime.VK_C))
+        win32.send_shortcuts(73, (native_win32.VK_A, native_win32.VK_C))
 
         self.assertEqual(foreground, [73])
         self.assertEqual(len(batches), 1)
         self.assertEqual(
             [(item.ki.wVk, item.ki.dwFlags) for item in batches[0]],
             [
-                (runtime.VK_CONTROL, 0),
-                (runtime.VK_A, 0),
-                (runtime.VK_A, runtime.KEYEVENTF_KEYUP),
-                (runtime.VK_C, 0),
-                (runtime.VK_C, runtime.KEYEVENTF_KEYUP),
-                (runtime.VK_CONTROL, runtime.KEYEVENTF_KEYUP),
+                (native_win32.VK_CONTROL, 0),
+                (native_win32.VK_A, 0),
+                (native_win32.VK_A, native_win32.KEYEVENTF_KEYUP),
+                (native_win32.VK_C, 0),
+                (native_win32.VK_C, native_win32.KEYEVENTF_KEYUP),
+                (native_win32.VK_CONTROL, native_win32.KEYEVENTF_KEYUP),
             ],
         )
 
@@ -537,15 +541,15 @@ class FocusUser32:
 
     def GetGUIThreadInfo(self, thread, pointer):
         assert thread == 0
-        info = runtime.ctypes.cast(pointer, runtime.ctypes.POINTER(runtime.GUITHREADINFO)).contents
-        assert info.cbSize == runtime.ctypes.sizeof(runtime.GUITHREADINFO)
+        info = ctypes.cast(pointer, ctypes.POINTER(native_win32.GUITHREADINFO)).contents
+        assert info.cbSize == ctypes.sizeof(native_win32.GUITHREADINFO)
         info.hwndFocus = self.focus
         return True
 
 
 class NativeFocusTests(unittest.TestCase):
     def test_focus_query_does_not_accept_another_foreground_or_unreadable_state(self):
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         os = FocusUser32()
         win32.user32 = os
         self.assertEqual(win32.foreground_focus(73), 73)
@@ -620,7 +624,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         self.assertEqual(view.invoke_count, 3)
 
     def test_compatibility_is_read_from_toggle_and_pressed_only_on_a_difference(self) -> None:
-        anchor = FakeControl(runtime.MENU_BUTTON_AUTOMATION_ID, "Button")
+        anchor = FakeControl(selectors.MENU_BUTTON_AUTOMATION_ID, "Button")
         switch = FakeControl("title-menu-web", "Button", enabled=False)
         toggle = switch.toggle_pattern = mock.Mock(CurrentToggleState=0)
         harness = native_harness(FreshRootFactory([FakeRoot([anchor, switch])]))
@@ -651,7 +655,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
 
         self.assertEqual(toggle.Toggle.call_count, 2)
         self.assertEqual(switch.invoke_count, 0)
-        self.assertEqual(harness.win32.send_key.call_args_list, [mock.call(73, runtime.VK_ESCAPE)] * 4)
+        self.assertEqual(harness.win32.send_key.call_args_list, [mock.call(73, native_win32.VK_ESCAPE)] * 4)
 
     def test_sidebar_open_sends_ctrl_b_once_only_if_the_panel_is_absent(self) -> None:
         root = FakeRoot()
@@ -666,7 +670,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         self.assertFalse(harness.sidebar_collapsed(app))
         harness.ensure_sidebar_open(app)
 
-        harness.win32.send_shortcuts.assert_called_once_with(73, (runtime.VK_B,))
+        harness.win32.send_shortcuts.assert_called_once_with(73, (native_win32.VK_B,))
 
     def test_sidebar_open_times_out_without_repeating_ctrl_b(self) -> None:
         harness = native_harness(FreshRootFactory([FakeRoot()]), timeout=0.001)
@@ -675,7 +679,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         with self.assertRaisesRegex(runtime.HarnessFailure, "SIDEBAR_PANEL_UIA_TIMEOUT"):
             harness.ensure_sidebar_open(running_app())
 
-        harness.win32.send_shortcuts.assert_called_once_with(73, (runtime.VK_B,))
+        harness.win32.send_shortcuts.assert_called_once_with(73, (native_win32.VK_B,))
 
     def test_pointer_close_hovers_the_named_sidebar_row_before_clicking_its_close(self) -> None:
         for row_id in ("sidebar-file", "sidebar-outside-row"):
@@ -695,13 +699,13 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
                 harness.close_tab_by_pointer(running_app(), "note.md")
 
                 self.assertEqual(harness.win32.mock_calls, [
-                    mock.call.send_shortcuts(73, (runtime.VK_B,)), mock.call.move_cursor(60, 50),
+                    mock.call.send_shortcuts(73, (native_win32.VK_B,)), mock.call.move_cursor(60, 50),
                 ])
                 self.assertEqual((close.click_count, close.invoke_count, wrong.click_count), (1, 0, 0))
 
     def test_menu_command_reuses_an_open_menu(self) -> None:
-        anchor = FakeControl(runtime.MENU_BUTTON_AUTOMATION_ID, "Button")
-        save = FakeControl(runtime.MENU_SAVE_AUTOMATION_ID, "Button")
+        anchor = FakeControl(selectors.MENU_BUTTON_AUTOMATION_ID, "Button")
+        save = FakeControl(selectors.MENU_SAVE_AUTOMATION_ID, "Button")
         harness = native_harness(FreshRootFactory([FakeRoot([anchor, save])]))
 
         harness.save_via_menu(running_app())
@@ -711,12 +715,12 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
     def guard_root(self) -> tuple[FakeRoot, dict[str, FakeControl], FakeControl]:
         buttons = {
             decision: FakeControl(
-                runtime.GUARD_BUTTON_AUTOMATION_IDS[decision], "Button", name=name
+                selectors.GUARD_BUTTON_AUTOMATION_IDS[decision], "Button", name=name
             )
-            for decision, name in runtime.GUARD_BUTTON_NAMES.items()
+            for decision, name in native_app.GUARD_BUTTON_NAMES.items()
         }
         title_save = FakeControl("title-save", "Button", name="Save")
-        heading = FakeControl("", "Text", name=runtime.GUARD_HEADING)
+        heading = FakeControl("", "Text", name=native_app.GUARD_HEADING)
         return FakeRoot([title_save, heading, *buttons.values()]), buttons, title_save
 
     def test_guard_card_finds_its_buttons_by_their_own_ids(self) -> None:
@@ -755,11 +759,11 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
     def quit_guard_root(self) -> tuple[FakeRoot, dict[str, FakeControl]]:
         buttons = {
             decision: FakeControl(
-                runtime.QUIT_GUARD_BUTTON_AUTOMATION_IDS[decision], "Button", name=name
+                selectors.QUIT_GUARD_BUTTON_AUTOMATION_IDS[decision], "Button", name=name
             )
-            for decision, name in runtime.QUIT_GUARD_BUTTON_NAMES.items()
+            for decision, name in native_app.QUIT_GUARD_BUTTON_NAMES.items()
         }
-        heading = FakeControl("", "Text", name=runtime.QUIT_GUARD_HEADING)
+        heading = FakeControl("", "Text", name=native_app.QUIT_GUARD_HEADING)
         return FakeRoot([heading, *buttons.values()]), buttons
 
     def test_quit_guard_card_is_read_by_its_own_heading_and_save_all(self) -> None:
@@ -777,12 +781,12 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         # heading and Save label do not match, so the tab lookup must time out.
         buttons = {
             decision: FakeControl(
-                runtime.GUARD_BUTTON_AUTOMATION_IDS[decision], "Button", name=name
+                selectors.GUARD_BUTTON_AUTOMATION_IDS[decision], "Button", name=name
             )
-            for decision, name in runtime.GUARD_BUTTON_NAMES.items()
+            for decision, name in native_app.GUARD_BUTTON_NAMES.items()
         }
         root = FakeRoot(
-            [FakeControl("", "Text", name=runtime.GUARD_HEADING), *buttons.values()]
+            [FakeControl("", "Text", name=native_app.GUARD_HEADING), *buttons.values()]
         )
         harness = native_harness(FreshRootFactory([root]), timeout=0.001)
         with self.assertRaises(runtime.HarnessFailure) as raised:
@@ -812,7 +816,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
 
         harness.win32.move_cursor.assert_called_once_with(182, 58)
         harness.win32.require_foreground.assert_called_once_with(
-            73, runtime.FOREGROUND_TIMEOUT_SECONDS
+            73, native_win32.FOREGROUND_TIMEOUT_SECONDS
         )
         harness.win32.press_and_hold.assert_not_called()
         harness.win32.send_inputs.assert_not_called()
@@ -831,13 +835,13 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
 
         self.assertEqual(events, ["foreground", "sample", "press"])
         harness.win32.require_foreground.assert_called_once_with(
-            73, runtime.FOREGROUND_TIMEOUT_SECONDS
+            73, native_win32.FOREGROUND_TIMEOUT_SECONDS
         )
         harness.win32.move_cursor.assert_not_called()
         (inputs,) = harness.win32.send_inputs.call_args.args
         self.assertEqual(
             [item.mi.dwFlags for item in inputs],
-            [runtime.MOUSEEVENTF_LEFTDOWN, runtime.MOUSEEVENTF_LEFTUP],
+            [native_win32.MOUSEEVENTF_LEFTDOWN, native_win32.MOUSEEVENTF_LEFTUP],
         )
 
     def test_wait_name_retries_a_query_that_fails_while_the_ui_rebuilds(self) -> None:
@@ -896,7 +900,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
             hashes.append(1)
             return expected if len(hashes) == 3 else runtime.fingerprint_bytes(b"old")
 
-        with mock.patch.object(runtime, "sha256_file", sha256_file):
+        with mock.patch.object(native_app, "sha256_file", sha256_file):
             self.assertEqual(harness.wait_file(Path("document.md"), expected, "SAVE_TIMEOUT"), expected)
 
         self.assertEqual(sleeps, [0.1, 0.1])
@@ -919,14 +923,14 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
 
     def test_find_control_refreshes_root_after_a_stale_lookup(self) -> None:
         stale = FakeRoot()
-        current_control = FakeControl(runtime.TAB_CLOSE_AUTOMATION_ID, "Edit")
+        current_control = FakeControl(selectors.TAB_CLOSE_AUTOMATION_ID, "Edit")
         current = FakeRoot([current_control])
         factory = FreshRootFactory([stale, current])
         harness = native_harness(factory)
 
         control = harness.find_control(
             running_app(),
-            runtime.TAB_CLOSE_AUTOMATION_ID,
+            selectors.TAB_CLOSE_AUTOMATION_ID,
             "Edit",
             "SOURCE_EDITOR_UIA_TIMEOUT",
             "SOURCE_EDITOR_UIA_CONTRACT_MISMATCH",
@@ -944,7 +948,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         with self.assertRaises(runtime.HarnessFailure) as raised:
             harness.find_control(
                 running_app(),
-                runtime.TAB_CLOSE_AUTOMATION_ID,
+                selectors.TAB_CLOSE_AUTOMATION_ID,
                 "Edit",
                 "SOURCE_EDITOR_UIA_TIMEOUT",
                 "SOURCE_EDITOR_UIA_CONTRACT_MISMATCH",
@@ -953,18 +957,18 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "SOURCE_EDITOR_UIA_TIMEOUT")
         self.assertEqual(
             root.find_calls[0],
-            ("descendants", ("automation-id", runtime.TAB_CLOSE_AUTOMATION_ID)),
+            ("descendants", ("automation-id", selectors.TAB_CLOSE_AUTOMATION_ID)),
         )
 
     def test_find_control_fails_immediately_on_id_or_type_mismatch(self) -> None:
-        mismatched = FakeRoot([FakeControl(runtime.TAB_CLOSE_AUTOMATION_ID, "Button")])
+        mismatched = FakeRoot([FakeControl(selectors.TAB_CLOSE_AUTOMATION_ID, "Button")])
         factory = FreshRootFactory([mismatched])
         harness = native_harness(factory)
 
         with self.assertRaises(runtime.HarnessFailure) as raised:
             harness.find_control(
                 running_app(),
-                runtime.TAB_CLOSE_AUTOMATION_ID,
+                selectors.TAB_CLOSE_AUTOMATION_ID,
                 "Edit",
                 "SOURCE_EDITOR_UIA_TIMEOUT",
                 "SOURCE_EDITOR_UIA_CONTRACT_MISMATCH",
@@ -978,19 +982,19 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         stale = FakeRoot(
             [
                 FakeControl(
-                    runtime.TAB_CLOSE_AUTOMATION_ID,
+                    selectors.TAB_CLOSE_AUTOMATION_ID,
                     "Edit",
                     property_error=RuntimeError(secret),
                 )
             ]
         )
-        current_control = FakeControl(runtime.TAB_CLOSE_AUTOMATION_ID, "Edit")
+        current_control = FakeControl(selectors.TAB_CLOSE_AUTOMATION_ID, "Edit")
         factory = FreshRootFactory([stale, FakeRoot([current_control])])
         harness = native_harness(factory)
 
         control = harness.find_control(
             running_app(),
-            runtime.TAB_CLOSE_AUTOMATION_ID,
+            selectors.TAB_CLOSE_AUTOMATION_ID,
             "Edit",
             "SOURCE_EDITOR_UIA_TIMEOUT",
             "SOURCE_EDITOR_UIA_CONTRACT_MISMATCH",
@@ -1040,8 +1044,8 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
             elapsed[0] += seconds
 
         with (
-            mock.patch.object(runtime.time, "perf_counter", side_effect=lambda: elapsed[0]),
-            mock.patch.object(runtime.time, "sleep", side_effect=advance),
+            mock.patch.object(time, "perf_counter", side_effect=lambda: elapsed[0]),
+            mock.patch.object(time, "sleep", side_effect=advance),
         ):
             control = harness.find_control(
                 running_app(),
@@ -1192,7 +1196,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
                 self.assertEqual(
                     harness.read_editor_fingerprint(running_app()), runtime.fingerprint_text(copied)
                 )
-                self.assertEqual(win32.shortcuts, [(73, runtime.VK_A), (73, runtime.VK_C)])
+                self.assertEqual(win32.shortcuts, [(73, native_win32.VK_A), (73, native_win32.VK_C)])
                 # One read replaces the clipboard with its own sentinel before
                 # copying, so a copy that does not land leaves a rejected
                 # value; the session restores the user's clipboard once, at
@@ -1224,7 +1228,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         # focus moves; both reach the window a frame later.
         unfocused, _editor = editor_harness(FakeEditorWin32("text"), timeout=1.0)
         unfocused.focus_editor(running_app())
-        self.assertEqual(unfocused.win32.frames_waited, [runtime.FOCUS_SETTLE_FRAMES])
+        self.assertEqual(unfocused.win32.frames_waited, [native_win32.FOCUS_SETTLE_FRAMES])
 
     def test_one_editor_read_queries_ui_automation_once(self) -> None:
         win32 = FakeEditorWin32("text")
@@ -1277,7 +1281,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         )
 
         self.assertEqual(actual, runtime.fingerprint_text("after"))
-        self.assertEqual(win32.shortcuts.count((73, runtime.VK_C)), 2)
+        self.assertEqual(win32.shortcuts.count((73, native_win32.VK_C)), 2)
 
     def test_editor_timeouts_distinguish_wrong_and_uncopyable_text(self) -> None:
         wrong, _editor = editor_harness(FakeEditorWin32("wrong"), timeout=0.001)
@@ -1303,7 +1307,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
 
             def send_shortcut(self, hwnd: int, key: int) -> None:
                 self.shortcuts.append((hwnd, key))
-                if key == runtime.VK_C:
+                if key == native_win32.VK_C:
                     self.sequence += 1
 
         win32 = RelayedWin32("other")
@@ -1340,7 +1344,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
 
             def send_shortcut(self, hwnd: int, key: int) -> None:
                 self.shortcuts.append((hwnd, key))
-                if key == runtime.VK_C:
+                if key == native_win32.VK_C:
                     self.sequence += 1
 
         win32 = RelayedWin32("restored disk version")
@@ -1392,11 +1396,11 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
 
         self.assertEqual(read, runtime.fingerprint_text("text"))
         self.assertEqual(
-            win32.shortcuts, [(73, runtime.VK_A), (73, runtime.VK_C), (73, runtime.VK_C)]
+            win32.shortcuts, [(73, native_win32.VK_A), (73, native_win32.VK_C), (73, native_win32.VK_C)]
         )
         self.assertEqual(metrics.counters["copy_resends"], 1)
-        self.assertGreaterEqual(now[0], runtime.COPY_RESEND_SECONDS)
-        self.assertLess(now[0], runtime.COPY_RESEND_SECONDS + 0.05)
+        self.assertGreaterEqual(now[0], native_app.COPY_RESEND_SECONDS)
+        self.assertLess(now[0], native_app.COPY_RESEND_SECONDS + 0.05)
 
     def test_a_relayed_sequence_move_never_suppresses_the_copy_resend(self) -> None:
         # The review probe: the first copy is lost and the Remote Desktop
@@ -1407,7 +1411,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
             """The first copy is dropped while the relay moves the sequence."""
 
             def send_shortcut(self, hwnd: int, key: int) -> None:
-                if key == runtime.VK_C and not self.shortcuts.count((hwnd, runtime.VK_C)):
+                if key == native_win32.VK_C and not self.shortcuts.count((hwnd, native_win32.VK_C)):
                     self.shortcuts.append((hwnd, key))
                     self.sequence += 1
                     return
@@ -1423,7 +1427,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
 
         self.assertEqual(read, runtime.fingerprint_text("text"))
         self.assertEqual(
-            win32.shortcuts, [(73, runtime.VK_A), (73, runtime.VK_C), (73, runtime.VK_C)]
+            win32.shortcuts, [(73, native_win32.VK_A), (73, native_win32.VK_C), (73, native_win32.VK_C)]
         )
         self.assertEqual(metrics.counters["copy_resends"], 1)
 
@@ -1433,7 +1437,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         metrics, read = self.read_counting(harness)
 
         self.assertEqual(read, runtime.fingerprint_text("text"))
-        self.assertEqual(win32.shortcuts, [(73, runtime.VK_A), (73, runtime.VK_C)])
+        self.assertEqual(win32.shortcuts, [(73, native_win32.VK_A), (73, native_win32.VK_C)])
         self.assertEqual(metrics.counters["copy_resends"], 0)
         self.assertEqual(now[0], 0.0)
 
@@ -1444,7 +1448,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
             self.read_counting(harness)
 
         self.assertEqual(raised.exception.code, "EDITOR_COPY_TIMEOUT")
-        self.assertEqual(win32.shortcuts.count((73, runtime.VK_C)), 2)
+        self.assertEqual(win32.shortcuts.count((73, native_win32.VK_C)), 2)
         self.assertGreaterEqual(now[0], 5.0)
 
     def test_replace_editor_types_over_select_all_and_verifies_the_copy(self) -> None:
@@ -1453,7 +1457,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         harness, editor = editor_harness(win32)
 
         self.assertEqual(harness.replace_editor(running_app(), value), runtime.fingerprint_text(value))
-        self.assertEqual(win32.shortcuts, [(73, runtime.VK_A), (73, runtime.VK_A), (73, runtime.VK_C)])
+        self.assertEqual(win32.shortcuts, [(73, native_win32.VK_A), (73, native_win32.VK_A), (73, native_win32.VK_C)])
         self.assertEqual(win32.unicode_writes, [(73, value)])
         self.assertEqual(editor.click_count, 0)
 
@@ -1463,7 +1467,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
 
         self.assertEqual(harness.replace_editor(running_app(), ""), runtime.fingerprint_text(""))
         self.assertEqual(win32.document, "")
-        self.assertEqual(win32.keys, [(73, runtime.VK_BACK)])
+        self.assertEqual(win32.keys, [(73, native_win32.VK_BACK)])
         self.assertEqual(win32.unicode_writes, [])
 
     def test_click_control_never_retries_a_failed_input(self) -> None:
@@ -1530,7 +1534,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
             for directory in (data, config, workspace):
                 directory.mkdir()
             process = FakeProcess()
-            harness = runtime.NativeHarness(
+            harness = native_app.NativeHarness(
                 root / "markturbo.exe",
                 root,
                 3.5,
@@ -1542,12 +1546,12 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
                 object,
                 context,
             )
-            with mock.patch.object(runtime, "OwnedProcess", return_value=process) as owned:
+            with mock.patch.object(native_app, "OwnedProcess", return_value=process) as owned:
                 app = harness.launch_app(None, data, config, workspace, stderr)
 
         self.assertEqual(app.spec.args, (str(root / "markturbo.exe"),))
         self.assertEqual(events[0], ("start",))
-        self.assertEqual(events[-1], ("foreground", 73, runtime.FOREGROUND_TIMEOUT_SECONDS))
+        self.assertEqual(events[-1], ("foreground", 73, native_win32.FOREGROUND_TIMEOUT_SECONDS))
         owned.assert_called_once_with(harness.win32, app.spec)
 
     def test_launch_clicks_the_title_row_before_retrying_foreground(self) -> None:
@@ -1615,7 +1619,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
             for directory in (data, config, workspace):
                 directory.mkdir()
             process = FakeProcess()
-            harness = runtime.NativeHarness(
+            harness = native_app.NativeHarness(
                 root / "markturbo.exe",
                 root,
                 3.5,
@@ -1627,21 +1631,21 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
                 object,
                 context,
             )
-            with mock.patch.object(runtime, "OwnedProcess", return_value=process):
+            with mock.patch.object(native_app, "OwnedProcess", return_value=process):
                 harness.launch_app(None, data, config, workspace, stderr)
 
         self.assertEqual(events[0], ("start",))
         self.assertEqual(
             [event for event in events if event[0] in {"foreground", "click"}],
             [
-                ("foreground", 73, runtime.FOREGROUND_TIMEOUT_SECONDS),
-                ("click", runtime.TITLE_ROW_CLICK_POINT),
-                ("foreground", 73, runtime.FOREGROUND_TIMEOUT_SECONDS),
+                ("foreground", 73, native_win32.FOREGROUND_TIMEOUT_SECONDS),
+                ("click", native_app.TITLE_ROW_CLICK_POINT),
+                ("foreground", 73, native_win32.FOREGROUND_TIMEOUT_SECONDS),
             ],
         )
         # Inside the title row's left padding (84 x 32 px at 100 %), whatever
         # the window's size: never the centre, where a Welcome button sits.
-        x, y = runtime.TITLE_ROW_CLICK_POINT
+        x, y = native_app.TITLE_ROW_CLICK_POINT
         self.assertTrue(0 < x < 84 and 0 < y < 32)
 
 
@@ -1700,7 +1704,7 @@ class OverwriteGuardTests(unittest.TestCase):
         conflict = {"open": True}
 
         def name_present(_app: object, name: str, _type: str) -> bool:
-            return name == runtime.CONFLICT_HEADING and conflict["open"]
+            return name == native_app.CONFLICT_HEADING and conflict["open"]
 
         harness.name_present = name_present
 
@@ -1801,9 +1805,9 @@ class SourceEditorTests(unittest.TestCase):
         harness = FakeHarness()
         app = type("App", (), {"hwnd": 42})()
 
-        self.assertTrue(runtime.NativeHarness.source_editor_has_focus(harness, app))
+        self.assertTrue(native_app.NativeHarness.source_editor_has_focus(harness, app))
         self.assertEqual(
-            harness.lookup, (42, runtime.EDITOR_NAME, "Edit", "SOURCE_EDITOR_UIA_CONTRACT_MISMATCH")
+            harness.lookup, (42, selectors.EDITOR_NAME, "Edit", "SOURCE_EDITOR_UIA_CONTRACT_MISMATCH")
         )
 
         class BrokenHarness:
@@ -1811,7 +1815,7 @@ class SourceEditorTests(unittest.TestCase):
                 raise RuntimeError("UNIQUE-DOCUMENT-CONTENT")
 
         with self.assertRaises(runtime.HarnessFailure) as raised:
-            runtime.NativeHarness.source_editor_has_focus(BrokenHarness(), app)
+            native_app.NativeHarness.source_editor_has_focus(BrokenHarness(), app)
         self.assertEqual(
             (raised.exception.code, raised.exception.detail),
             ("SOURCE_EDITOR_FOCUS_QUERY_FAILED", "RuntimeError"),
@@ -1860,7 +1864,7 @@ class NestedTimeoutTests(unittest.TestCase):
         self.assertLessEqual(fake.now - started, 5.0 + 0.1 + 1e-6)
         self.assertGreater(len(copy_waits), 1)
         self.assertLessEqual(
-            max(copy_waits), runtime.INNER_WAIT_SECONDS + runtime.CLIPBOARD_POLL_SECONDS
+            max(copy_waits), native_app.INNER_WAIT_SECONDS + native_app.CLIPBOARD_POLL_SECONDS
         )
         self.assertIsNone(harness._deadline)
 
@@ -1910,7 +1914,7 @@ class NestedTimeoutTests(unittest.TestCase):
 
         def shortcut(hwnd: int, key: int) -> None:
             send_shortcut(hwnd, key)
-            if key == runtime.VK_C:
+            if key == native_win32.VK_C:
                 sample_times.append(fake.now)
 
         win32.send_shortcut = shortcut
@@ -1943,8 +1947,8 @@ class ForegroundCauseTests(unittest.TestCase):
         def GetForegroundWindow(self):
             return 456
 
-    def refusing_win32(self) -> runtime.Win32:
-        win32 = object.__new__(runtime.Win32)
+    def refusing_win32(self) -> native_win32.Win32:
+        win32 = object.__new__(native_win32.Win32)
         win32.user32 = self.RefusingUser32()
         win32.send_inputs = lambda _inputs: None
         return win32
@@ -1974,15 +1978,15 @@ class ForegroundCauseTests(unittest.TestCase):
 
         stderr = io.StringIO()
         with (
-            mock.patch.object(runtime.time, "perf_counter", clock),
-            mock.patch.object(runtime.time, "sleep", sleep),
+            mock.patch.object(time, "perf_counter", clock),
+            mock.patch.object(time, "sleep", sleep),
             contextlib.redirect_stderr(stderr),
             self.assertRaises(runtime.HarnessBlocked),
         ):
             win32.require_foreground(123, timeout=15.0)
 
-        self.assertGreaterEqual(now[0], runtime.FOREGROUND_TIMEOUT_SECONDS)
-        self.assertLess(now[0], runtime.FOREGROUND_TIMEOUT_SECONDS + 0.1)
+        self.assertGreaterEqual(now[0], native_win32.FOREGROUND_TIMEOUT_SECONDS)
+        self.assertLess(now[0], native_win32.FOREGROUND_TIMEOUT_SECONDS + 0.1)
         # Another window holds the foreground: no recovery prompt, no wait.
         self.assertEqual(stderr.getvalue(), "")
 
@@ -2026,8 +2030,8 @@ class ForegroundRecoveryUser32:
 
 
 class ForegroundRecoveryTests(unittest.TestCase):
-    def win32(self, user32: ForegroundRecoveryUser32) -> runtime.Win32:
-        win32 = object.__new__(runtime.Win32)
+    def win32(self, user32: ForegroundRecoveryUser32) -> native_win32.Win32:
+        win32 = object.__new__(native_win32.Win32)
         win32.user32 = user32
         win32.send_inputs = lambda _inputs: None
         win32.interactive_session_blocker = lambda: None
@@ -2035,7 +2039,7 @@ class ForegroundRecoveryTests(unittest.TestCase):
         win32.sleep = lambda seconds: user32.now.__setitem__(0, user32.now[0] + seconds)
         return win32
 
-    def require(self, win32: runtime.Win32) -> tuple[str, runtime.RunMetrics]:
+    def require(self, win32: native_win32.Win32) -> tuple[str, runtime.RunMetrics]:
         metrics = runtime.RunMetrics()
         token = runtime._ACTIVE_METRICS.set(metrics)
         stderr = io.StringIO()
@@ -2054,7 +2058,7 @@ class ForegroundRecoveryTests(unittest.TestCase):
         self.assertEqual(user32.calls, [])
 
     def test_only_a_minimized_window_is_restored(self) -> None:
-        for iconic, restores in ((False, []), (True, [("ShowWindow", runtime.SW_RESTORE)])):
+        for iconic, restores in ((False, []), (True, [("ShowWindow", native_win32.SW_RESTORE)])):
             with self.subTest(iconic=iconic):
                 user32 = ForegroundRecoveryUser32(foreground=456, iconic=iconic)
 
@@ -2069,7 +2073,7 @@ class ForegroundRecoveryTests(unittest.TestCase):
 
         prompt, metrics = self.require(self.win32(user32))
 
-        self.assertEqual(prompt, runtime.FOREGROUND_RECOVERY_PROMPT + "\n")
+        self.assertEqual(prompt, native_win32.FOREGROUND_RECOVERY_PROMPT + "\n")
         self.assertEqual(user32.foreground, 123)
         self.assertEqual(metrics.counters["foreground_recoveries"], 1)
         self.assertLess(user32.now[0], 12.0 + 1.0)
@@ -2083,15 +2087,15 @@ class ForegroundRecoveryTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
         self.assertEqual(raised.exception.diagnostics["foreground_hwnd"], 0)
         self.assertGreaterEqual(
-            user32.now[0], runtime.FOREGROUND_TIMEOUT_SECONDS + runtime.FOREGROUND_RECOVERY_SECONDS
+            user32.now[0], native_win32.FOREGROUND_TIMEOUT_SECONDS + native_win32.FOREGROUND_RECOVERY_SECONDS
         )
         self.assertLess(
-            user32.now[0], runtime.FOREGROUND_TIMEOUT_SECONDS + runtime.FOREGROUND_RECOVERY_SECONDS + 1
+            user32.now[0], native_win32.FOREGROUND_TIMEOUT_SECONDS + native_win32.FOREGROUND_RECOVERY_SECONDS + 1
         )
 
     def test_a_recovery_that_hands_the_foreground_to_another_window_still_blocks(self) -> None:
         user32 = ForegroundRecoveryUser32(foreground=0)
-        user32.restored_at = 1.0 + runtime.FOREGROUND_TIMEOUT_SECONDS
+        user32.restored_at = 1.0 + native_win32.FOREGROUND_TIMEOUT_SECONDS
         user32.SetForegroundWindow = lambda _hwnd: 0  # the retry is refused too
         metrics = runtime.RunMetrics()
         token = runtime._ACTIVE_METRICS.set(metrics)
@@ -2103,11 +2107,11 @@ class ForegroundRecoveryTests(unittest.TestCase):
             runtime._ACTIVE_METRICS.reset(token)
 
         self.assertEqual(raised.exception.diagnostics["foreground_hwnd"], 456)
-        self.assertEqual(stderr.getvalue().count(runtime.FOREGROUND_RECOVERY_PROMPT), 1)
+        self.assertEqual(stderr.getvalue().count(native_win32.FOREGROUND_RECOVERY_PROMPT), 1)
         self.assertEqual(metrics.counters["foreground_recoveries"], 1)
 
     def test_session_resampling_names_the_first_failed_precondition(self) -> None:
-        win32 = object.__new__(runtime.Win32)
+        win32 = object.__new__(native_win32.Win32)
         win32.process_session_id = lambda _pid: 7
         desktop_checks: list[str] = []
 
@@ -2116,11 +2120,11 @@ class ForegroundRecoveryTests(unittest.TestCase):
             return "Default", "Default"
 
         win32.input_desktop = input_desktop
-        win32.wts_state = lambda _session: runtime.WTS_ACTIVE + 1
+        win32.wts_state = lambda _session: native_win32.WTS_ACTIVE + 1
         self.assertEqual(win32.interactive_session_blocker().code, "SESSION_NOT_ACTIVE")
         self.assertEqual(desktop_checks, [])
 
-        win32.wts_state = lambda _session: runtime.WTS_ACTIVE
+        win32.wts_state = lambda _session: native_win32.WTS_ACTIVE
         self.assertIsNone(win32.interactive_session_blocker())
 
         def mismatch() -> tuple[str, str]:

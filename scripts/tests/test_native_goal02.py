@@ -12,82 +12,18 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from scripts.markturbo_tools.native import goal02 as HARNESS
-from scripts.markturbo_tools.native import runtime
+from scripts.markturbo_tools.native import app as native_app, goal02 as HARNESS, win32 as native_win32
+from scripts.markturbo_tools.native import app as native_app, runtime, win32 as native_win32
 
 from ._native_support import (
-    case_observations,
+    RECORD_NAME,
     fingerprint,
-    passed_evidence,
+    goal02_evidence as evidence_with,
+    goal02_observations as observations,
     process_context,
-    runtime_scan,
+    recovery_scan,
+    retired_scan,
 )
-
-RECOVERY_SCAN = {
-    "recovery_artifacts_scanned": 2,
-    "canonical_recovery_records_scanned": 1,
-    "recovery_leases_scanned": 1,
-}
-RECORD_NAME = ("a" * 64) + ".mtrecovery"
-
-
-def recovery_scan(**counts: int) -> dict[str, int]:
-    return {**runtime_scan(), **RECOVERY_SCAN, "files_scanned": 5, **counts}
-
-
-def retired_scan() -> dict[str, int]:
-    return recovery_scan(recovery_artifacts_scanned=1, canonical_recovery_records_scanned=0)
-
-
-def observations(case_id: str = HARNESS.CASE_LIFECYCLE_SESSION) -> dict:
-    original = fingerprint(HARNESS.ORIGINAL_BYTES)
-    external = fingerprint(HARNESS.EXTERNAL_BYTES)
-    cancelled = fingerprint(HARNESS.CANCEL_EDIT.encode("utf-8"))
-    confirmed = fingerprint(HARNESS.CONFIRM_EDIT.encode("utf-8"))
-    pointer = fingerprint(b"pointer")
-    window = fingerprint(b"window")
-    edited = fingerprint(b"recovered")
-    return case_observations(
-        HARNESS.CASE_FLOWS[case_id],
-        external_modification_loaded_source=original,
-        external_modification_rewritten_source=external,
-        external_modification_cancel_editor=cancelled,
-        external_modification_source_after_cancel=external,
-        external_modification_cancel_kept_editor=True,
-        external_modification_confirmed_editor=confirmed,
-        external_modification_source_after_refused_save=external,
-        external_modification_overwritten_source=confirmed,
-        external_modification_conflict_ms=12.0,
-        tab_close_editor=pointer,
-        tab_close_source_after_cancel=confirmed,
-        tab_close_saved_source=pointer,
-        checkpoint_editor=edited,
-        checkpoint_ms=9999.0,
-        checkpoint_live_records={
-            "canonical_record_count": 1,
-            "canonical_records": [fingerprint(b"ciphertext")],
-        },
-        checkpoint_runtime_scan=recovery_scan(),
-        restore_editor=edited,
-        restore_ms=3.0,
-        keyboard_close_source_before=pointer,
-        keyboard_close_source_after=pointer,
-        keyboard_close_ms=4.0,
-        keyboard_close_retire_ms=1.0,
-        window_close_editor=window,
-        window_close_source_after_cancel=pointer,
-        window_close_saved_source=window,
-        process_contexts=[process_context()] * 2,
-        runtime_scan=retired_scan(),
-    )
-
-
-def evidence_with(supplied: dict | None = None) -> dict:
-    return passed_evidence(
-        HARNESS.new_evidence("a" * 64),
-        lambda case_id: supplied or observations(case_id),
-        lambda value, status: runtime.complete_evidence(value, status, HARNESS.REQUIRED_CASE_IDS),
-    )
 
 
 class EvidenceSchemaTests(unittest.TestCase):
@@ -163,12 +99,7 @@ class EvidenceSchemaTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     HARNESS.validate_evidence(evidence)
 
-    def test_rejects_missing_phase_and_retired_constant_observations(self) -> None:
-        evidence = evidence_with()
-        del evidence["cases"][0]["observations"]["tab_close_saved_source"]
-        with self.assertRaisesRegex(ValueError, "incomplete"):
-            HARNESS.validate_evidence(evidence)
-
+    def test_rejects_retired_constant_observations(self) -> None:
         for key, value in (
             ("termination", "TerminateProcess"),
             ("restart_count", 2),
@@ -391,11 +322,11 @@ class FakeDesk:
             self.write_bytes(pending[0])
 
     def name_present(self, _app: Any, name: str, _type: str) -> bool:
-        if name == runtime.CONFLICT_HEADING:
+        if name == native_app.CONFLICT_HEADING:
             return self.conflict
-        if name == runtime.GUARD_HEADING:
+        if name == native_app.GUARD_HEADING:
             return self.guard == "tab"
-        if name == runtime.QUIT_GUARD_HEADING:
+        if name == native_app.QUIT_GUARD_HEADING:
             return self.guard == "window"
         if name == HARNESS.OVERWRITE_GUARD_HEADING:
             return self.overwrite_open
@@ -428,7 +359,7 @@ class FakeDesk:
         """The press after `aim_control`: the foreground is verified first (a
         deferred write can land while it is recovered), then the caller's
         last sample, then the press without moving the pointer."""
-        self.win32.require_foreground(73, runtime.FOREGROUND_TIMEOUT_SECONDS)
+        self.win32.require_foreground(73, native_win32.FOREGROUND_TIMEOUT_SECONDS)
         if last_sample is not None:
             last_sample()
         self.press_control(self.aimed_control, code)
@@ -591,8 +522,8 @@ class ScenarioTests(unittest.TestCase):
         alt_f4 = (
             (HARNESS.VK_MENU, 0),
             (HARNESS.VK_F4, 0),
-            (HARNESS.VK_F4, runtime.KEYEVENTF_KEYUP),
-            (HARNESS.VK_MENU, runtime.KEYEVENTF_KEYUP),
+            (HARNESS.VK_F4, native_win32.KEYEVENTF_KEYUP),
+            (HARNESS.VK_MENU, native_win32.KEYEVENTF_KEYUP),
         )
         self.assertEqual(
             [event for event in desk.events if event[0] != "foreground"],

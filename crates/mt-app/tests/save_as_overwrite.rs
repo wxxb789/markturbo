@@ -4,19 +4,16 @@
 //! another tab is refused and left untouched, so two tabs never edit one file
 //! and unsaved text in the other tab is never orphaned.
 
-mod support;
-
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
+mod support;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[test]
 fn save_as_replaces_a_confirmed_existing_destination() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
     let first = dir.path().join("first.md");
     let second = dir.path().join("second.md");
     let existing = dir.path().join("existing.md");
@@ -24,22 +21,7 @@ fn save_as_replaces_a_confirmed_existing_destination() {
     std::fs::write(&second, "# Second heading\n").expect("write second");
     std::fs::write(&existing, "old bytes\n").expect("write existing");
 
-    // SAFETY: this test binary has one test, so no other test reads the
-    // environment concurrently.
-    unsafe {
-        std::env::set_var("MARKTURBO_OPEN", &first);
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().viewport(1440.0, 900.0).open(&first));
     app.wait_for("label:Markdown source")
         .expect("first source editor");
     app.type_text("label:Markdown source", "Unsaved first. ")

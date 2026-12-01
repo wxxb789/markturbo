@@ -9,40 +9,24 @@
 //! The scenarios run one after another in this binary's only test: each sets
 //! the process environment the app reads at startup.
 
-mod support;
-
 use std::path::Path;
 use std::time::Duration;
 
 use nsh_core::platform::{Idiom, Os};
-use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::Headless;
+
+mod support;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Starts the app as the Windows desktop runs it (so the main window exists),
 /// opening `open` when given.
-fn start(open: Option<&Path>, config: &Path) -> Headless {
-    // SAFETY: this binary has one test, and it starts one app at a time.
-    unsafe {
-        match open {
-            Some(path) => std::env::set_var("MARKTURBO_OPEN", path),
-            None => std::env::remove_var("MARKTURBO_OPEN"),
-        }
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config);
-        std::env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-    }
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    engine.environment.os = Os::Windows;
-    engine.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
-    app
+fn start(fixture: &support::AppFixture, open: Option<&Path>) -> Headless {
+    let start = match open {
+        Some(path) => support::Start::new().open(path),
+        None => support::Start::new().clear_open(),
+    };
+    fixture.start_with(start.os(Os::Windows).idiom(Idiom::Desktop))
 }
 
 fn visible(app: &mut Headless) -> bool {
@@ -59,10 +43,14 @@ fn editor_text(app: &mut Headless) -> String {
         .to_owned()
 }
 
-fn dirty_file(dir: &Path, config: &Path, name: &str) -> (Headless, std::path::PathBuf) {
+fn dirty_file(
+    fixture: &support::AppFixture,
+    dir: &Path,
+    name: &str,
+) -> (Headless, std::path::PathBuf) {
     let path = dir.join(name);
     std::fs::write(&path, "# Notes\n").expect("write fixture");
-    let mut app = start(Some(&path), config);
+    let mut app = start(fixture, Some(&path));
     app.wait_for("label:Markdown source")
         .expect("source editor");
     app.type_text("label:Markdown source", "\nUnsaved edit.")
@@ -74,13 +62,13 @@ fn dirty_file(dir: &Path, config: &Path, name: &str) -> (Headless, std::path::Pa
 #[test]
 fn the_window_close_button_is_guarded_like_quit() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
+    let fixture = support::AppFixture::new();
 
     // A clean window closes at once, with no guard.
     {
         let path = dir.path().join("clean.md");
         std::fs::write(&path, "# Clean\n").expect("write fixture");
-        let mut app = start(Some(&path), config.path());
+        let mut app = start(&fixture, Some(&path));
         app.wait_for("label:Markdown source")
             .expect("source editor");
         assert!(visible(&mut app), "the window starts visible");
@@ -92,7 +80,7 @@ fn the_window_close_button_is_guarded_like_quit() {
     // Dirty: the guard comes up and the window stays; Cancel keeps the text;
     // Don't save closes without writing.
     {
-        let (mut app, path) = dirty_file(dir.path(), config.path(), "cancel.md");
+        let (mut app, path) = dirty_file(&fixture, dir.path(), "cancel.md");
         app.press_window_close("main").expect("press close");
         app.wait_for("id:guard-cancel")
             .expect("the close button raises the guard");
@@ -122,7 +110,7 @@ fn the_window_close_button_is_guarded_like_quit() {
 
     // Dirty: Save writes the file, then the window closes.
     {
-        let (mut app, path) = dirty_file(dir.path(), config.path(), "save.md");
+        let (mut app, path) = dirty_file(&fixture, dir.path(), "save.md");
         app.press_window_close("main").expect("press close");
         app.wait_for("id:guard-save").expect("the guard");
         app.press("id:guard-card >> label:Save all")
@@ -147,7 +135,7 @@ fn the_window_close_button_is_guarded_like_quit() {
     // Dirty, and the file changed on disk: the save is refused as a conflict,
     // so the window stays open with the text.
     {
-        let (mut app, path) = dirty_file(dir.path(), config.path(), "conflict.md");
+        let (mut app, path) = dirty_file(&fixture, dir.path(), "conflict.md");
         std::fs::write(&path, "# Changed elsewhere\n").expect("external edit");
         app.press_window_close("main").expect("press close");
         app.wait_for("id:guard-save").expect("the guard");
@@ -169,7 +157,7 @@ fn the_window_close_button_is_guarded_like_quit() {
     // a chosen path saves the draft, then the window closes.
     {
         let destination = dir.path().join("draft.md");
-        let mut app = start(None, config.path());
+        let mut app = start(&fixture, None);
         app.wait_for("id:welcome").expect("welcome");
         app.press("label:New file").expect("new draft");
         app.wait_for("label:Markdown source").expect("draft editor");

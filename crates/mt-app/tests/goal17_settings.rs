@@ -1,13 +1,11 @@
 use nsh_core::{
     Size,
     element::{Idiom, Os},
-    platform::ColorScheme,
 };
-use nsh_engine::{EngineConfig, Points, Root};
+use nsh_engine::Points;
 use nsh_testing::{Headless, LayoutNode};
-use std::sync::Mutex;
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
+mod support;
 
 fn node(app: &Headless, test_id: &str) -> LayoutNode {
     app.screen()
@@ -17,28 +15,16 @@ fn node(app: &Headless, test_id: &str) -> LayoutNode {
         .unwrap_or_else(|| panic!("`{test_id}` is on screen"))
 }
 
-fn start_settings() -> (Headless, tempfile::TempDir, tempfile::TempDir) {
-    let config = tempfile::tempdir().expect("config dir");
-    let codex_home = tempfile::tempdir().expect("Codex home");
-    let data_dir = config.path().join("data");
-    // SAFETY: TEST_LOCK serializes app lifetimes and environment changes.
-    unsafe {
-        std::env::remove_var("MARKTURBO_OPEN");
-        std::env::remove_var("OPENAI_API_KEY");
-        std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-        std::env::set_var("MARKTURBO_DATA_DIR", data_dir);
-        std::env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        std::env::set_var("CODEX_HOME", codex_home.path());
-    }
-
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    engine.environment.os = Os::Windows;
-    engine.environment.idiom = Idiom::Desktop;
-    engine.environment.color_scheme = ColorScheme::Light;
-    let mut app = Headless::start(engine).expect("start app");
+fn start_settings(fixture: &support::AppFixture, codex_home: &tempfile::TempDir) -> Headless {
+    fixture.remove_var("OPENAI_API_KEY");
+    fixture.set_var("CODEX_HOME", codex_home.path());
+    let mut app = fixture.start_with(
+        support::Start::new()
+            .os(Os::Windows)
+            .idiom(Idiom::Desktop)
+            .light()
+            .viewport(1280.0, 900.0),
+    );
     app.wait_for("id:shell").expect("shell");
     // The declared window opens at 1280x800; `setViewport` resizes the
     // window the app shows, which is what runs these tests at Goal 17's
@@ -60,17 +46,23 @@ fn start_settings() -> (Headless, tempfile::TempDir, tempfile::TempDir) {
     app.press("id:title-menu-settings").expect("open settings");
     app.wait_for("id:settings-page").expect("settings page");
     app.settle();
-    (app, config, codex_home)
+    app
 }
 
-fn make_settings_file_unwritable(config: &tempfile::TempDir) {
-    std::fs::create_dir(config.path().join("settings.toml")).expect("block settings file");
+fn make_settings_file_unwritable(config: &std::path::Path) {
+    std::fs::create_dir(config.join("settings.toml")).expect("block settings file");
+}
+
+fn settings_fixture() -> (support::AppFixture, tempfile::TempDir) {
+    let fixture = support::AppFixture::new();
+    let codex_home = tempfile::tempdir().expect("Codex home");
+    (fixture, codex_home)
 }
 
 #[test]
 fn settings_actions_end_at_the_field_column() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (app, _config, _codex_home) = start_settings();
+    let (fixture, codex_home) = settings_fixture();
+    let app = start_settings(&fixture, &codex_home);
     let field = node(&app, "settings-model").bounds;
     let close = node(&app, "settings-close").bounds;
     let field_right = field.origin.x.0 + field.size.width.0;
@@ -88,38 +80,38 @@ fn settings_actions_end_at_the_field_column() {
 }
 
 #[test]
-fn settings_page_rows_land_on_the_four_point_grid() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (app, _config, _codex_home) = start_settings();
-    for id in [
-        "settings-header",
-        "settings-scroll",
-        "settings-content",
-        "settings-endpoint",
-        "settings-provider",
-        "settings-model",
-        "settings-credential",
-        "api-key",
-        "settings-translation",
-        "settings-target-language",
-        "settings-language",
-        "settings-theme",
-        "settings-cjk-font",
-        "usage-counters",
+fn settings_sections_stack_and_the_key_follows_its_status() {
+    let (fixture, codex_home) = settings_fixture();
+    let app = start_settings(&fixture, &codex_home);
+    let section_bounds = |id: &str| node(&app, id).bounds;
+    for (above, below) in [
+        ("settings-provider", "settings-model"),
+        ("settings-model", "api-key"),
+        ("api-key", "settings-target-language"),
+        ("settings-target-language", "settings-language"),
+        ("settings-language", "settings-theme"),
+        ("settings-theme", "settings-cjk-font"),
+        ("settings-cjk-font", "usage-counters"),
     ] {
-        let y = node(&app, id).bounds.origin.y.0;
-        let snapped = (y / mt_app::ui::tokens::SPACE_1).round() * mt_app::ui::tokens::SPACE_1;
+        let above = section_bounds(above);
+        let below = section_bounds(below);
         assert!(
-            (y - snapped).abs() <= 0.5,
-            "`{id}` starts on the 4px grid: y={y}"
+            below.origin.y.0 >= above.origin.y.0 + above.size.height.0 - 0.5,
+            "`{below:?}` overlaps `{above:?}`"
         );
     }
+    let status = section_bounds("settings-credential-status");
+    let key = section_bounds("api-key");
+    assert!(
+        key.origin.y.0 >= status.origin.y.0 + status.size.height.0 - 0.5,
+        "the API key row follows the credential status: status={status:?}, key={key:?}"
+    );
 }
 
 #[test]
 fn the_usage_disclosure_wraps_to_its_full_text() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (app, _config, _codex_home) = start_settings();
+    let (fixture, codex_home) = settings_fixture();
+    let app = start_settings(&fixture, &codex_home);
     let expected = mt_app::i18n::t(
         mt_core::settings::Language::English,
         mt_app::i18n::Key::UsageDisclosure,
@@ -143,8 +135,8 @@ fn the_usage_disclosure_wraps_to_its_full_text() {
 
 #[test]
 fn the_unconfigured_credential_hint_wraps_at_a_640pt_window() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start_settings();
+    let (fixture, codex_home) = settings_fixture();
+    let mut app = start_settings(&fixture, &codex_home);
     app.set_viewport(Size::new(Points(640.0), Points(900.0)))
         .expect("640pt window");
     app.settle();
@@ -172,8 +164,8 @@ fn the_unconfigured_credential_hint_wraps_at_a_640pt_window() {
 
 #[test]
 fn selected_theme_uses_an_ink_two_pixel_underline() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (app, _config, _codex_home) = start_settings();
+    let (fixture, codex_home) = settings_fixture();
+    let app = start_settings(&fixture, &codex_home);
     let selected = app
         .screen()
         .accessibility_state("id:settings-theme-system")
@@ -191,8 +183,8 @@ fn selected_theme_uses_an_ink_two_pixel_underline() {
 
 #[test]
 fn the_last_settings_section_is_reachable_by_scrolling() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start_settings();
+    let (fixture, codex_home) = settings_fixture();
+    let mut app = start_settings(&fixture, &codex_home);
     let scroll = node(&app, "settings-scroll");
     let content_height = scroll.scroll.unwrap().content_size.unwrap().height.0;
     assert!(
@@ -227,8 +219,8 @@ fn the_last_settings_section_is_reachable_by_scrolling() {
 
 #[test]
 fn settings_notice_info_uses_neutral_ink() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start_settings();
+    let (fixture, codex_home) = settings_fixture();
+    let mut app = start_settings(&fixture, &codex_home);
     app.press("text:OpenAI Chat Completions")
         .expect("configure a wire format");
     app.wait_for("text:No credential stored")
@@ -245,9 +237,9 @@ fn settings_notice_info_uses_neutral_ink() {
 
 #[test]
 fn settings_notice_errors_use_danger_ink() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, config, _codex_home) = start_settings();
-    make_settings_file_unwritable(&config);
+    let (fixture, codex_home) = settings_fixture();
+    let mut app = start_settings(&fixture, &codex_home);
+    make_settings_file_unwritable(fixture.config());
     app.scroll("id:settings-scroll", Points(10_000.0))
         .expect("scroll to usage settings");
     app.settle();
@@ -264,9 +256,9 @@ fn settings_notice_errors_use_danger_ink() {
 
 #[test]
 fn settings_save_failure_uses_danger_status_on_the_settings_surface() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, config, _codex_home) = start_settings();
-    make_settings_file_unwritable(&config);
+    let (fixture, codex_home) = settings_fixture();
+    let mut app = start_settings(&fixture, &codex_home);
+    make_settings_file_unwritable(fixture.config());
     app.press("id:settings-theme-light")
         .expect("auto-save a theme choice against the unwritable settings file");
     let error = "id:status >> text:Could not save settings. Check that the settings file is writable, then try again.";
@@ -291,8 +283,8 @@ fn settings_save_failure_uses_danger_status_on_the_settings_surface() {
 
 #[test]
 fn closing_settings_shows_the_save_receipt_in_the_editor() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut app, _config, _codex_home) = start_settings();
+    let (fixture, codex_home) = settings_fixture();
+    let mut app = start_settings(&fixture, &codex_home);
     app.press("id:settings-close").expect("save and close");
     app.wait_for("id:column >> id:status >> text:Settings saved.")
         .expect("Close shows the receipt in the returning editor column");

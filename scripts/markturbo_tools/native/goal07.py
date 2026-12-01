@@ -14,28 +14,27 @@ from typing import Any
 from . import evidence
 from . import goal07_provider as provider_fixtures
 from .evidence import credential_target, leak_codes
+from .app import NativeHarness, REQUEST_SENT_TIMEOUT_SECONDS
+from .lifecycle import NativeRunPlan, main_native_acceptance, preflight
 from .runtime import (
-    EDITOR_NAME,
     INTEGRITY_NAMES,
-    PROCESS_IMAGE_FACT_CATEGORIES,
-    REQUEST_SENT_TIMEOUT_SECONDS,
-    VK_RETURN,
-    WINDOW_FACT_CATEGORIES,
     Fingerprint,
     HarnessFailure,
-    NativeHarness,
-    NativeRunPlan,
     complete_evidence as complete_evidence_envelope,
     fingerprint_bytes,
     fingerprint_text,
-    load_pywinauto,
-    main_native_acceptance,
     phase,
-    preflight,
     safe_exception_name,
     validate_fingerprint,
     wait_until,
     write_durable,
+)
+from .selectors import EDITOR_NAME
+from .win32 import (
+    PROCESS_IMAGE_FACT_CATEGORIES,
+    VK_RETURN,
+    WINDOW_FACT_CATEGORIES,
+    load_pywinauto,
 )
 from .selectors import (
     CONSENT_HOLD_SECONDS,
@@ -528,7 +527,7 @@ def validate_post_navigation_cell_results(value: Any) -> None:
 
 
 # Extra-window diagnostics: the window category and the process-image
-# category (`runtime.window_facts`), the main window's ownership, and nothing
+# category (`win32.window_facts`), the main window's ownership, and nothing
 # else. A raw class name or image path never reaches evidence, and a window
 # title is never read, because it can contain a document name.
 EXTRA_WINDOW_KEYS = frozenset({"category", "owned_by_main", "process_image"})
