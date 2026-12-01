@@ -30,6 +30,7 @@ from .runtime import (
     HarnessFailure,
     IMAGE_FILE_MACHINE_AMD64,
     RunMetrics,
+    RunOutcome,
     SecurityContext,
     _ACTIVE_METRICS,
     complete_evidence,
@@ -252,19 +253,15 @@ _ACTIVE_SESSION: contextvars.ContextVar[NativeSession | None] = contextvars.Cont
 )
 
 
-def _completion_status(returncode: int) -> str:
-    return {0: "PASS", 1: "FAIL", 2: "BLOCKED"}[returncode]
-
-
 def _complete_early(
     evidence: dict[str, Any],
     required_case_ids: tuple[str, ...],
-    returncode: int,
+    outcome: RunOutcome,
     code: str,
     *,
     blocked: bool,
     finalize_evidence: Callable[[dict[str, Any]], None] | None = None,
-) -> tuple[int, dict[str, Any], str]:
+) -> tuple[RunOutcome, dict[str, Any], str]:
     mark_remaining_cases(
         evidence,
         0,
@@ -273,8 +270,8 @@ def _complete_early(
     )
     if finalize_evidence is not None:
         finalize_evidence(evidence)
-    complete_evidence(evidence, _completion_status(returncode), required_case_ids)
-    return returncode, evidence, code
+    complete_evidence(evidence, outcome.name, required_case_ids)
+    return outcome, evidence, code
 
 
 def _record_cleanup_failure(
@@ -301,18 +298,9 @@ def _record_cleanup_failure(
             )
 
 
-def worst_returncode(*returncodes: int) -> int:
-    """The decisive exit status: FAIL (1) over BLOCKED (2) over PASS (0).
-
-    A FAIL is a behavioural verdict; BLOCKED only says the environment kept a
-    run from reaching one.
-    """
-    return max(returncodes, key=lambda code: {0: 0, 2: 1, 1: 2}[code])
-
-
 def run_native_acceptance(
     args: argparse.Namespace, plan: NativeRunPlan, session: NativeSession | None = None
-) -> tuple[int, dict[str, Any], str]:
+) -> tuple[RunOutcome, dict[str, Any], str]:
     """Run one goal's native cases with one fail-closed lifecycle.
 
     `session` is the invocation's shared `NativeSession` (`accept all`);
@@ -324,14 +312,14 @@ def run_native_acceptance(
     token = _ACTIVE_SESSION.set(active)
     metrics_token = _ACTIVE_METRICS.set(metrics)
     try:
-        returncode, evidence, code = _run_goal(args, plan, active)
+        outcome, evidence, code = _run_goal(args, plan, active)
         evidence["metrics"] = metrics.evidence()
     finally:
         _ACTIVE_METRICS.reset(metrics_token)
         _ACTIVE_SESSION.reset(token)
         close_failure = active.close() if owned else None
     if close_failure is not None:
-        returncode, code = 1, close_failure
+        outcome, code = RunOutcome.FAIL, close_failure
         args.cleanup_failed = True
         started = [index for index, case in enumerate(evidence["cases"]) if case["status"] != "NOT_RUN"]
         _record_cleanup_failure(
@@ -344,12 +332,12 @@ def run_native_acceptance(
         if plan.finalize_evidence is not None:
             plan.finalize_evidence(evidence)
         complete_evidence(evidence, "FAIL", plan.required_case_ids)
-    return returncode, evidence, code
+    return outcome, evidence, code
 
 
 def _run_goal(
     args: argparse.Namespace, plan: NativeRunPlan, session: NativeSession
-) -> tuple[int, dict[str, Any], str]:
+) -> tuple[RunOutcome, dict[str, Any], str]:
     evidence = plan.new_evidence(args.expect_exe_sha256)
     args.debug_workdir = None
     # Set when the goal's processes or workdir may outlive it, so a suite
@@ -361,7 +349,7 @@ def _run_goal(
         return _complete_early(
             evidence,
             plan.required_case_ids,
-            1,
+            RunOutcome.FAIL,
             "EXECUTABLE_MISSING",
             blocked=False,
             finalize_evidence=plan.finalize_evidence,
@@ -375,7 +363,7 @@ def _run_goal(
         return _complete_early(
             evidence,
             plan.required_case_ids,
-            2,
+            RunOutcome.BLOCKED,
             error.code,
             blocked=True,
             finalize_evidence=plan.finalize_evidence,
@@ -384,7 +372,7 @@ def _run_goal(
         return _complete_early(
             evidence,
             plan.required_case_ids,
-            1,
+            RunOutcome.FAIL,
             error.code,
             blocked=False,
             finalize_evidence=plan.finalize_evidence,
@@ -393,7 +381,7 @@ def _run_goal(
         return _complete_early(
             evidence,
             plan.required_case_ids,
-            1,
+            RunOutcome.FAIL,
             f"PREFLIGHT_{safe_exception_name(error).upper()}",
             blocked=False,
             finalize_evidence=plan.finalize_evidence,
@@ -405,7 +393,7 @@ def _run_goal(
         return _complete_early(
             evidence,
             plan.required_case_ids,
-            1,
+            RunOutcome.FAIL,
             f"ISOLATION_{safe_exception_name(error).upper()}",
             blocked=False,
             finalize_evidence=plan.finalize_evidence,
@@ -417,7 +405,7 @@ def _run_goal(
     keep_going = bool(getattr(args, "keep_going", False))
     current_index = selected_index
     harness: NativeHarness | None = None
-    returncode, code = 1, "INTERNAL_NO_RESULT"
+    outcome, code = RunOutcome.FAIL, "INTERNAL_NO_RESULT"
     try:
         try:
             copied_exe, copied = session.copy_executable(exe, root)
@@ -440,18 +428,18 @@ def _run_goal(
                 raise RuntimeError("scenario count does not match required cases")
         except HarnessBlocked as error:
             mark_remaining_cases(evidence, current_index, "BLOCKED", error.code)
-            returncode, code = 2, error.code
+            outcome, code = RunOutcome.BLOCKED, error.code
         except HarnessFailure as error:
             mark_remaining_cases(evidence, current_index, "NOT_RUN", error.code)
-            returncode, code = 1, error.code
+            outcome, code = RunOutcome.FAIL, error.code
         except OSError:
             code = "ISOLATION_COPY_FAILED"
             mark_remaining_cases(evidence, current_index, "NOT_RUN", code)
-            returncode = 1
+            outcome = RunOutcome.FAIL
         except Exception as error:
             code = f"ISOLATION_{safe_exception_name(error).upper()}"
             mark_remaining_cases(evidence, current_index, "NOT_RUN", code)
-            returncode = 1
+            outcome = RunOutcome.FAIL
         else:
             selected = (
                 ((selected_index, scenarios[selected_index]),)
@@ -476,7 +464,9 @@ def _run_goal(
                     mark_remaining_cases(
                         evidence, current_index + 1, "BLOCKED", "SKIPPED_AFTER_BLOCKED"
                     )
-                    returncode, code = (1, first_failure) if first_failure else (2, error.code)
+                    outcome, code = (
+                        (RunOutcome.FAIL, first_failure) if first_failure else (RunOutcome.BLOCKED, error.code)
+                    )
                     break
                 except Exception as error:
                     failure_code = (
@@ -502,16 +492,16 @@ def _run_goal(
                     mark_remaining_cases(
                         evidence, current_index + 1, "NOT_RUN", "SKIPPED_AFTER_FAILURE"
                     )
-                    returncode, code = 1, failure_code
+                    outcome, code = RunOutcome.FAIL, failure_code
                     break
                 case.update(status="PASS", duration_ms=round((time.perf_counter() - started) * 1000, 3))
             else:
                 if first_failure is not None:
-                    returncode, code = 1, first_failure
+                    outcome, code = RunOutcome.FAIL, first_failure
                 elif getattr(args, "case", None):
-                    returncode, code = 1, "PARTIAL_CASE_RUN"
+                    outcome, code = RunOutcome.FAIL, "PARTIAL_CASE_RUN"
                 else:
-                    returncode, code = 0, "ALL_REQUIRED_CASES"
+                    outcome, code = RunOutcome.PASS, "ALL_REQUIRED_CASES"
     finally:
         cleanup_succeeded = False
         try:
@@ -519,7 +509,7 @@ def _run_goal(
                 harness.cleanup()
             cleanup_succeeded = True
         except HarnessFailure as error:
-            returncode, code = 1, error.code
+            outcome, code = RunOutcome.FAIL, error.code
             _record_cleanup_failure(
                 evidence,
                 plan.required_case_ids,
@@ -528,7 +518,7 @@ def _run_goal(
                 safe_failure_type(error),
             )
         except Exception as error:
-            returncode, code = 1, "CLEANUP_INTERNAL_FAILURE"
+            outcome, code = RunOutcome.FAIL, "CLEANUP_INTERNAL_FAILURE"
             _record_cleanup_failure(
                 evidence,
                 plan.required_case_ids,
@@ -539,14 +529,14 @@ def _run_goal(
 
         args.cleanup_failed = not cleanup_succeeded
         if not cleanup_succeeded or (
-            returncode != 0 and getattr(args, "keep_workdir_on_failure", False)
+            outcome is not RunOutcome.PASS and getattr(args, "keep_workdir_on_failure", False)
         ):
             args.debug_workdir = root
         else:
             try:
                 remove_tree_with_retry(root)
             except OSError as error:
-                returncode, code = 1, "ISOLATION_CLEANUP_FAILED"
+                outcome, code = RunOutcome.FAIL, "ISOLATION_CLEANUP_FAILED"
                 args.cleanup_failed = True
                 _record_cleanup_failure(
                     evidence,
@@ -560,37 +550,37 @@ def _run_goal(
 
     if plan.finalize_evidence is not None:
         plan.finalize_evidence(evidence)
-    complete_evidence(evidence, _completion_status(returncode), plan.required_case_ids)
-    return returncode, evidence, code
+    complete_evidence(evidence, outcome.name, plan.required_case_ids)
+    return outcome, evidence, code
 
 
 def _persist_and_report(
     args: argparse.Namespace,
     plan: NativeRunPlan,
-    returncode: int,
+    outcome: RunOutcome,
     evidence: dict[str, Any],
     code: str,
-) -> int:
+) -> RunOutcome:
     try:
         write_evidence(args.evidence, evidence, plan.validate_evidence)
     except (OSError, ValueError):
         print("FAIL: EVIDENCE_WRITE_FAILED", file=sys.stderr)
-        return 1
-    status = _completion_status(returncode)
-    stream = sys.stdout if returncode == 0 else sys.stderr
+        return RunOutcome.FAIL
+    status = outcome.name
+    stream = sys.stdout if outcome is RunOutcome.PASS else sys.stderr
     print(f"{status}: {code}", file=stream)
     print(f"evidence: {args.evidence.resolve()}", file=stream)
     if getattr(args, "debug_workdir", None) is not None:
         print(f"debug workdir: {args.debug_workdir}", file=stream)
-    return returncode
+    return outcome
 
 
 def main_native_acceptance(
     args: argparse.Namespace, plan: NativeRunPlan, session: NativeSession | None = None
-) -> int:
+) -> RunOutcome:
     """Run, atomically persist, and report a native acceptance result."""
-    returncode, evidence, code = run_native_acceptance(args, plan, session)
-    return _persist_and_report(args, plan, returncode, evidence, code)
+    outcome, evidence, code = run_native_acceptance(args, plan, session)
+    return _persist_and_report(args, plan, outcome, evidence, code)
 
 
 def main_native_acceptance_suite(
@@ -605,40 +595,40 @@ def main_native_acceptance_suite(
     `keep_going`; a goal whose cleanup failed (`args.cleanup_failed`) stops
     them regardless; a stopped goal still writes its evidence (every
     case BLOCKED or NOT_RUN with a SKIPPED_AFTER_* reason). The exit status is
-    the worst goal status (`worst_returncode`); a session that cannot restore
+    the worst goal status (`RunOutcome.worst`); a session that cannot restore
     the clipboard fails the command without changing any goal's evidence.
     """
     session = NativeSession(shared=True)
-    overall = 0
+    overall = RunOutcome.PASS
     stopped: tuple[int, str] | None = None
     try:
         for name, args, plan in runs:
             print(f"== {name}", flush=True)
             args.keep_going = keep_going
             if stopped is None:
-                returncode = main_native_acceptance(args, plan, session)
+                outcome = main_native_acceptance(args, plan, session)
                 if getattr(args, "cleanup_failed", False):
                     stopped = (1, "SKIPPED_AFTER_CLEANUP_FAILURE")
-                elif returncode == 2:
+                elif outcome is RunOutcome.BLOCKED:
                     stopped = (2, "SKIPPED_AFTER_BLOCKED")
-                elif returncode == 1 and not keep_going:
+                elif outcome is RunOutcome.FAIL and not keep_going:
                     stopped = (1, "SKIPPED_AFTER_FAILURE")
             else:
                 args.debug_workdir = None
-                skipped, evidence, code = _complete_early(
+                outcome, evidence, code = _complete_early(
                     plan.new_evidence(args.expect_exe_sha256),
                     plan.required_case_ids,
-                    stopped[0],
+                    RunOutcome(stopped[0]),
                     stopped[1],
                     blocked=stopped[0] == 2,
                     finalize_evidence=plan.finalize_evidence,
                 )
-                returncode = _persist_and_report(args, plan, skipped, evidence, code)
-            overall = worst_returncode(overall, returncode)
+                outcome = _persist_and_report(args, plan, outcome, evidence, code)
+            overall = RunOutcome.worst(overall, outcome)
     finally:
         close_failure = session.close()
     if close_failure is not None:
         print(f"FAIL: {close_failure}", file=sys.stderr)
-        overall = worst_returncode(overall, 1)
-    print(f"overall: {_completion_status(overall)}", file=sys.stdout if overall == 0 else sys.stderr)
-    return overall
+        overall = RunOutcome.worst(overall, RunOutcome.FAIL)
+    print(f"overall: {overall.name}", file=sys.stdout if overall is RunOutcome.PASS else sys.stderr)
+    return int(overall)
