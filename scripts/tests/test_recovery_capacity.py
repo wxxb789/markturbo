@@ -27,6 +27,25 @@ recovery DPAPI capacity batch round 2: 1.1s
 recovery DPAPI capacity batch median: 1.1s; max: 1.2s
 """
 
+MATCHED_TEST_SUMMARY = (
+    "running 1 test\n"
+    "test recovery::tests::dpapi::recovery_capacity_batch_commits_within_budget ... ok\n"
+    "\n"
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 913 filtered out; "
+    "finished in 12.34s\n"
+)
+
+UNMATCHED_TEST_SUMMARY = (
+    "running 0 tests\n"
+    "\n"
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 914 filtered out; "
+    "finished in 0.00s\n"
+)
+
+
+def completed(stdout: str) -> mock.Mock:
+    return mock.Mock(returncode=0, stdout=stdout, stderr="")
+
 
 class DurationParsingTests(unittest.TestCase):
     def test_normalizes_rust_duration_units(self) -> None:
@@ -164,6 +183,58 @@ class MainExecutionTests(unittest.TestCase):
 
         self.assertEqual(run_cargo.call_count, 2)
         self.assertIn("PASS: all capacity rounds", stdout.getvalue())
+
+
+class CargoInvocationTests(unittest.TestCase):
+    def test_command_selects_mt_core_with_the_exact_nested_test_name(self) -> None:
+        self.assertEqual(
+            harness.RUST_TEST,
+            "recovery::tests::dpapi::recovery_capacity_batch_commits_within_budget",
+        )
+        self.assertEqual(
+            harness.cargo_command(),
+            [
+                "cargo",
+                "test",
+                "-p",
+                "mt-core",
+                "--release",
+                "--locked",
+                "--lib",
+                harness.RUST_TEST,
+                "--",
+                "--ignored",
+                "--exact",
+                "--nocapture",
+            ],
+        )
+
+    def test_matched_test_count_reads_the_single_summary(self) -> None:
+        self.assertEqual(
+            harness.matched_test_count(MATCHED_TEST_SUMMARY + VALID_OUTPUT), 1
+        )
+        with self.assertRaisesRegex(ValueError, "expected one passed-test summary"):
+            harness.matched_test_count(VALID_OUTPUT)
+        with self.assertRaisesRegex(ValueError, "expected one passed-test summary"):
+            harness.matched_test_count(MATCHED_TEST_SUMMARY + MATCHED_TEST_SUMMARY)
+
+    def test_run_rejects_a_filter_that_matches_no_tests(self) -> None:
+        with mock.patch.object(
+            harness.subprocess, "run", return_value=completed(UNMATCHED_TEST_SUMMARY)
+        ):
+            with self.assertRaisesRegex(RuntimeError, "matched no tests"):
+                harness.run_cargo_invocation()
+
+    def test_run_parses_a_matched_ignored_test(self) -> None:
+        with mock.patch.object(
+            harness.subprocess,
+            "run",
+            return_value=completed(MATCHED_TEST_SUMMARY + VALID_OUTPUT),
+        ):
+            measurement = harness.run_cargo_invocation()
+
+        self.assertEqual(measurement.median_seconds, 1.1)
+        self.assertEqual(measurement.max_seconds, 1.2)
 
 
 if __name__ == "__main__":

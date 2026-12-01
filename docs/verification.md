@@ -184,14 +184,15 @@ How nsh 0.7.1 exposes views to UIA, and so how the harnesses select them:
   300 ms is asked for once more. Every clipboard write is read back only after
   the change count has been still for 150 ms (capped at 2 s), and a count that
   is unsettled before the read, moves across it, or has passed the deadline is
-  a failed attempt, never the value a relay had exposed mid-round; a write the
-  relay replaces or empties is rewritten, at most four attempts within one 5 s
-  deadline that also caps every clipboard open, before the read blocks as
-  `CLIPBOARD_TEXT_READ_FAILED`; the rewrites are counted as
-  `clipboard_retries`. The run saves the user's text clipboard once, accepting
-  a read only when the change count held still across it before the deadline,
-  retrying an empty read the same way, and restores it once at its end through
-  the same verified write; a restore the relay replaces reports
+  a failed attempt, never the value a relay had exposed mid-round; a read that
+  transiently fails with `CLIPBOARD_TEXT_READ_FAILED` (advertised text, briefly
+  no data) is one too; a write the relay replaces or empties is rewritten, at
+  most four attempts within one 5 s deadline that also caps every clipboard
+  open, before the read blocks as `CLIPBOARD_TEXT_READ_FAILED`; the rewrites
+  are counted as `clipboard_retries`. The run saves the user's text clipboard
+  once, accepting a read only when the change count held still across it before
+  the deadline, retrying an empty read the same way, and restores it once at
+  its end through the same verified write; a restore the relay replaces reports
   `CLIPBOARD_RESTORE_FAILED`. A snapshot the run could not read under those
   rules blocks it before any case as `CLIPBOARD_SNAPSHOT_UNKNOWN` and writes
   nothing to the clipboard. Selection and Review use the editor's own keys

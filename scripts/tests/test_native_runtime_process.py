@@ -967,6 +967,56 @@ class ClipboardSettlementTests(unittest.TestCase):
         self.assertEqual(len(reads), 2)
         self.assertEqual(clipboard[0], "sentinel")
 
+    def test_a_read_that_fails_transiently_costs_one_retry(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        sequence = [11]
+        clipboard: list[str | None] = [None]
+        writes: list[str | None] = []
+        failures = [1]
+
+        def write(value: str | None, timeout: float | None = None) -> None:
+            writes.append(value)
+            clipboard[0] = value
+            sequence[0] += 1
+
+        def read(timeout: float | None = None) -> str | None:
+            if failures[0]:
+                failures[0] -= 1
+                raise runtime.HarnessBlocked("CLIPBOARD_TEXT_READ_FAILED")
+            return clipboard[0]
+
+        metrics = runtime.RunMetrics()
+        token = runtime._ACTIVE_METRICS.set(metrics)
+        try:
+            retries = native_win32.write_clipboard_text_verified(
+                "sentinel", write, read, lambda: sequence[0], clock=clock, sleep=sleep
+            )
+        finally:
+            runtime._ACTIVE_METRICS.reset(token)
+
+        self.assertEqual(
+            (retries, writes, clipboard[0]), (1, ["sentinel", "sentinel"], "sentinel")
+        )
+        self.assertEqual(metrics.counters["clipboard_retries"], 1)
+
+    def test_a_read_that_fails_with_another_code_still_blocks(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        writes: list[str | None] = []
+
+        def write(value: str | None, timeout: float | None = None) -> None:
+            writes.append(value)
+
+        def read(timeout: float | None = None) -> str | None:
+            raise runtime.HarnessBlocked("CLIPBOARD_CONTAINS_NON_TEXT")
+
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            native_win32.write_clipboard_text_verified(
+                "sentinel", write, read, lambda: 5, clock=clock, sleep=sleep
+            )
+
+        self.assertEqual(raised.exception.code, "CLIPBOARD_CONTAINS_NON_TEXT")
+        self.assertEqual(len(writes), 1)
+
     def test_a_write_the_relay_keeps_replacing_blocks_after_the_attempt_budget(self) -> None:
         now, clock, sleep = self.fake_clock()
         sequence = [11]
@@ -1041,6 +1091,53 @@ class ClipboardSettlementTests(unittest.TestCase):
 
         self.assertEqual(value, "user clipboard")
         self.assertEqual(len(reads), 2)
+
+    def test_a_snapshot_read_that_fails_transiently_reads_the_text(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        failures = [1]
+        reads: list[object] = []
+
+        def read(timeout: float | None = None) -> str:
+            reads.append(timeout)
+            if failures[0]:
+                failures[0] -= 1
+                raise runtime.HarnessBlocked("CLIPBOARD_TEXT_READ_FAILED")
+            return "user clipboard"
+
+        value = native_win32.read_clipboard_text_settled(
+            read, sequence=lambda: 5, clock=clock, sleep=sleep
+        )
+
+        self.assertEqual(value, "user clipboard")
+        self.assertEqual(len(reads), 2)
+
+    def test_a_snapshot_read_that_keeps_failing_reads_as_unknown(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        reads: list[object] = []
+
+        def read(timeout: float | None = None) -> str:
+            reads.append(timeout)
+            raise runtime.HarnessBlocked("CLIPBOARD_TEXT_READ_FAILED")
+
+        value = native_win32.read_clipboard_text_settled(
+            read, sequence=lambda: 5, clock=clock, sleep=sleep
+        )
+
+        self.assertIs(value, native_win32.CLIPBOARD_SNAPSHOT_UNKNOWN)
+        self.assertEqual(len(reads), native_win32.CLIPBOARD_VERIFY_ATTEMPTS)
+
+    def test_a_snapshot_read_that_fails_with_another_code_still_blocks(self) -> None:
+        now, clock, sleep = self.fake_clock()
+
+        def read(timeout: float | None = None) -> str:
+            raise runtime.HarnessBlocked("CLIPBOARD_CONTAINS_NON_TEXT")
+
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            native_win32.read_clipboard_text_settled(
+                read, sequence=lambda: 5, clock=clock, sleep=sleep
+            )
+
+        self.assertEqual(raised.exception.code, "CLIPBOARD_CONTAINS_NON_TEXT")
 
     def test_a_settled_read_retries_a_sequence_that_moves_during_the_read(self) -> None:
         now, clock, sleep = self.fake_clock()

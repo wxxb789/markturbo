@@ -18,9 +18,14 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_INVOCATIONS = 3
-RUST_TEST = "recovery::tests::recovery_capacity_batch_commits_within_budget"
+RUST_TEST = "recovery::tests::dpapi::recovery_capacity_batch_commits_within_budget"
 EXPECTED_ROUNDS = 3
 CHECKPOINT_COMMIT_BUDGET_SECONDS = 8.0
+
+TEST_RESULT_RE = re.compile(
+    r"^test result: ok\. (?P<passed>\d+) passed;",
+    re.MULTILINE,
+)
 
 ROUND_RE = re.compile(
     r"^recovery DPAPI capacity batch round (?P<round>\d+): (?P<duration>\S+)$",
@@ -136,7 +141,7 @@ def cargo_command() -> list[str]:
         "cargo",
         "test",
         "-p",
-        "mt-app",
+        "mt-core",
         "--release",
         "--locked",
         "--lib",
@@ -146,6 +151,14 @@ def cargo_command() -> list[str]:
         "--exact",
         "--nocapture",
     ]
+
+
+def matched_test_count(output: str) -> int:
+    """The number of tests libtest reported as passed on this invocation."""
+    summaries = TEST_RESULT_RE.findall(output)
+    if len(summaries) != 1:
+        raise ValueError(f"expected one passed-test summary, found {len(summaries)}")
+    return int(summaries[0])
 
 
 def run_cargo_invocation() -> CapacityMeasurement:
@@ -165,6 +178,11 @@ def run_cargo_invocation() -> CapacityMeasurement:
             f"capacity cargo invocation failed with exit code {completed.returncode}:\n{output}"
         )
     try:
+        if matched_test_count(output) < 1:
+            raise ValueError(
+                f"the exact filter {RUST_TEST!r} matched no tests; "
+                "no capacity measurement ran"
+            )
         return parse_capacity_output(output)
     except ValueError as error:
         raise RuntimeError(f"capacity cargo invocation emitted invalid evidence: {error}\n{output}") from error

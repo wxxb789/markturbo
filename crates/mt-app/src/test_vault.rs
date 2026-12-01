@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -119,6 +119,47 @@ pub(crate) fn review_generation_checked() {
     if let Some(hook) = hook.as_ref() {
         hook();
     }
+}
+
+static TRANSLATION_START_GATES: LazyLock<Mutex<Vec<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+static TRANSLATION_STARTS_REACHED: AtomicUsize = AtomicUsize::new(0);
+static TRANSLATION_TASKS_FINISHED: AtomicUsize = AtomicUsize::new(0);
+
+pub fn gate_translation_start(release: impl Into<PathBuf>) {
+    TRANSLATION_START_GATES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(release.into());
+}
+
+pub fn translation_starts_reached() -> usize {
+    TRANSLATION_STARTS_REACHED.load(Ordering::Acquire)
+}
+
+pub fn translation_tasks_finished() -> usize {
+    TRANSLATION_TASKS_FINISHED.load(Ordering::Acquire)
+}
+
+pub(crate) fn wait_for_translation_start() {
+    let release = {
+        let mut gates = TRANSLATION_START_GATES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if gates.is_empty() {
+            return;
+        }
+        let release = gates.remove(0);
+        TRANSLATION_STARTS_REACHED.fetch_add(1, Ordering::Release);
+        release
+    };
+    while !release.exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub(crate) fn note_translation_finished() {
+    TRANSLATION_TASKS_FINISHED.fetch_add(1, Ordering::Release);
 }
 
 /// How many stepped-clock repaints the glow clock has run, for a test that

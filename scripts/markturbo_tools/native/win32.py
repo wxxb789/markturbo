@@ -1239,9 +1239,10 @@ def write_clipboard_text_verified(
     One deadline bounds the whole verify: every write, settle and read-back
     consumes its remaining time, and a matching read that lands at or past the
     deadline is not a success. An unsettled change count is a failed attempt,
-    never the value a relay happened to expose mid-round. A value still unread
-    after the attempt and time budgets blocks the run with the content-free
-    `CLIPBOARD_TEXT_READ_FAILED`.
+    never the value a relay happened to expose mid-round, and a read-back that
+    transiently fails with `CLIPBOARD_TEXT_READ_FAILED` is one too; any other
+    blocked code propagates. A value still unread after the attempt and time
+    budgets blocks the run with the content-free `CLIPBOARD_TEXT_READ_FAILED`.
     """
     deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
     for attempt in range(CLIPBOARD_VERIFY_ATTEMPTS):
@@ -1259,7 +1260,13 @@ def write_clipboard_text_verified(
         remaining = deadline - clock()
         if remaining <= 0.0:
             break
-        if read(remaining) == value:
+        try:
+            observed = read(remaining)
+        except HarnessBlocked as error:
+            if error.code != "CLIPBOARD_TEXT_READ_FAILED":
+                raise
+            continue
+        if observed == value:
             if clock() >= deadline or sequence() != settled:
                 continue
             return attempt
@@ -1290,9 +1297,12 @@ def read_clipboard_text_settled(
     clipboard that truly holds no text is not an error. An unsettled change
     count is a failed attempt that reads nothing, so the snapshot never keeps
     the relay's intermediate text, and neither does a change count that moves
-    across the read. None answers only when a settled, still-settled read
-    landed before the deadline and found no text, and any other end of the
-    loop is `CLIPBOARD_SNAPSHOT_UNKNOWN`, never an empty clipboard.
+    across the read. A read that transiently fails with
+    `CLIPBOARD_TEXT_READ_FAILED` is also a failed attempt that reads nothing;
+    any other blocked code propagates. None answers only when a settled,
+    still-settled read landed before the deadline and found no text, and any
+    other end of the loop is `CLIPBOARD_SNAPSHOT_UNKNOWN`, never an empty
+    clipboard.
     """
     deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
     snapshot: str | None | ClipboardSnapshotUnknown = CLIPBOARD_SNAPSHOT_UNKNOWN
@@ -1306,7 +1316,12 @@ def read_clipboard_text_settled(
         remaining = deadline - clock()
         if remaining <= 0.0:
             break
-        snapshot = read(remaining)
+        try:
+            snapshot = read(remaining)
+        except HarnessBlocked as error:
+            if error.code != "CLIPBOARD_TEXT_READ_FAILED":
+                raise
+            continue
         if clock() >= deadline or sequence() != settled:
             snapshot = CLIPBOARD_SNAPSHOT_UNKNOWN
         elif snapshot is not None:
