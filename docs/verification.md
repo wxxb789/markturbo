@@ -294,14 +294,15 @@ the app only where the behaviour itself needs a restart.
   (the four entry points, New file among them, each one enabled Button, and
   no recent row, in one UIA query on a clean profile), `PASTE`
   (CF_UNICODETEXT with CJK and a surrogate-pair emoji), `OVERWRITE_NO` (the
-  native dialog's No, then the picker's Escape: the cancel proof; from the
-  input that closes each picker the foreground is sampled every 25 ms on the
-  injected clock, without activating, through the dialog's close and until a
-  sample finds the picker gone with the app's own return of the keyboard to
-  the main window, recorded as `picker_focus_return_ms` from that input to
-  the start of that return; a foreground that stays NULL for 500 ms BLOCKs
-  the run as a desktop loss, counted from the closing input when the first
-  sample already reads NULL, and the destination stays unchanged),
+  native dialog's No, then the picker's Escape: the cancel proof; the
+  foreground is sampled every 25 ms on the injected clock, without
+  activating, starting before the input that closes each picker is issued on
+  its own worker, and until a sample finds the picker gone with the app's own
+  return of the keyboard to the main window, recorded as
+  `picker_focus_return_ms` from that input to the start of that final
+  unbroken return; a NULL foreground breaks that return, and a NULL stretch
+  whose neighbouring non-NULL samples bound it at 500 ms BLOCKs the run as a
+  desktop loss, and the destination stays unchanged),
   `OVERWRITE_YES` (Yes writes the pasted bytes,
   then the `title-file` Button reads `Show agent context for <name>`),
   `SUBSEQUENT_SAVE` (a typed edit

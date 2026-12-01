@@ -42,14 +42,18 @@ sharing `workspace-home-file`. Save As runs from Ctrl+Shift+S through the
 native IFileSaveDialog, whose own overwrite confirmation is the only overwrite
 decision: Yes replaces the existing file. nsh 0.7.2 owns that dialog by the
 hidden window its surface draws into, so the harness finds it among the
-process's task dialogs, not by main-window ownership. After each picker
-closes, the harness samples the foreground from the input that closed the
-picker, every 25 ms on the injected clock and without activating, through the
-dialog's close and until the app's own return of the keyboard to the visible
-window: `picker_focus_return_ms` is measured from that input, and a foreground
-that stays NULL for half a second BLOCKs the run (desktop unavailable) instead
-of counting a window the operator restored. The app writes the file before
-it swaps the tab, so the harness waits for the title row's file name
+process's task dialogs, not by main-window ownership. The harness samples the
+foreground every 25 ms on the injected clock and without activating, starting
+before the input that closes each picker is issued on its own worker (a click
+that waits before and after its mouse event never blocks the sampler), and
+stops at the first sample whose picker is gone and whose foreground read after
+that check is the visible window: `picker_focus_return_ms` is measured from
+the input's issue to the start of that final unbroken main-window return. A
+NULL foreground breaks that return, and a NULL stretch whose neighbouring
+non-NULL samples bound it at half a second BLOCKs the run (desktop
+unavailable) instead of counting a window the operator restored. The app
+writes the file before it swaps the tab, so the harness waits for the title
+row's file name
 (`title-file`, a Button labeled `Show agent context for <name>` since Goal 20)
 before it edits the swapped tab. Each open tab has one mounted close control
 (`rail-close`) on its row in the expanded sidebar panel (`ensure_sidebar_open`
@@ -63,7 +67,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import re
+import threading
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -550,73 +556,113 @@ class Goal03Harness(BaseNativeHarness):
         self.win32.send_key(hwnd, VK_RETURN)
         return hwnd
 
-    def wait_picker_close(self, app: Any, hwnd: int, closing_input_at: float) -> float:
-        """One sampler over the whole close, from the input that closed the
-        picker: it reads the foreground every 25 ms on the injected clock and
-        never activates, waiting through the dialog's close for a sample with
-        the picker gone and `app.hwnd` the foreground, and reporting from
-        that input the milliseconds to the start of that final `app.hwnd`
-        run. A NULL foreground counts from the closing input when the first
-        sample reads it, the click that closed the picker blocking before
-        that sample; a desktop whose NULL holds for half a second blocks
-        (desktop unavailable) instead of counting a window restored by the
-        operator or one that returns later."""
-        zero_since: float | None = None
-        returned_at: float | None = None
-        first_sample = True
+    def start_closing_input(self, issue: Callable[[], None]) -> Callable[[], None]:
+        """Issue the closing input on a worker; return the join for it.
 
-        def returned() -> bool:
-            nonlocal zero_since, returned_at, first_sample
+        The input must not run on the sampler's thread: this locked pywinauto
+        waits before and after the mouse event, so a sampler that issues the
+        click first starts after those waits and can miss a desktop loss the
+        click's own event opened. Tests replace this with a deterministic
+        scheduler: the input is issued at a scripted instant on the fake
+        clock, and the returned join also finishes a still-pending input.
+        """
+        worker = threading.Thread(target=issue, daemon=True)
+        worker.start()
+        return worker.join
+
+    def wait_picker_close(self, app: Any, hwnd: int, closing_input: Callable[[], None]) -> float:
+        """One sampler over the whole close, from the input that closes the
+        picker: the input runs on a worker and the sampler, on this thread,
+        starts before it is issued and reads the foreground every 25 ms on
+        the injected clock and never activates, through the dialog's close
+        and until a sample whose picker is gone and whose foreground read
+        after that check is `app.hwnd`. It reports from the input's issue the
+        milliseconds to the start of that final unbroken `app.hwnd` run: a
+        NULL foreground or another window breaks the run, and a NULL stretch
+        whose nearest non-NULL samples bound it at half a second BLOCKs
+        (desktop unavailable) instead of counting a window the operator
+        restored. A failure raised by the input is re-raised with its own
+        code once the sampler has stopped."""
+        issued_at: list[float] = []
+        failures: list[BaseException] = []
+
+        def issue() -> None:
+            issued_at.append(self.clock())
+            try:
+                closing_input()
+            except BaseException as error:
+                failures.append(error)
+
+        join = self.start_closing_input(issue)
+        null_since: float | None = None
+        last_non_null_at: float | None = None
+        focus_run_start: float | None = None
+
+        def focus_returned() -> tuple[float] | None:
+            nonlocal null_since, last_non_null_at, focus_run_start
             now = self.clock()
+            picker_gone = hwnd not in self.win32.task_dialogs(app.process.pid)
             foreground = self.win32.foreground_window()
             if foreground == 0:
                 # GetForegroundWindow can read NULL while a window is losing
                 # activation:
                 # https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow
-                if zero_since is None:
-                    zero_since = closing_input_at if first_sample else now
-                elif now - zero_since >= DESKTOP_LOSS_SECONDS:
+                if null_since is None:
+                    null_since = now if last_non_null_at is None else last_non_null_at
+                if now - null_since >= DESKTOP_LOSS_SECONDS:
                     raise HarnessBlocked("FOREGROUND_PERMISSION_DENIED")
-            elif foreground == app.hwnd:
-                zero_since = None
-                if returned_at is None:
-                    returned_at = now
-            else:
-                zero_since = None
-                returned_at = None
-            first_sample = False
-            return (
-                returned_at is not None
-                and foreground == app.hwnd
-                and hwnd not in self.win32.task_dialogs(app.process.pid)
-            )
+                focus_run_start = None
+                return None
+            if null_since is not None:
+                if now - null_since >= DESKTOP_LOSS_SECONDS:
+                    raise HarnessBlocked("FOREGROUND_PERMISSION_DENIED")
+                null_since = None
+            last_non_null_at = now
+            if foreground != app.hwnd:
+                focus_run_start = None
+                return None
+            if focus_run_start is None:
+                focus_run_start = now
+            if picker_gone:
+                return (focus_run_start,)
+            return None
 
-        wait_until(
-            returned,
-            self.ui_timeout,
-            "PICKER_FOCUS_NOT_RETURNED",
-            interval=PICKER_FOCUS_SAMPLE_SECONDS,
-            clock=self.clock,
-            sleep=self.sleep,
-        )
-        return (returned_at - closing_input_at) * 1000.0
+        try:
+            (returned_at,) = wait_until(
+                focus_returned,
+                self.ui_timeout,
+                "PICKER_FOCUS_NOT_RETURNED",
+                interval=PICKER_FOCUS_SAMPLE_SECONDS,
+                clock=self.clock,
+                sleep=self.sleep,
+            )
+        finally:
+            join()
+            if failures:
+                raise failures[0] from None
+        return (returned_at - issued_at[0]) * 1000.0
 
     def select_existing_save_path(self, app: Any, path: Path, *, replace: bool) -> float:
         """Save As onto an existing file: answer the native overwrite prompt."""
         hwnd = self.type_save_path(app, path)
         choice = "Yes" if replace else "No"
+        code = f"NATIVE_OVERWRITE_{choice.upper()}_CLICK_FAILED"
         button = self.native_overwrite_confirmation(app, hwnd)[choice]
-        if not replace:
-            # No returns to the picker; its Escape is the user's cancel, the
-            # one picker-cancel proof (the app sees no path either way).
-            self.click_control(button, f"NATIVE_OVERWRITE_{choice.upper()}_CLICK_FAILED")
-            self.common_file_dialog(app)
-            closing_input_at = self.clock()
-            self.win32.send_key(hwnd, VK_ESCAPE)
-        else:
-            closing_input_at = self.clock()
-            self.click_control(button, f"NATIVE_OVERWRITE_{choice.upper()}_CLICK_FAILED")
-        return self.wait_picker_close(app, hwnd, closing_input_at)
+        if replace:
+            point = self.settled_control_centre(button, code)
+
+            def press() -> None:
+                try:
+                    self.win32.click_at(*point)
+                except Exception as error:
+                    raise HarnessFailure(code, safe_exception_name(error)) from None
+
+            return self.wait_picker_close(app, hwnd, press)
+        # No returns to the picker; its Escape is the user's cancel, the one
+        # picker-cancel proof (the app sees no path either way).
+        self.click_control(button, code)
+        self.common_file_dialog(app)
+        return self.wait_picker_close(app, hwnd, lambda: self.win32.send_key(hwnd, VK_ESCAPE))
 
     def wait_title_file(self, app: Any, name: str) -> None:
         """Wait until the title row names `name` as the active tab's file."""

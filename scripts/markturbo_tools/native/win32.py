@@ -1090,6 +1090,10 @@ class Win32:
         if not self.user32.SetCursorPos(x, y):
             raise HarnessFailure("SET_CURSOR_POS_FAILED")
 
+    def click_at(self, x: int, y: int) -> None:
+        self.move_cursor(x, y)
+        self.send_inputs([mouse_input(MOUSEEVENTF_LEFTDOWN), mouse_input(MOUSEEVENTF_LEFTUP)])
+
     def press_and_hold(self, hwnd: int, x: int, y: int, seconds: float) -> None:
         """Hold the primary button at a screen point: a real pointer hold."""
         self.require_foreground(hwnd)
