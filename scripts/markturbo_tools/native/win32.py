@@ -1155,11 +1155,11 @@ def _wait_clipboard_settled(
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     deadline: float,
-) -> None:
+) -> bool:
     # The Remote Desktop clipboard relay round-trips content after every
     # change: trust a read only once the change count has stopped moving.
     if clock() >= deadline:
-        return
+        return False
     last = sequence()
     stable_since = clock()
     while clock() < deadline:
@@ -1170,7 +1170,8 @@ def _wait_clipboard_settled(
             last = current
             stable_since = now
         elif now - stable_since >= CLIPBOARD_SETTLE_SECONDS:
-            return
+            return True
+    return False
 
 
 class _ClipboardApi:
@@ -1212,10 +1213,11 @@ class _ClipboardApi:
             cls._instance = cls()
         return cls._instance
 
-    def open(self) -> None:
+    def open(self, timeout: float | None = None) -> None:
         open_clipboard_with_retry(
             lambda: bool(self.user32.OpenClipboard(None)),
             lambda: bool(self.user32.GetOpenClipboardWindow()),
+            CLIPBOARD_OPEN_TIMEOUT_SECONDS if timeout is None else timeout,
         )
 
 
@@ -1226,28 +1228,45 @@ def clipboard_sequence_number() -> int:
 
 def write_clipboard_text_verified(
     value: str | None,
-    write: Callable[[str | None], None],
-    read: Callable[[], str | None],
+    write: Callable[[str | None, float], None],
+    read: Callable[[float], str | None],
     sequence: Callable[[], int],
     *,
     clock: Callable[[], float] = time.perf_counter,
     sleep: Callable[[float], None] = time.sleep,
+    deadline: float | None = None,
 ) -> int:
     """Write `value` and read it back until it holds; the number of rewrites.
 
-    A relay that replaces or empties the value before it settles gets one
-    rewrite per attempt; a value still unread after the attempt and time
-    budgets blocks the run with the content-free `CLIPBOARD_TEXT_READ_FAILED`.
+    One deadline bounds the whole verify: every write, settle and read-back
+    consumes its remaining time, and a matching read that lands at or past the
+    deadline is not a success. `deadline` caps the budget from the caller (an
+    editor read's outer wait); an unsettled change count is a failed attempt,
+    never the value a relay happened to expose mid-round. A value still unread
+    after the attempt and time budgets blocks the run with the content-free
+    `CLIPBOARD_TEXT_READ_FAILED`.
     """
-    deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
+    if deadline is None:
+        deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
+    else:
+        deadline = min(deadline, clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS)
     for attempt in range(CLIPBOARD_VERIFY_ATTEMPTS):
         if attempt:
             count("clipboard_retries")
-        write(value)
-        _wait_clipboard_settled(
+        remaining = deadline - clock()
+        if remaining <= 0.0:
+            break
+        write(value, remaining)
+        if not _wait_clipboard_settled(
             sequence, clock, sleep, min(deadline, clock() + CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
-        )
-        if read() == value:
+        ):
+            continue
+        remaining = deadline - clock()
+        if remaining <= 0.0:
+            break
+        if read(remaining) == value:
+            if clock() >= deadline:
+                break
             return attempt
         if clock() >= deadline:
             break
@@ -1255,7 +1274,7 @@ def write_clipboard_text_verified(
 
 
 def read_clipboard_text_settled(
-    read: Callable[[], str | None],
+    read: Callable[[float], str | None],
     *,
     sequence: Callable[[], int] = clipboard_sequence_number,
     clock: Callable[[], float] = time.perf_counter,
@@ -1265,14 +1284,20 @@ def read_clipboard_text_settled(
 
     The session's start-of-run save reads through this: a relay mid-round can
     show an empty clipboard, so an empty read is retried the same way, and a
-    clipboard that truly holds no text is not an error.
+    clipboard that truly holds no text is not an error. An unsettled change
+    count is a failed attempt that reads nothing, so the snapshot never keeps
+    the relay's intermediate text.
     """
     deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
     for _ in range(CLIPBOARD_VERIFY_ATTEMPTS):
-        _wait_clipboard_settled(
+        if not _wait_clipboard_settled(
             sequence, clock, sleep, min(deadline, clock() + CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
-        )
-        value = read()
+        ):
+            continue
+        remaining = deadline - clock()
+        if remaining <= 0.0:
+            break
+        value = read(remaining)
         if value is not None:
             return value
         if clock() >= deadline:
@@ -1293,14 +1318,15 @@ def clipboard_sentinel() -> str:
     return f"markturbo-harness-clipboard-{os.getpid()}-{next(_CLIPBOARD_SENTINEL_COUNTER)}"
 
 
-def read_clipboard_text() -> str | None:
+def read_clipboard_text(timeout: float | None = None) -> str | None:
     """The clipboard's Unicode text, None when it holds none.
 
     A clipboard with other formats but no text blocks the run: the harness
-    could neither use nor restore it faithfully."""
+    could neither use nor restore it faithfully. `timeout` bounds the open
+    retries when a caller shares one verify deadline."""
     api = _ClipboardApi.get()
     user32, kernel32 = api.user32, api.kernel32
-    api.open()
+    api.open(timeout)
     try:
         formats: set[int] = set()
         format_id = 0
@@ -1324,11 +1350,13 @@ def read_clipboard_text() -> str | None:
         user32.CloseClipboard()
 
 
-def write_clipboard_text(value: str | None) -> None:
-    """Replace the clipboard with `value`, or empty it for None."""
+def write_clipboard_text(value: str | None, timeout: float | None = None) -> None:
+    """Replace the clipboard with `value`, or empty it for None.
+
+    `timeout` bounds the open retries when a caller shares one deadline."""
     api = _ClipboardApi.get()
     user32, kernel32 = api.user32, api.kernel32
-    api.open()
+    api.open(timeout)
     try:
         if not user32.EmptyClipboard():
             raise HarnessBlocked("CLIPBOARD_WRITE_FAILED")

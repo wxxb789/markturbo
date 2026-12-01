@@ -179,6 +179,8 @@ class NativeHarness:
         self.parent_context = parent_context
         self.processes: list[OwnedProcess] = []
 
+    _clipboard_sentinels: frozenset[str] = frozenset()
+
     @contextlib.contextmanager
     def bounded_by(self, timeout: float) -> Iterator[None]:
         """Run waits nested inside an outer wait that must end within `timeout`."""
@@ -804,34 +806,50 @@ class NativeHarness:
             # never presses a key within those frames, so neither does this.
             self.win32.wait_frames()
 
-    def read_text_clipboard(self) -> str | None:
-        return read_clipboard_text()
+    def read_text_clipboard(self, timeout: float | None = None) -> str | None:
+        return read_clipboard_text(timeout)
 
     def clipboard_sequence_number(self) -> int:
         return clipboard_sequence_number()
 
-    def _clipboard_copy_seen(self, sentinel: str, timeout: float) -> bool:
-        """Whether the clipboard holds text other than `sentinel` within
-        `timeout` (checked at least once).
+    def _clipboard_copied_text(
+        self,
+        sentinel: str,
+        sequence_before: int,
+        timeout: float,
+        *,
+        resend_allowed: bool,
+    ) -> str | None:
+        """The copied text once a read is trustworthy, else None within `timeout`.
 
-        Only a landed copy hides the sentinel: the Remote Desktop clipboard
-        relay moves the change count without the app copying anything.
+        A value counts only once the change count has moved past
+        `sequence_before` (taken as the copy was dispatched): the Remote
+        Desktop clipboard relay can move the count and replay text after the
+        sentinel was verified, but not past a snapshot taken as the copy went
+        out. A sentinel an earlier read wrote is never document text, so it is
+        a replay even with such a move; after the one resend it makes the
+        clipboard untrustworthy.
         """
         deadline = self.clock() + timeout
         while True:
             value = self.read_text_clipboard()
             if value is not None and value != sentinel:
-                return True
+                if value in self._clipboard_sentinels:
+                    if not resend_allowed:
+                        raise HarnessBlocked("EDITOR_COPY_REPLAY")
+                elif self.clipboard_sequence_number() != sequence_before:
+                    return value
             if self.clock() >= deadline:
-                return False
+                return None
             self.sleep(CLIPBOARD_POLL_SECONDS)
 
-    def write_text_clipboard(self, value: str | None) -> None:
+    def write_text_clipboard(self, value: str | None, deadline: float | None = None) -> None:
         """Put `value` on the clipboard only once it reads back.
 
         The Remote Desktop clipboard relay can replace the write before it
         reaches the clipboard, so every write is verified and rewritten; the
-        retries a relay costs are counted as `clipboard_retries`.
+        retries a relay costs are counted as `clipboard_retries`. `deadline`
+        bounds the write by an editor read's outer wait.
         """
         write_clipboard_text_verified(
             value,
@@ -840,6 +858,7 @@ class NativeHarness:
             self.clipboard_sequence_number,
             clock=self.clock,
             sleep=self.sleep,
+            deadline=deadline,
         )
 
     def forget_clipboard_text(self, expected: Fingerprint) -> None:
@@ -883,14 +902,17 @@ class NativeHarness:
         """The editor's exact document through its own Select All + Copy.
 
         A unique sentinel replaces the clipboard before every copy, and the
-        read accepts only text that differs from it: a dropped copy leaves
-        the sentinel in place, whatever the Remote Desktop clipboard relay
-        does to the change count. The session saved the user's clipboard
-        once and restores it when the run ends. A copy still not on the
-        clipboard after `COPY_RESEND_SECONDS` is asked for once more
-        (`copy_resends`). Nothing read here is written to evidence except
-        its fingerprint. `editor` is the editor control a caller already
-        found; without one it is looked up here.
+        read accepts only text that is not the sentinel nor any earlier
+        read's sentinel, and only after the change count moved past the
+        snapshot taken as the copy was dispatched: a dropped copy leaves a
+        value the read rejects whatever the Remote Desktop clipboard relay
+        replays or moves. A copy still not on the clipboard after
+        `COPY_RESEND_SECONDS` is asked for once more (`copy_resends`), and a
+        replayed sentinel after that blocks as `EDITOR_COPY_REPLAY`. The
+        session saved the user's clipboard once and restores it when the run
+        ends. Nothing read here is written to evidence except its fingerprint.
+        `editor` is the editor control a caller already found; without one it
+        is looked up here.
         """
         count("editor_reads")
         if editor is None:
@@ -900,16 +922,40 @@ class NativeHarness:
         timeout = self.ui_timeout if timeout is None else timeout
         deadline = self.clock() + timeout
         sentinel = clipboard_sentinel()
-        self.write_text_clipboard(sentinel)
+        try:
+            self.write_text_clipboard(sentinel, deadline)
+        except HarnessBlocked as error:
+            if error.code != "CLIPBOARD_TEXT_READ_FAILED" or self.clock() < deadline:
+                raise
+            raise HarnessFailure("EDITOR_COPY_TIMEOUT") from None
+        self._clipboard_sentinels = self._clipboard_sentinels | {sentinel}
+        if self.clock() >= deadline:
+            raise HarnessFailure("EDITOR_COPY_TIMEOUT")
         self.win32.send_shortcuts(app.hwnd, (VK_A, VK_C))
         self.last_editor_sample_at = self.clock()
-        if not self._clipboard_copy_seen(sentinel, min(COPY_RESEND_SECONDS, timeout)):
+        sequence_before = self.clipboard_sequence_number()
+        value = self._clipboard_copied_text(
+            sentinel,
+            sequence_before,
+            min(COPY_RESEND_SECONDS, max(0.0, deadline - self.clock())),
+            resend_allowed=True,
+        )
+        if value is None:
             count("copy_resends")
+            if self.clock() >= deadline:
+                raise HarnessFailure("EDITOR_COPY_TIMEOUT")
             self.win32.send_shortcut(app.hwnd, VK_C)
             self.last_editor_sample_at = self.clock()
-            if not self._clipboard_copy_seen(sentinel, max(0.0, deadline - self.clock())):
+            sequence_before = self.clipboard_sequence_number()
+            value = self._clipboard_copied_text(
+                sentinel,
+                sequence_before,
+                max(0.0, deadline - self.clock()),
+                resend_allowed=False,
+            )
+            if value is None:
                 raise HarnessFailure("EDITOR_COPY_TIMEOUT")
-        return self.wait_clipboard_text("EDITOR_COPY_TIMEOUT", sentinel)
+        return value
 
     def read_editor_fingerprint(self, app: RunningApp) -> Fingerprint | None:
         """One editor read on one UIA query: the editor found here is the one

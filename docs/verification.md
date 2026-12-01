@@ -178,16 +178,26 @@ How nsh 0.7.1 exposes views to UIA, and so how the harnesses select them:
 - The editor's accessible element is the `Markdown source` IME input; its UIA
   Value is not the document. The harness reads the document with Ctrl+A, Ctrl+C
   sent as one input batch; before every copy it puts a unique sentinel on the
-  clipboard and accepts only text that differs from it, so a dropped copy
-  leaves a value the read rejects even when the Remote Desktop clipboard relay
-  moves the change count without copying, and a copy still missing after
-  300 ms is asked for once more. Every clipboard write is read back only after
-  the change count has been still for 150 ms (capped at 2 s), and a write the
-  relay replaces or empties is rewritten, at most four attempts within 5 s,
-  before the read blocks as `CLIPBOARD_TEXT_READ_FAILED`; the rewrites are
-  counted as `clipboard_retries`. The run saves the user's text clipboard once,
-  retrying an empty read the same way, and restores it once at its end.
-  Selection and Review use the editor's own keys (Ctrl+A, Ctrl+Enter).
+  clipboard and accepts a value only once the change count has moved past the
+  snapshot taken as the copy was dispatched, and only when it is not the
+  sentinel. A dropped copy therefore leaves a value the read rejects whatever
+  the Remote Desktop clipboard relay replays or moves, and a copy still
+  missing after 300 ms is asked for once more. A value an earlier read's
+  sentinel wrote is never document text, so it counts as a replay even when
+  the count moved: it too is asked for once more, then blocks as
+  `EDITOR_COPY_REPLAY`. The read's outer deadline bounds its own sentinel
+  write, and no copy is dispatched past it. Every
+  clipboard write is read back only after the change count has been still for
+  150 ms (capped at 2 s), and an unsettled change count is a failed attempt,
+  never the value a relay had exposed mid-round; a write the relay replaces or
+  empties is rewritten, at most four attempts within one 5 s deadline that
+  also caps every clipboard open, before the read blocks as
+  `CLIPBOARD_TEXT_READ_FAILED`; the rewrites are counted as
+  `clipboard_retries`. The run saves the user's text clipboard once, retrying
+  an empty read the same way, and restores it once at its end through the same
+  verified write; a restore the relay replaces reports
+  `CLIPBOARD_RESTORE_FAILED`. Selection and Review use the editor's own keys
+  (Ctrl+A, Ctrl+Enter).
 - UIA Invoke is one tap. The consent card's `consent-send` sends only after a
   held press, so the harnesses hold the real pointer past the control's 900 ms
   threshold; an Invoke is never consent.

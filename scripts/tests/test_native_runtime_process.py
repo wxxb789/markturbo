@@ -829,38 +829,82 @@ class ClipboardSettlementTests(unittest.TestCase):
         clipboard: list[str | None] = [None]
         writes: list[str | None] = []
 
-        def write(value: str | None) -> None:
+        def write(value: str | None, timeout: float | None = None) -> None:
             writes.append(value)
             clipboard[0] = value
             sequence[0] += 1
 
         retries = native_win32.write_clipboard_text_verified(
-            "sentinel", write, lambda: clipboard[0], lambda: sequence[0], clock=clock, sleep=sleep
+            "sentinel",
+            write,
+            lambda _timeout=None: clipboard[0],
+            lambda: sequence[0],
+            clock=clock,
+            sleep=sleep,
         )
 
         self.assertEqual((retries, writes, clipboard[0]), (0, ["sentinel"], "sentinel"))
         self.assertGreaterEqual(now[0], native_win32.CLIPBOARD_SETTLE_SECONDS)
         self.assertLess(now[0], native_win32.CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
 
-    def test_a_settle_that_never_quiets_is_capped(self) -> None:
+    def test_the_verify_shares_one_deadline_with_the_open_and_read(self) -> None:
         now, clock, sleep = self.fake_clock()
         clipboard: list[str | None] = [None]
+        write_timeouts: list[float | None] = []
+        read_timeouts: list[float | None] = []
+
+        def write(value: str | None, timeout: float | None = None) -> None:
+            write_timeouts.append(timeout)
+            now[0] += 2.9
+            clipboard[0] = value
+
+        def read(timeout: float | None = None) -> str | None:
+            read_timeouts.append(timeout)
+            now[0] += 2.9
+            return clipboard[0]
+
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            native_win32.write_clipboard_text_verified(
+                "sentinel", write, read, lambda: 5, clock=clock, sleep=sleep
+            )
+
+        self.assertEqual(raised.exception.code, "CLIPBOARD_TEXT_READ_FAILED")
+        self.assertEqual(write_timeouts, [native_win32.CLIPBOARD_VERIFY_TIMEOUT_SECONDS])
+        self.assertAlmostEqual(read_timeouts[0], 1.94, places=6)
+        self.assertGreater(now[0], native_win32.CLIPBOARD_VERIFY_TIMEOUT_SECONDS)
+
+    def test_a_settle_that_never_quiets_is_a_failed_attempt_never_a_read(self) -> None:
+        now, clock, sleep = self.fake_clock()
+        clipboard: list[str | None] = [None]
+        writes: list[str | None] = []
+        reads: list[object] = []
         moves = [0]
 
-        def write(value: str | None) -> None:
+        def write(value: str | None, timeout: float | None = None) -> None:
+            writes.append(value)
             clipboard[0] = value
 
         def moving() -> int:
             moves[0] += 1
             return moves[0]
 
-        retries = native_win32.write_clipboard_text_verified(
-            "sentinel", write, lambda: clipboard[0], moving, clock=clock, sleep=sleep
-        )
+        def read(timeout: float | None = None) -> str | None:
+            reads.append(timeout)
+            return clipboard[0]
 
-        self.assertEqual(retries, 0)
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            native_win32.write_clipboard_text_verified(
+                "sentinel", write, read, moving, clock=clock, sleep=sleep
+            )
+
+        self.assertEqual(raised.exception.code, "CLIPBOARD_TEXT_READ_FAILED")
+        self.assertEqual(reads, [])
+        self.assertEqual(len(writes), native_win32.CLIPBOARD_VERIFY_ATTEMPTS - 1)
         self.assertGreaterEqual(now[0], native_win32.CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
-        self.assertLess(now[0], native_win32.CLIPBOARD_VERIFY_TIMEOUT_SECONDS)
+        self.assertLessEqual(
+            now[0],
+            native_win32.CLIPBOARD_VERIFY_TIMEOUT_SECONDS + native_win32.CLIPBOARD_SETTLE_POLL_SECONDS,
+        )
 
     def test_a_relay_that_replaces_the_write_costs_one_rewrite_and_is_counted(self) -> None:
         now, clock, sleep = self.fake_clock()
@@ -869,12 +913,12 @@ class ClipboardSettlementTests(unittest.TestCase):
         writes: list[str | None] = []
         replacements = [1]
 
-        def write(value: str | None) -> None:
+        def write(value: str | None, timeout: float | None = None) -> None:
             writes.append(value)
             clipboard[0] = value
             sequence[0] += 1
 
-        def read() -> str | None:
+        def read(timeout: float | None = None) -> str | None:
             if replacements[0]:
                 replacements[0] -= 1
                 clipboard[0] = "relay content"
@@ -900,12 +944,12 @@ class ClipboardSettlementTests(unittest.TestCase):
         clipboard: list[str | None] = [None]
         writes: list[str | None] = []
 
-        def write(value: str | None) -> None:
+        def write(value: str | None, timeout: float | None = None) -> None:
             writes.append(value)
             clipboard[0] = value
             sequence[0] += 1
 
-        def read() -> str | None:
+        def read(timeout: float | None = None) -> str | None:
             clipboard[0] = "relay content"
             sequence[0] += 1
             return clipboard[0]
@@ -932,7 +976,7 @@ class ClipboardSettlementTests(unittest.TestCase):
         writes: list[str | None] = []
         moves = [0]
 
-        def write(value: str | None) -> None:
+        def write(value: str | None, timeout: float | None = None) -> None:
             writes.append(value)
             clipboard[0] = value
 
@@ -940,7 +984,7 @@ class ClipboardSettlementTests(unittest.TestCase):
             moves[0] += 1
             return moves[0]
 
-        def read() -> str | None:
+        def read(timeout: float | None = None) -> str | None:
             clipboard[0] = "relay content"
             return clipboard[0]
 
@@ -958,7 +1002,7 @@ class ClipboardSettlementTests(unittest.TestCase):
         values = iter([None, "user clipboard"])
         reads: list[object] = []
 
-        def read() -> str | None:
+        def read(timeout: float | None = None) -> str | None:
             reads.append(None)
             return next(values)
 
@@ -973,7 +1017,7 @@ class ClipboardSettlementTests(unittest.TestCase):
         now, clock, sleep = self.fake_clock()
         reads: list[object] = []
 
-        def read() -> None:
+        def read(timeout: float | None = None) -> None:
             reads.append(None)
 
         self.assertIsNone(
@@ -982,6 +1026,28 @@ class ClipboardSettlementTests(unittest.TestCase):
             )
         )
         self.assertEqual(len(reads), native_win32.CLIPBOARD_VERIFY_ATTEMPTS)
+
+    def test_a_snapshot_that_never_settles_never_returns_an_intermediate_value(self) -> None:
+        now = [0.0]
+        sequence = [0]
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+            sequence[0] += 1
+
+        reads: list[object] = []
+
+        def read(timeout: float | None = None) -> str | None:
+            reads.append(timeout)
+            return "intermediate text"
+
+        value = native_win32.read_clipboard_text_settled(
+            read, sequence=lambda: sequence[0], clock=lambda: now[0], sleep=sleep
+        )
+
+        self.assertIsNone(value)
+        self.assertEqual(reads, [])
+        self.assertGreaterEqual(now[0], native_win32.CLIPBOARD_VERIFY_TIMEOUT_SECONDS)
 
 
 class ExecutionStateTests(unittest.TestCase):
