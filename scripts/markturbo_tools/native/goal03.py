@@ -43,17 +43,18 @@ native IFileSaveDialog, whose own overwrite confirmation is the only overwrite
 decision: Yes replaces the existing file. nsh 0.7.2 owns that dialog by the
 hidden window its surface draws into, so the harness finds it among the
 process's task dialogs, not by main-window ownership. The harness samples the
-foreground every 25 ms on the injected clock and without activating, starting
-before the input that closes each picker is issued on its own worker (a click
-that waits before and after its mouse event never blocks the sampler), and
-stops at the first sample whose picker is gone and whose foreground read after
-that check is the visible window: `picker_focus_return_ms` is measured from
-the input's issue to the start of that final unbroken main-window return. A
-NULL foreground breaks that return, and a NULL stretch whose neighbouring
-non-NULL samples bound it at half a second BLOCKs the run (desktop
-unavailable) instead of counting a window the operator restored. The app
-writes the file before it swaps the tab, so the harness waits for the title
-row's file name
+foreground every 25 ms on the injected clock and without activating, from a
+baseline sample taken before the input that closes each picker is issued on
+its own worker (a click that waits before and after its mouse event never
+blocks the sampler), and stops at the first sample taken after that input
+whose picker is gone and whose foreground read after that check is the visible
+window: `picker_focus_return_ms` is measured from the input's issue to the
+start of that final unbroken main-window return, which never predates the
+issue. A NULL foreground breaks that return, and a NULL stretch whose
+neighbouring non-NULL samples bound it at half a second BLOCKs the run
+(desktop unavailable) instead of counting a window the operator restored.
+The app writes the file before it swaps the tab, so the harness waits for the
+title row's file name
 (`title-file`, a Button labeled `Show agent context for <name>` since Goal 20)
 before it edits the swapped tab. Each open tab has one mounted close control
 (`rail-close`) on its row in the expanded sidebar panel (`ensure_sidebar_open`
@@ -572,17 +573,18 @@ class Goal03Harness(BaseNativeHarness):
 
     def wait_picker_close(self, app: Any, hwnd: int, closing_input: Callable[[], None]) -> float:
         """One sampler over the whole close, from the input that closes the
-        picker: the input runs on a worker and the sampler, on this thread,
-        starts before it is issued and reads the foreground every 25 ms on
-        the injected clock and never activates, through the dialog's close
-        and until a sample whose picker is gone and whose foreground read
-        after that check is `app.hwnd`. It reports from the input's issue the
-        milliseconds to the start of that final unbroken `app.hwnd` run: a
-        NULL foreground or another window breaks the run, and a NULL stretch
-        whose nearest non-NULL samples bound it at half a second BLOCKs
-        (desktop unavailable) instead of counting a window the operator
-        restored. A failure raised by the input is re-raised with its own
-        code once the sampler has stopped."""
+        picker: the input runs on a worker, and the sampler, on this thread,
+        takes one baseline sample before starting it and then reads the
+        foreground every 25 ms on the injected clock and never activates,
+        through the dialog's close and until a sample taken after the input
+        was issued finds the picker gone and an unbroken `app.hwnd` run that
+        began at or after that issue. It reports from the input's issue the
+        milliseconds to the start of that run: a NULL foreground or another
+        window breaks the run, and a NULL stretch whose nearest non-NULL
+        samples bound it at half a second BLOCKs (desktop unavailable)
+        instead of counting a window the operator restored. A failure raised
+        by the input is re-raised with its own code once the sampler has
+        stopped, unless the sampler itself BLOCKed."""
         issued_at: list[float] = []
         failures: list[BaseException] = []
 
@@ -593,16 +595,16 @@ class Goal03Harness(BaseNativeHarness):
             except BaseException as error:
                 failures.append(error)
 
-        join = self.start_closing_input(issue)
         null_since: float | None = None
         last_non_null_at: float | None = None
         focus_run_start: float | None = None
 
         def focus_returned() -> tuple[float] | None:
             nonlocal null_since, last_non_null_at, focus_run_start
-            now = self.clock()
             picker_gone = hwnd not in self.win32.task_dialogs(app.process.pid)
             foreground = self.win32.foreground_window()
+            now = self.clock()
+            issued = issued_at[0] if issued_at else None
             if foreground == 0:
                 # GetForegroundWindow can read NULL while a window is losing
                 # activation:
@@ -618,15 +620,19 @@ class Goal03Harness(BaseNativeHarness):
                     raise HarnessBlocked("FOREGROUND_PERMISSION_DENIED")
                 null_since = None
             last_non_null_at = now
-            if foreground != app.hwnd:
+            if foreground != app.hwnd or issued is None or now <= issued:
                 focus_run_start = None
                 return None
             if focus_run_start is None:
                 focus_run_start = now
-            if picker_gone:
+            if picker_gone and focus_run_start >= issued:
                 return (focus_run_start,)
             return None
 
+        focus_returned()
+        join = self.start_closing_input(issue)
+        blocked: HarnessBlocked | None = None
+        stopped: HarnessFailure | None = None
         try:
             (returned_at,) = wait_until(
                 focus_returned,
@@ -636,10 +642,18 @@ class Goal03Harness(BaseNativeHarness):
                 clock=self.clock,
                 sleep=self.sleep,
             )
+        except HarnessBlocked as error:
+            blocked = error
+        except HarnessFailure as error:
+            stopped = error
         finally:
             join()
-            if failures:
-                raise failures[0] from None
+        if blocked is not None:
+            raise blocked
+        if failures:
+            raise failures[0] from None
+        if stopped is not None:
+            raise stopped
         return (returned_at - issued_at[0]) * 1000.0
 
     def select_existing_save_path(self, app: Any, path: Path, *, replace: bool) -> float:

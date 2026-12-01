@@ -876,17 +876,22 @@ class SaveAsPickerTests(unittest.TestCase):
             harness.native_overwrite_confirmation(self.app(), self.PICKER)
         self.assertEqual(raised.exception.code, "NATIVE_OVERWRITE_CONFIRMATION_MISSING")
 
-    def test_a_closed_picker_with_the_foreground_back_returns_at_once(self) -> None:
+    def test_a_closed_picker_is_timed_from_the_issued_input(self) -> None:
+        # The picker is gone and the app is in front before the harness
+        # samples at all: no sample before the input was issued may claim
+        # that run, so the return is timed from the input's issue to the
+        # first sample after it.
         main = self.MAIN
         harness, _now, events = self.sampling_harness(lambda _t: main, lambda _t: [])
 
         returned_ms = self.save_replace(harness)
 
-        self.assertAlmostEqual(returned_ms, 0.0, places=6)
+        self.assertAlmostEqual(returned_ms, 25.0, places=6)
         self.assertEqual(
             [event[0] for event in events],
-            ["rectangle:yes", "rectangle:yes", "dialogs", "foreground", "move_cursor",
-             "send_inputs"],
+            ["rectangle:yes", "rectangle:yes", "dialogs", "foreground", "dialogs",
+             "foreground", "move_cursor", "send_inputs", "dialogs", "foreground",
+             "dialogs", "foreground"],
         )
         self.assertEqual(harness.win32.recovery_requests, 0)
         self.assertEqual(harness.win32.activations, [])
@@ -899,7 +904,7 @@ class SaveAsPickerTests(unittest.TestCase):
         *,
         ui_timeout: float = 15.0,
         issue_after: float = 0.0,
-        dialog_latency: float = 0.0,
+        dialog_latency: float | Callable[[float], float] = 0.0,
         bounds: tuple[int, int, int, int] = (100, 40, 264, 76),
         press_failure: BaseException | None = None,
     ) -> tuple[HARNESS.Goal03Harness, dict[str, float], list[tuple[Any, ...]]]:
@@ -911,21 +916,31 @@ class SaveAsPickerTests(unittest.TestCase):
         never runs on a real thread: it is queued by `start_closing_input` and
         issued by the sampler's own `sleep` once sampler time reaches
         `issue_after`, so the click's waits and the desktop they open live in
-        the scripted timeline and stay deterministic. `dialog_latency` is what
-        the picker enumeration costs. The fake overwrite buttons are `bounds`
-        wide and refuse any touch while the closing input runs; the press
-        inherits the real `click_at` over this fake's pointer primitives, so
-        the prompt's UIA stays on this thread and the worker reaches Win32
-        alone. `press_failure` is raised by the press."""
+        the scripted timeline and stay deterministic; a sleep before the
+        arming leaves the origin to the sampler's next read, so its baseline
+        sample and its first loop sample read the same sampler time.
+        `dialog_latency` is what the picker enumeration costs, a constant or
+        a function of sampler time. The fake overwrite buttons are
+        `bounds` wide and refuse any touch while the closing input runs; the
+        press inherits the real `click_at` over this fake's pointer
+        primitives, so the prompt's UIA stays on this thread and the worker
+        reaches Win32 alone. `press_failure` is raised by the press."""
         now = {"value": 0.0, "origin": 0.0}
         events: list[tuple[Any, ...]] = []
         pending: list[Callable[[], None]] = []
         closing = {"active": False}
+        armed = {"value": False}
+        stale = {"value": False}
         harness = object.__new__(HARNESS.Goal03Harness)
         harness.ui_timeout = ui_timeout
 
         def elapsed() -> float:
             return round(now["value"] - now["origin"], 9)
+
+        def begin_sample() -> None:
+            if not armed["value"] and stale["value"]:
+                now["origin"] = now["value"]
+                stale["value"] = False
 
         def run(issue: Callable[[], None]) -> None:
             closing["active"] = True
@@ -964,11 +979,15 @@ class SaveAsPickerTests(unittest.TestCase):
             def task_dialogs(
                 self, _process_id: int, _owner_hwnd: int | None = None
             ) -> list[int]:
-                now["value"] += dialog_latency
+                begin_sample()
+                now["value"] += (
+                    dialog_latency(elapsed()) if callable(dialog_latency) else dialog_latency
+                )
                 events.append(("dialogs", elapsed()))
                 return list(dialogs(elapsed()))
 
             def foreground_window(self) -> int:
+                begin_sample()
                 events.append(("foreground", elapsed()))
                 return foreground(elapsed())
 
@@ -1003,6 +1022,7 @@ class SaveAsPickerTests(unittest.TestCase):
         harness.clock = elapsed
 
         def start_closing_input(issue: Callable[[], None]) -> Callable[[], None]:
+            armed["value"] = True
             now["origin"] = now["value"]
             pending.append(issue)
 
@@ -1014,6 +1034,8 @@ class SaveAsPickerTests(unittest.TestCase):
 
         def sleep(seconds: float) -> None:
             now["value"] += seconds
+            if not armed["value"]:
+                stale["value"] = True
             if pending and elapsed() >= issue_after:
                 run(pending.pop(0))
 
@@ -1258,6 +1280,102 @@ class SaveAsPickerTests(unittest.TestCase):
         self.assertEqual(harness.win32.activations, [])
         self.assertEqual(harness.win32.foreground_requests, [])
 
+    def test_a_baseline_taken_before_the_worker_bounds_the_null_stretch(self) -> None:
+        # The click is issued at 0 ms and the sampler's own thread does not
+        # run until 35 ms; the NULL stretch is measured from the baseline
+        # sample taken before the worker started, so the 510 ms desktop loss
+        # BLOCKs instead of returning 510 ms on the operator's window.
+        main = self.MAIN
+        harness, now, events = self.sampling_harness(
+            lambda t: main if t >= 0.51 else (0 if t >= 0.001 else self.PICKER),
+            lambda t: [] if t >= 0.51 else [self.PROMPT],
+        )
+
+        def press() -> None:
+            events.append(("press", now["value"] - now["origin"]))
+
+        armed = harness.start_closing_input
+
+        def start_closing_input(issue: Callable[[], None]) -> Callable[[], None]:
+            join = armed(issue)
+            join()
+            now["value"] += 0.035
+            return lambda: None
+
+        harness.start_closing_input = start_closing_input
+
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            harness.wait_picker_close(self.app(), self.PROMPT, press)
+
+        self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
+        self.assertEqual(
+            events[:3],
+            [("dialogs", 0.0), ("foreground", 0.0), ("press", 0.0)],
+        )
+        self.assertAlmostEqual(now["value"] - now["origin"], 0.51, places=6)
+
+    def test_the_null_threshold_is_measured_after_the_foreground_read(self) -> None:
+        # One slow enumeration: it starts at 500 ms and ends at 540 ms, where
+        # the foreground reads the app's window again. The 515 ms NULL
+        # stretch is measured from that read, so the desktop loss BLOCKs
+        # instead of returning 475 ms.
+        main = self.MAIN
+        harness, now, _events = self.sampling_harness(
+            lambda t: main if t >= 0.54 else (0 if t >= 0.026 else self.PICKER),
+            lambda t: [self.PROMPT] if t < 0.53 else [],
+            dialog_latency=lambda t: 0.04 if t >= 0.5 else 0.0,
+        )
+
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            self.save_replace(harness)
+
+        self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
+        self.assertAlmostEqual(now["value"] - now["origin"], 0.54, places=6)
+
+    def test_no_sample_before_the_issued_input_can_claim_the_return(self) -> None:
+        # The picker is gone and the app is in front from the start, and the
+        # worker's click lands 100 ms later: the sampler's own success must
+        # wait for that issue, so the return is timed from it, never
+        # negative.
+        main = self.MAIN
+        harness, now, events = self.sampling_harness(
+            lambda _t: main, lambda _t: [], issue_after=0.1
+        )
+        armed = harness.start_closing_input
+
+        def start_closing_input(issue: Callable[[], None]) -> Callable[[], None]:
+            join = armed(issue)
+
+            def joined() -> None:
+                now["value"] += 0.1
+                join()
+
+            return joined
+
+        harness.start_closing_input = start_closing_input
+
+        returned_ms = self.save_replace(harness)
+
+        self.assertAlmostEqual(returned_ms, 25.0, places=6)
+        self.assertEqual(
+            [event[1] for event in events if event[0] == "foreground"],
+            [0.0, 0.0, 0.025, 0.05, 0.075, 0.1, 0.125],
+        )
+
+    def test_a_blocked_sampler_wins_over_a_failed_input(self) -> None:
+        # The desktop is gone for good and the press fails too: the blocked
+        # outcome is the environment's, never the click's.
+        harness, _now, _events = self.sampling_harness(
+            lambda _t: 0,
+            lambda _t: [self.PROMPT],
+            press_failure=OSError("no input desktop"),
+        )
+
+        with self.assertRaises(runtime.HarnessBlocked) as raised:
+            self.save_replace(harness)
+
+        self.assertEqual(raised.exception.code, "FOREGROUND_PERMISSION_DENIED")
+
     def test_the_closing_input_is_issued_after_the_first_sample(self) -> None:
         harness, _now, events = self.sampling_harness(
             lambda _t: self.PICKER, lambda _t: [self.PROMPT], ui_timeout=0.5
@@ -1268,10 +1386,13 @@ class SaveAsPickerTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.code, "PICKER_FOCUS_NOT_RETURNED")
         self.assertEqual(events[:2], [("rectangle:yes", 0.0), ("rectangle:yes", 0.05)])
-        self.assertEqual(events[2:4], [("dialogs", 0.0), ("foreground", 0.0)])
-        self.assertEqual(events[4], ("move_cursor", 0.025, 182, 58))
         self.assertEqual(
-            events[5],
+            events[2:6],
+            [("dialogs", 0.0), ("foreground", 0.0), ("dialogs", 0.0), ("foreground", 0.0)],
+        )
+        self.assertEqual(events[6], ("move_cursor", 0.025, 182, 58))
+        self.assertEqual(
+            events[7],
             ("send_inputs", 0.025,
              [native_win32.MOUSEEVENTF_LEFTDOWN, native_win32.MOUSEEVENTF_LEFTUP]),
         )
@@ -1292,6 +1413,8 @@ class SaveAsPickerTests(unittest.TestCase):
             [
                 ("rectangle:yes", 0.0),
                 ("rectangle:yes", 0.05),
+                ("dialogs", 0.0),
+                ("foreground", 0.0),
                 ("dialogs", 0.0),
                 ("foreground", 0.0),
                 ("move_cursor", 0.025, 182, 58),
@@ -1323,7 +1446,7 @@ class SaveAsPickerTests(unittest.TestCase):
             ("NATIVE_OVERWRITE_YES_CLICK_FAILED", "OSError"),
         )
         self.assertEqual(
-            events[4:6],
+            events[6:8],
             [
                 ("move_cursor", 0.025, 182, 58),
                 ("send_inputs", 0.025,
@@ -1350,8 +1473,11 @@ class SaveAsPickerTests(unittest.TestCase):
             ["click_input:no", "key"],
         )
         self.assertEqual(events[0], ("click_input:no", 0.0))
-        self.assertEqual(events[1], ("dialogs", 0.0))
-        self.assertEqual(events[3], ("key", 0.025))
+        self.assertEqual(
+            events[1:5],
+            [("dialogs", 0.0), ("foreground", 0.0), ("dialogs", 0.0), ("foreground", 0.0)],
+        )
+        self.assertEqual(events[5], ("key", 0.025))
 
 
 class RestartRecentsTests(unittest.TestCase):
