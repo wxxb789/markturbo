@@ -1027,7 +1027,7 @@ class ClipboardSettlementTests(unittest.TestCase):
         )
         self.assertEqual(len(reads), native_win32.CLIPBOARD_VERIFY_ATTEMPTS)
 
-    def test_a_snapshot_that_never_settles_never_returns_an_intermediate_value(self) -> None:
+    def test_a_snapshot_that_never_settles_reads_as_unknown_not_empty(self) -> None:
         now = [0.0]
         sequence = [0]
 
@@ -1045,7 +1045,7 @@ class ClipboardSettlementTests(unittest.TestCase):
             read, sequence=lambda: sequence[0], clock=lambda: now[0], sleep=sleep
         )
 
-        self.assertIsNone(value)
+        self.assertIs(value, native_win32.CLIPBOARD_SNAPSHOT_UNKNOWN)
         self.assertEqual(reads, [])
         self.assertGreaterEqual(now[0], native_win32.CLIPBOARD_VERIFY_TIMEOUT_SECONDS)
 

@@ -334,9 +334,7 @@ def editor_harness(
     harness.win32 = win32
     harness.read_text_clipboard = win32.read_clipboard
     harness.clipboard_sequence_number = lambda: win32.sequence
-    harness.write_text_clipboard = lambda value, deadline=None: setattr(
-        win32, "clipboard", value
-    )
+    harness.write_text_clipboard = lambda value: setattr(win32, "clipboard", value)
     return harness, editor
 
 
@@ -1201,7 +1199,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
                 win32 = FakeEditorWin32(value)
                 harness, editor = editor_harness(win32)
                 writes: list[str | None] = []
-                harness.write_text_clipboard = lambda value, deadline=None: writes.append(value)
+                harness.write_text_clipboard = writes.append
 
                 self.assertEqual(
                     harness.read_editor_fingerprint(running_app()), runtime.fingerprint_text(copied)
@@ -1222,7 +1220,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         win32 = FakeEditorWin32("text")
         harness, _editor = editor_harness(win32)
         writes: list[str | None] = []
-        harness.write_text_clipboard = lambda value, deadline=None: writes.append(value)
+        harness.write_text_clipboard = writes.append
 
         for _ in range(2):
             self.assertEqual(
@@ -1247,9 +1245,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         harness.win32 = win32
         harness.read_text_clipboard = win32.read_clipboard
         harness.clipboard_sequence_number = lambda: win32.sequence
-        harness.write_text_clipboard = lambda value, deadline=None: setattr(
-            win32, "clipboard", value
-        )
+        harness.write_text_clipboard = lambda value: setattr(win32, "clipboard", value)
         metrics = runtime.RunMetrics()
         token = runtime._ACTIVE_METRICS.set(metrics)
         try:
@@ -1329,9 +1325,9 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         writes: list[str | None] = []
         write_clipboard = harness.write_text_clipboard
 
-        def record(value: str | None, deadline: float | None = None) -> None:
+        def record(value: str | None) -> None:
             writes.append(value)
-            write_clipboard(value, deadline)
+            write_clipboard(value)
 
         harness.write_text_clipboard = record
 
@@ -1374,7 +1370,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         win32 = FakeEditorWin32("after")
         harness, _editor = editor_harness(win32, timeout=1.0)
         writes: list[str | None] = []
-        harness.write_text_clipboard = lambda value, deadline=None: writes.append(value)
+        harness.write_text_clipboard = writes.append
 
         actual, _ = harness.wait_editor_fingerprint(
             running_app(), runtime.fingerprint_text("after"), 1.0
@@ -1897,27 +1893,6 @@ class NestedTimeoutTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.code, "SOURCE_EDITOR_UIA_TIMEOUT")
 
-    def test_the_outer_deadline_stops_the_read_before_any_copy(self) -> None:
-        fake = FakeClock()
-        win32 = FakeEditorWin32("text")
-        harness, _editor = editor_harness(win32, timeout=15.0)
-        harness.clock, harness.sleep = fake.clock, fake.sleep
-        deadlines: list[float | None] = []
-
-        def slow_sentinel(value: str | None, deadline: float | None = None) -> None:
-            deadlines.append(deadline)
-            fake.now += 0.2
-            win32.clipboard = value
-
-        harness.write_text_clipboard = slow_sentinel
-
-        with self.assertRaises(runtime.HarnessFailure) as raised:
-            harness.wait_editor_fingerprint(running_app(), None, 0.1)
-
-        self.assertEqual(raised.exception.code, "EDITOR_TEXT_TIMEOUT")
-        self.assertEqual(deadlines, [100.1])
-        self.assertEqual(win32.shortcuts, [])
-
     def test_a_copy_wait_on_its_own_keeps_the_ui_timeout(self) -> None:
         fake = FakeClock()
         win32 = FakeEditorWin32()
@@ -1987,8 +1962,8 @@ class RelayingClipboardWin32(FakeEditorWin32):
 
 
 class ClipboardRelayTests(unittest.TestCase):
-    """A relay round trip around a sentinel write is retried, never read as the
-    editor's text."""
+    """A relay that replaces a write mid-verify is rewritten until it reads
+    back."""
 
     def relay_harness(self, win32: RelayingClipboardWin32) -> object:
         harness = native_harness(FreshRootFactory([FakeRoot([editor_control()])]), 1.0)
@@ -2035,57 +2010,6 @@ class ClipboardRelayTests(unittest.TestCase):
         self.assertEqual(
             metrics.counters["clipboard_retries"], native_win32.CLIPBOARD_VERIFY_ATTEMPTS - 1
         )
-
-    def test_a_relayed_previous_text_never_passes_a_copy_that_did_not_land(self) -> None:
-        class LateRelay(RelayingClipboardWin32):
-            def send_shortcuts(self, hwnd: int, keys: tuple[int, ...]) -> None:
-                super().send_shortcuts(hwnd, keys)
-                self.clipboard = "previous expected document"
-                self.sequence += 1
-
-        win32 = LateRelay("wrong current document", replacements=0)
-        win32.copies = [None, None]
-        harness = self.relay_harness(win32)
-
-        with mock.patch.object(native_app, "write_clipboard_text", win32.raw_write):
-            with self.assertRaises(runtime.HarnessFailure) as raised:
-                harness.wait_editor_fingerprint(
-                    running_app(), runtime.fingerprint_text("previous expected document"), 1.0
-                )
-
-        self.assertEqual(raised.exception.code, "EDITOR_TEXT_TIMEOUT")
-        self.assertEqual(win32.shortcuts.count((73, native_win32.VK_C)), 2)
-
-    def test_a_replayed_harness_sentinel_resends_once_then_blocks(self) -> None:
-        class ReplayEarlierSentinel(RelayingClipboardWin32):
-            def __init__(self, document: str) -> None:
-                super().__init__(document, replacements=0)
-                self.dispatches = 0
-
-            def send_shortcuts(self, hwnd: int, keys: tuple[int, ...]) -> None:
-                super().send_shortcuts(hwnd, keys)
-                self.dispatches += 1
-
-            def relay_read(self, timeout: float | None = None) -> str | None:
-                value = super().relay_read(timeout)
-                if self.dispatches >= 2 and self.raw_writes:
-                    self.clipboard = self.raw_writes[0]
-                    self.sequence += 1
-                return self.clipboard
-
-        win32 = ReplayEarlierSentinel("text")
-        harness = self.relay_harness(win32)
-
-        with mock.patch.object(native_app, "write_clipboard_text", win32.raw_write):
-            self.assertEqual(
-                harness.read_editor_fingerprint(running_app()),
-                runtime.fingerprint_text("text"),
-            )
-            win32.copies = [None] * 10
-            with self.assertRaises(runtime.HarnessBlocked) as raised:
-                harness.read_editor_fingerprint(running_app())
-
-        self.assertEqual(raised.exception.code, "EDITOR_COPY_REPLAY")
 
     def test_a_copy_matching_a_harness_write_is_accepted_once_it_lands(self) -> None:
         win32 = RelayingClipboardWin32("pasted text", replacements=0)

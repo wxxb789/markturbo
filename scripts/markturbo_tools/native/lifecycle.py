@@ -43,6 +43,7 @@ from .runtime import (
     write_evidence,
 )
 from .win32 import (
+    CLIPBOARD_SNAPSHOT_UNKNOWN,
     WTS_ACTIVE,
     Win32,
     clipboard_sequence_number,
@@ -182,9 +183,12 @@ class NativeSession:
                 win32, parent = _preflight(exe, expected_hash, scratch)
                 win32.keep_display_awake()
                 self._awake = win32
-                self._clipboard = read_clipboard_text_settled(
+                snapshot = read_clipboard_text_settled(
                     read_clipboard_text, sequence=clipboard_sequence_number
                 )
+                if snapshot is CLIPBOARD_SNAPSHOT_UNKNOWN:
+                    raise HarnessBlocked("CLIPBOARD_SNAPSHOT_UNKNOWN")
+                self._clipboard = snapshot
                 self._clipboard_saved = True
                 self._preflight_result = (win32, parent)
             except Exception as error:

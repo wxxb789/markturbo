@@ -1156,8 +1156,6 @@ def _wait_clipboard_settled(
     sleep: Callable[[float], None],
     deadline: float,
 ) -> bool:
-    # The Remote Desktop clipboard relay round-trips content after every
-    # change: trust a read only once the change count has stopped moving.
     if clock() >= deadline:
         return False
     last = sequence()
@@ -1234,22 +1232,17 @@ def write_clipboard_text_verified(
     *,
     clock: Callable[[], float] = time.perf_counter,
     sleep: Callable[[float], None] = time.sleep,
-    deadline: float | None = None,
 ) -> int:
     """Write `value` and read it back until it holds; the number of rewrites.
 
     One deadline bounds the whole verify: every write, settle and read-back
     consumes its remaining time, and a matching read that lands at or past the
-    deadline is not a success. `deadline` caps the budget from the caller (an
-    editor read's outer wait); an unsettled change count is a failed attempt,
+    deadline is not a success. An unsettled change count is a failed attempt,
     never the value a relay happened to expose mid-round. A value still unread
     after the attempt and time budgets blocks the run with the content-free
     `CLIPBOARD_TEXT_READ_FAILED`.
     """
-    if deadline is None:
-        deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
-    else:
-        deadline = min(deadline, clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS)
+    deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
     for attempt in range(CLIPBOARD_VERIFY_ATTEMPTS):
         if attempt:
             count("clipboard_retries")
@@ -1273,22 +1266,32 @@ def write_clipboard_text_verified(
     raise HarnessBlocked("CLIPBOARD_TEXT_READ_FAILED")
 
 
+class ClipboardSnapshotUnknown:
+    """A snapshot whose change count never settled: its text is unknown, not
+    empty."""
+
+
+CLIPBOARD_SNAPSHOT_UNKNOWN = ClipboardSnapshotUnknown()
+
+
 def read_clipboard_text_settled(
     read: Callable[[float], str | None],
     *,
     sequence: Callable[[], int] = clipboard_sequence_number,
     clock: Callable[[], float] = time.perf_counter,
     sleep: Callable[[float], None] = time.sleep,
-) -> str | None:
+) -> str | None | ClipboardSnapshotUnknown:
     """The clipboard's text once its change count settles; None for no text.
 
     The session's start-of-run save reads through this: a relay mid-round can
     show an empty clipboard, so an empty read is retried the same way, and a
     clipboard that truly holds no text is not an error. An unsettled change
     count is a failed attempt that reads nothing, so the snapshot never keeps
-    the relay's intermediate text.
+    the relay's intermediate text; a budget with no settled read at all is
+    `CLIPBOARD_SNAPSHOT_UNKNOWN`, never an empty clipboard.
     """
     deadline = clock() + CLIPBOARD_VERIFY_TIMEOUT_SECONDS
+    read_once = False
     for _ in range(CLIPBOARD_VERIFY_ATTEMPTS):
         if not _wait_clipboard_settled(
             sequence, clock, sleep, min(deadline, clock() + CLIPBOARD_SETTLE_TIMEOUT_SECONDS)
@@ -1298,11 +1301,12 @@ def read_clipboard_text_settled(
         if remaining <= 0.0:
             break
         value = read(remaining)
+        read_once = True
         if value is not None:
             return value
         if clock() >= deadline:
             break
-    return None
+    return None if read_once else CLIPBOARD_SNAPSHOT_UNKNOWN
 
 
 _CLIPBOARD_SENTINEL_COUNTER = itertools.count(1)

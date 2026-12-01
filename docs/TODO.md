@@ -134,6 +134,12 @@
   app-side, content-free write-cause marker in test builds naming which action
   wrote the bytes.
 
+- [ ] **Native editor read-back residual (PR #101 review)** — Editor read-back
+  trusts any non-sentinel clipboard text. A Remote Desktop clipboard relay
+  that replays an earlier value after the sentinel can pass the exact-bytes
+  check when the Ctrl+C did not land. Fix direction: read the editor text
+  through an app-side, content-free test hook instead of the clipboard.
+
 - [ ] **nextest gate follow-ups (PR #75 review, P3)**:
   - `.config/nextest.toml` is not in the PR workflow's `rust` path filter, so a PR that changes only the nextest
     config skips the jobs that use it.

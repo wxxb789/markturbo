@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import hashlib
 import io
+import itertools
 import json
 import shutil
 import subprocess
@@ -740,6 +741,34 @@ class NativeSessionTests(unittest.TestCase):
         self.assertEqual((code, reason), (0, "ALL_REQUIRED_CASES"))
         self.assertEqual(fake.events.count("save-clipboard"), 2)
         self.assertIn(("restore-clipboard", "user clipboard"), fake.events)
+
+    def test_a_snapshot_that_never_settles_blocks_before_any_case(self) -> None:
+        fake = SessionFake()
+        moves = itertools.count()
+
+        with tempfile.TemporaryDirectory() as temporary, fake.patches():
+            exe = Path(temporary) / "markturbo.exe"
+            exe.write_bytes(b"test executable")
+            with (
+                mock.patch.object(
+                    native_lifecycle, "clipboard_sequence_number", lambda: next(moves)
+                ),
+                mock.patch.object(native_win32, "CLIPBOARD_SETTLE_SECONDS", 0.005),
+                mock.patch.object(native_win32, "CLIPBOARD_SETTLE_TIMEOUT_SECONDS", 0.01),
+                mock.patch.object(native_win32, "CLIPBOARD_SETTLE_POLL_SECONDS", 0.002),
+                mock.patch.object(native_win32, "CLIPBOARD_VERIFY_TIMEOUT_SECONDS", 0.05),
+            ):
+                code, value, reason = native_lifecycle.run_native_acceptance(
+                    synthetic_args(exe),
+                    synthetic_plan(({}, {}, {}), preflight=native_lifecycle.preflight),
+                )
+
+        self.assertEqual(
+            (code, value["status"], reason), (2, "BLOCKED", "CLIPBOARD_SNAPSHOT_UNKNOWN")
+        )
+        self.assertEqual(value["cases"][0]["reason_code"], "CLIPBOARD_SNAPSHOT_UNKNOWN")
+        self.assertEqual(fake.events, ["preflight", "awake", "sleep"])
+        self.assertEqual(fake.clipboard, "user clipboard")
 
     def test_a_suite_preflights_copies_and_saves_the_clipboard_once(self) -> None:
         fake = SessionFake()
