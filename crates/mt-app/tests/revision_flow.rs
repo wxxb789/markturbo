@@ -79,12 +79,16 @@ fn cancelling_revision_stops_the_pending_request_and_restores_review() {
         .expect("the clarification question");
     app.type_text("id:review-answer-input", answer)
         .expect("answer the clarification question");
-    assert_eq!(
-        app.screen()
-            .input_text("id:review-answer-input")
-            .expect("read the answer before submission")
-            .as_deref(),
-        Some(answer)
+    support::wait_for_marker(
+        &mut app,
+        "the typed answer before submission",
+        Duration::from_secs(5),
+        |screen| {
+            screen
+                .input_text("id:review-answer-input")
+                .expect("read the answer before submission")
+                == Some(answer)
+        },
     );
     app.press("id:review-answer-submit")
         .expect("submit the answer");
@@ -132,6 +136,17 @@ fn cancelling_revision_stops_the_pending_request_and_restores_review() {
         .map(str::to_owned);
     app.press(&format!("label:{question}"))
         .expect("reopen the answered question");
+    support::wait_for_marker(
+        &mut app,
+        "the reopened question's restored answer",
+        Duration::from_secs(5),
+        |screen| {
+            screen
+                .input_text("id:review-answer-input")
+                .expect("read the restored clarification answer")
+                == Some(answer)
+        },
+    );
     let restored_answer = app
         .screen()
         .input_text("id:review-answer-input")
@@ -677,6 +692,12 @@ fn rejecting_every_hunk_then_done_keeps_the_exact_bytes() {
     let store = config.path().join("data/usage.json");
     let finalized = std::fs::read(&store).expect("finalized usage aggregate");
     app.press_key("ctrl+enter").expect("Ctrl+Enter again");
+    support::wait_for_marker(
+        &mut app,
+        "the second Ctrl+Enter to leave the buffer and the clean mark as they were",
+        Duration::from_secs(5),
+        |screen| screen.shows(&bytes) && screen.shows("Dirty: false"),
+    );
     assert_eq!(std::fs::read(&store).unwrap(), finalized);
     assert!(app.shows(&bytes) && app.shows("Dirty: false"));
     assert_eq!(std::fs::read(&document).unwrap(), source.as_bytes());
@@ -755,10 +776,11 @@ fn copy_exports_only_the_approved_result_and_saves_nothing() {
     // Nothing accepted yet: the approved result is the reviewed text.
     app.set_clipboard(None);
     app.press("id:revision-copy").expect("press Copy");
-    assert_eq!(
-        app.screen().clipboard(),
-        Some(source),
-        "nothing approved yet: the reviewed text"
+    support::wait_for_marker(
+        &mut app,
+        "nothing approved yet: the reviewed text",
+        Duration::from_secs(5),
+        |screen| screen.clipboard() == Some(source),
     );
     assert!(
         app.shows("Dirty: false"),
@@ -773,10 +795,11 @@ fn copy_exports_only_the_approved_result_and_saves_nothing() {
     app.wait_for("text:Dirty: true").expect("the tab is dirty");
     app.set_clipboard(None);
     app.press("id:revision-copy").expect("press Copy");
-    assert_eq!(
-        app.screen().clipboard(),
-        Some("Revised\nUnchanged\n"),
-        "the approved result exactly: the accepted change, not the undecided one"
+    support::wait_for_marker(
+        &mut app,
+        "the approved result exactly: the accepted change, not the undecided one",
+        Duration::from_secs(5),
+        |screen| screen.clipboard() == Some("Revised\nUnchanged\n"),
     );
     assert!(
         buffer_shows(&app, "Revised\nUnchanged\n") && app.shows("1 of 2 decided"),
@@ -1081,14 +1104,21 @@ fn a_prepared_review_keeps_an_in_flight_revision_until_it_is_sent() {
     app.wait_for_within("text:Hunks: 2", Duration::from_secs(20))
         .expect("the late answer's hunks landed on the reviewed tab");
     app.press("text:Open other").expect("back to the other tab");
-    assert!(
-        app.shows("Hunks: 0") && app.shows("Busy: false"),
-        "a background tab's answer never replaces the shown tab: {:?}",
-        app.screen().texts()
-    );
+    app.wait_for("text:Active: 2")
+        .expect("the other tab is shown");
+    app.wait_for("text:Hunks: 0")
+        .expect("a background tab's answer never replaces the shown tab");
+    app.wait_for("text:Busy: false")
+        .expect("a background tab's answer never replaces the shown tab");
     app.press("text:Approve first hunk")
         .expect("try to accept the other tab's hunk");
     let both = format!("[{source}][{other_source}]");
+    support::wait_for_marker(
+        &mut app,
+        "the other tab's inert approve",
+        Duration::from_secs(5),
+        |screen| screen.matches(&format!("text:{both}")).unwrap_or(false),
+    );
     assert!(
         app.screen()
             .matches(&format!("text:{both}"))
@@ -1196,6 +1226,8 @@ fn a_prepared_revision_lands_on_the_tab_that_prepared_it() {
     app.wait_for("text:Active: 2").expect("B is active");
     app.press("text:Send Revision")
         .expect("send the prepared Revision");
+    app.wait_for("text:Busy elsewhere: true")
+        .expect("the sent request runs on the other tab");
     assert!(
         app.shows("Busy: false") && app.shows("Hunks: 0"),
         "the sent request belongs to A, not B: {:?}",
@@ -1290,6 +1322,12 @@ fn revision_keys_are_inert_under_a_translation_card() {
 
     // `A` is the card's to ignore: no decision, no buffer write.
     app.press_key("a").expect("press A under the card");
+    support::wait_for_marker(
+        &mut app,
+        "the Translation card to hold the keyboard",
+        Duration::from_secs(5),
+        |screen| screen.matches("id:consent-card").unwrap_or(false),
+    );
     assert!(
         app.shows("0 of 2 decided"),
         "A decided under the Translation card: {:?}",
@@ -1392,6 +1430,17 @@ fn a_decision_survives_the_cancel_of_a_later_review() {
     app.wait_for("text:1 of 2 decided")
         .expect("the decision survived the cancel");
     app.press_key("a").expect("type in the editor");
+    support::wait_for_marker(
+        &mut app,
+        "the character to reach the source editor",
+        Duration::from_secs(5),
+        |screen| {
+            screen
+                .input_text("label:Markdown source")
+                .expect("read the buffer")
+                .is_some_and(|text| text.contains('a') && text != "Revised\nUnchanged\n")
+        },
+    );
     assert!(
         app.shows("1 of 2 decided"),
         "`a` decided a hunk: {:?}",

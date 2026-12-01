@@ -134,13 +134,16 @@ fn escape_closes_context_from_the_editor_and_from_the_field() {
     app.wait_for_gone("id:context-field", Duration::from_secs(5))
         .expect("Escape closes the Context field");
     app.press_key("z").expect("type after the close");
-    assert!(
-        app.screen()
-            .input_text(EDITOR)
-            .expect("read the editor")
-            .is_some_and(|text| text.contains('z')),
-        "Escape left the keyboard off the editor: {:?}",
-        app.screen().input_text(EDITOR)
+    support::wait_for_marker(
+        &mut app,
+        "Escape left the keyboard off the editor",
+        Duration::from_secs(5),
+        |screen| {
+            screen
+                .input_text(EDITOR)
+                .expect("read the editor")
+                .is_some_and(|text| text.contains('z'))
+        },
     );
 
     // Focus inside the field: a field control takes it, and Escape still
@@ -217,6 +220,12 @@ fn an_editor_selection_collapses_before_escape_cancels_a_translation() {
     app.type_text(EDITOR, "").expect("focus the editor");
     app.press_key("mod+a").expect("select all");
     app.press_key("escape").expect("the editor's Escape");
+    support::wait_for_marker(
+        &mut app,
+        "the editor's Escape to leave the request waiting",
+        Duration::from_secs(5),
+        |screen| screen.shows("Waiting for model request approval…"),
+    );
     assert!(
         app.shows("Waiting for model request approval…"),
         "the selection's Escape cancelled the translation: {:?}",

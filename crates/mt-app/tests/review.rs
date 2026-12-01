@@ -591,6 +591,12 @@ fn a_late_review_result_leaves_the_card_its_focus() {
     // The card kept the keyboard: a character never reaches the answer field
     // behind it...
     app.press_key("x").expect("type under the card");
+    support::wait_for_marker(
+        &mut app,
+        "the card to hold the keyboard",
+        Duration::from_secs(5),
+        |screen| screen.matches("id:consent-card").unwrap_or(false),
+    );
     let answer = app
         .screen()
         .input_text("id:review-answer-input")

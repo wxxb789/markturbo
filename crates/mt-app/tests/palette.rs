@@ -99,6 +99,12 @@ fn an_open_title_menu_keeps_the_keyboard_from_a_finishing_load() {
     app.settle();
 
     app.press_key("x").expect("type at the open menu");
+    support::wait_for_marker(
+        &mut app,
+        "the keystroke at the open menu",
+        Duration::from_secs(5),
+        |screen| screen.matches("id:title-menu").unwrap_or(false),
+    );
     assert!(
         app.screen()
             .input_text("label:Markdown source")

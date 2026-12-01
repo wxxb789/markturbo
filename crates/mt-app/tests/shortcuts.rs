@@ -242,6 +242,12 @@ fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
 
     // `Ctrl+,` is inert too: Settings never opens under the card.
     app.press_key("ctrl+,").expect("the settings shortcut");
+    support::wait_for_marker(
+        &mut app,
+        "the card to hold the settings shortcut",
+        Duration::from_secs(5),
+        |screen| screen.matches("id:consent-card").unwrap_or(false),
+    );
     assert_eq!(
         app.screen().matches("id:settings-page"),
         Ok(false),
@@ -256,12 +262,24 @@ fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
     // The platform has file dialogs: a request would be recorded.
     app.on_pick_paths(Vec::new()).expect("file dialogs");
     app.press_key("ctrl+o").expect("the folder shortcut");
+    support::wait_for_marker(
+        &mut app,
+        "the card to hold the folder shortcut",
+        Duration::from_secs(5),
+        |screen| screen.matches("id:consent-card").unwrap_or(false),
+    );
     assert!(
         app.screen().file_requests().is_empty(),
         "the folder picker opened during the charge: {:?}",
         app.screen().file_requests()
     );
     app.press_key("ctrl+w").expect("the tab-close shortcut");
+    support::wait_for_marker(
+        &mut app,
+        "the card to hold the tab-close shortcut",
+        Duration::from_secs(5),
+        |screen| screen.matches("id:consent-card").unwrap_or(false),
+    );
     assert_eq!(
         app.screen().matches("id:title-file"),
         Ok(true),
@@ -355,6 +373,7 @@ fn the_title_row_reads_review_settings_and_a_menu_of_shortcuts() {
         .expect("the panel dismounts after the exit");
 
     app.press("id:title-settings").expect("open the menu");
+    app.wait_for("id:title-menu").expect("the menu is open");
     assert_eq!(
         app.screen()
             .accessibility_state("id:title-settings")
@@ -415,12 +434,16 @@ fn the_title_row_reads_review_settings_and_a_menu_of_shortcuts() {
     app.press("id:title-file")
         .expect("open Context and return focus to the editor");
     app.press_key("z").expect("type into the editor");
-    assert!(
-        app.screen().texts().iter().any(|text| {
-            text.contains("Original") && (text.contains("zOriginal") || text.contains("Originalz"))
-        }),
-        "the editor received the character after the title-file press: {:?}",
-        app.screen().texts()
+    support::wait_for_marker(
+        &mut app,
+        "the editor received the character after the title-file press",
+        Duration::from_secs(5),
+        |screen| {
+            screen.texts().iter().any(|text| {
+                text.contains("Original")
+                    && (text.contains("zOriginal") || text.contains("Originalz"))
+            })
+        },
     );
 }
 
