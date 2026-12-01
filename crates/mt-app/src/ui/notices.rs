@@ -1590,6 +1590,7 @@ fn more_lines_text(hidden: usize, language: Language) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::test_support::press_and_catch_up;
     use std::{
         cell::Cell,
         sync::mpsc,
@@ -1673,24 +1674,6 @@ mod tests {
             .child(status_line(state, Language::English, presence))
     }
 
-    fn press_without_settling(app: &mut Headless, selector: &str) {
-        let id = app.screen().press_target(selector).unwrap().unwrap();
-        let (sent, received) = mpsc::channel();
-        {
-            let engine = app.engine().control();
-            engine.dispatch_event(
-                id,
-                nsh_core::EventKind::Press,
-                nsh_core::EventPayload::Press(Default::default()),
-            );
-            engine.flush(move |_| {
-                let _ = sent.send(());
-            });
-        }
-        received.recv_timeout(Duration::from_secs(5)).unwrap();
-        app.catch_up();
-    }
-
     fn set_reduced_motion_without_settling(app: &mut Headless, reduced: bool) {
         let environment = Environment {
             window: nsh_core::Size::new(Points(400.0), Points(120.0)),
@@ -1729,7 +1712,7 @@ mod tests {
     }
 
     fn status_opacity(app: &mut Headless, samples: &mpsc::Receiver<f32>) -> f32 {
-        press_without_settling(app, "id:status-opacity-read");
+        press_and_catch_up(app, "id:status-opacity-read");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             app.catch_up();
@@ -1745,7 +1728,7 @@ mod tests {
     fn a_new_status_takes_over_during_the_previous_exit() {
         let (sent, samples) = mpsc::channel();
         let mut app = status_app(sent);
-        press_without_settling(&mut app, "id:status-start");
+        press_and_catch_up(&mut app, "id:status-start");
         assert!(app.screen().shows("First status"));
         app.next_frame(Duration::from_millis(16))
             .expect("start the status timers");
@@ -1761,7 +1744,7 @@ mod tests {
             "the old status must be partway through its exit, got {old_opacity}"
         );
 
-        press_without_settling(&mut app, "id:status-takeover");
+        press_and_catch_up(&mut app, "id:status-takeover");
         assert!(app.screen().shows("Second status"));
 
         app.wait(Duration::from_millis(motion::ENTER_MS as u64 + 16))
@@ -1784,10 +1767,10 @@ mod tests {
     fn a_held_status_stays_opaque_after_the_previous_hold_expires() {
         let (sent, samples) = mpsc::channel();
         let mut app = status_app(sent);
-        press_without_settling(&mut app, "id:status-start");
+        press_and_catch_up(&mut app, "id:status-start");
         app.wait(Duration::from_millis(motion::ENTER_MS as u64 + 16))
             .expect("advance into the first status hold");
-        press_without_settling(&mut app, "id:status-takeover");
+        press_and_catch_up(&mut app, "id:status-takeover");
 
         app.wait(Duration::from_millis(motion::STATUS_HOLD_MS))
             .expect("cross the old hold deadline");
@@ -1804,7 +1787,7 @@ mod tests {
     fn reduced_motion_does_not_restart_a_fading_status() {
         let (sent, samples) = mpsc::channel();
         let mut app = status_app(sent);
-        press_without_settling(&mut app, "id:status-start");
+        press_and_catch_up(&mut app, "id:status-start");
         assert!(app.screen().shows("First status"));
         app.next_frame(Duration::from_millis(16))
             .expect("start the status timers");
@@ -1841,7 +1824,7 @@ mod tests {
     fn reduced_motion_mid_exit_caps_a_long_remaining_fade() {
         let (sent, samples) = mpsc::channel();
         let mut app = status_app(sent);
-        press_without_settling(&mut app, "id:status-start");
+        press_and_catch_up(&mut app, "id:status-start");
         app.next_frame(Duration::from_millis(16))
             .expect("start the status timers");
         app.wait(Duration::from_millis(
@@ -1882,7 +1865,7 @@ mod tests {
         app.observe(move |_, batch| {
             let _ = sent.send(batch.items.clone());
         });
-        press_without_settling(&mut app, "id:status-start");
+        press_and_catch_up(&mut app, "id:status-start");
         app.wait(Duration::from_millis(64))
             .expect("advance partway through the status entry");
         let entry: Vec<_> = batches.try_iter().flatten().collect();
@@ -1981,7 +1964,7 @@ mod tests {
             let _ = batches_sent.send(batch.items.clone());
         });
 
-        press_without_settling(&mut app, "id:status-start");
+        press_and_catch_up(&mut app, "id:status-start");
         app.next_frame(Duration::from_millis(16))
             .expect("start the status timers");
         let opacity_node = batches
@@ -2038,7 +2021,7 @@ mod tests {
         .expect("start the status-clear probe");
         app.wait_for("id:status-clear-trigger")
             .expect("the status-clear control");
-        press_without_settling(&mut app, "id:status-clear-trigger");
+        press_and_catch_up(&mut app, "id:status-clear-trigger");
         assert!(
             app.screen().shows("Second status"),
             "an old clear must not remove a newer notice, even when its text repeats"

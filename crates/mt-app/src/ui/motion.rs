@@ -346,32 +346,155 @@ impl Default for Heat {
 mod tests {
     use super::*;
 
+    /// One concrete duration or curve in a UI source file: motion.rs owns the
+    /// tokens, so a literal at the call site is what this guard catches.
+    fn motion_offenses(source: &str) -> Vec<String> {
+        use syn::parse::Parser;
+        use syn::visit::Visit;
+
+        struct Scan(Vec<String>);
+        impl<'ast> Visit<'ast> for Scan {
+            fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+                if call.method == "duration" && call.args.first().is_some_and(starts_with_number) {
+                    self.0
+                        .push("a `duration` call with a literal argument".to_owned());
+                }
+                syn::visit::visit_expr_method_call(self, call);
+            }
+            fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+                if let syn::Expr::Path(callee) = &*call.func
+                    && is_bezier(&callee.path)
+                {
+                    self.0
+                        .push("an `Easing::Bezier` curve built from literals".to_owned());
+                }
+                syn::visit::visit_expr_call(self, call);
+            }
+            fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+                // A payload that parses as expressions is visited; a
+                // `macro_rules!` body, an attribute's token stream and a macro
+                // DSL that does not are out of reach.
+                if let Ok(expressions) =
+                    syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+                        .parse2(mac.tokens.clone())
+                {
+                    for expression in &expressions {
+                        self.visit_expr(expression);
+                    }
+                }
+                syn::visit::visit_macro(self, mac);
+            }
+        }
+
+        /// A number written out at the start of the expression, through
+        /// parentheses, a leading minus, a cast, a leftmost operand or a
+        /// receiver, as the text scan it replaces read a leading digit.
+        fn starts_with_number(expr: &syn::Expr) -> bool {
+            match expr {
+                syn::Expr::Lit(lit) => matches!(lit.lit, syn::Lit::Int(_) | syn::Lit::Float(_)),
+                syn::Expr::Paren(paren) => starts_with_number(&paren.expr),
+                syn::Expr::Group(group) => starts_with_number(&group.expr),
+                syn::Expr::Unary(unary) => {
+                    matches!(unary.op, syn::UnOp::Neg(_)) && starts_with_number(&unary.expr)
+                }
+                syn::Expr::Binary(binary) => starts_with_number(&binary.left),
+                syn::Expr::Cast(cast) => starts_with_number(&cast.expr),
+                syn::Expr::MethodCall(call) => starts_with_number(&call.receiver),
+                syn::Expr::Field(field) => starts_with_number(&field.base),
+                _ => false,
+            }
+        }
+
+        /// The `Easing::Bezier` constructor, however its path is qualified.
+        fn is_bezier(path: &syn::Path) -> bool {
+            let mut tail = path.segments.iter().rev();
+            matches!(
+                (tail.next(), tail.next()),
+                (Some(bezier), Some(easing))
+                    if bezier.ident == "Bezier" && easing.ident == "Easing"
+            )
+        }
+
+        let file = syn::parse_file(source).expect("the UI source parses");
+        let mut scan = Scan(Vec::new());
+        scan.visit_file(&file);
+        scan.0
+    }
+
+    /// The UI's durations and curves come from motion.rs's tokens, not from
+    /// literals at the call sites. The scan reads expressions, not spelling: a
+    /// comment or a string with the same words is not a call.
     #[test]
     fn ui_durations_and_beziers_are_tokenized() {
-        fn scan(dir: &std::path::Path) {
+        fn scan(dir: &std::path::Path, offenses: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    scan(&path);
+                    scan(&path, offenses);
                 } else if path.file_name().unwrap() != "motion.rs"
                     && path.extension().is_some_and(|ext| ext == "rs")
                 {
                     let source = std::fs::read_to_string(&path).unwrap();
-                    let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
-                    let numeric_duration = compact.split(".duration(").skip(1).any(|arg| {
-                        arg.trim_start_matches(['-', '+', '('])
-                            .starts_with(|c: char| c.is_ascii_digit())
-                    });
-                    assert!(
-                        !numeric_duration && !compact.contains("Easing::Bezier("),
-                        "move the duration or curve in {} to motion.rs",
-                        path.display()
-                    );
+                    for offense in motion_offenses(&source) {
+                        offenses.push(format!("{offense} in {}", path.display()));
+                    }
                 }
             }
         }
 
-        scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui"));
+        let mut offenses = Vec::new();
+        scan(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui"),
+            &mut offenses,
+        );
+        assert!(
+            offenses.is_empty(),
+            "move the durations and curves in these files to motion.rs: {offenses:#?}"
+        );
+    }
+
+    /// The scan's own control: it must see a call however it is spaced, and
+    /// must not see a comment or a string that only reads like one.
+    #[test]
+    fn the_motion_scan_reads_tokens_not_spelling() {
+        let comment = "// .duration(300.0) Easing::Bezier(0.2, 1.0, 0.3, 1.0)\nfn f() {}\n";
+        let string = "fn f() { let _ = \".duration(300.0)\"; }\n";
+        assert!(
+            motion_offenses(comment).is_empty(),
+            "a comment is not a call"
+        );
+        assert!(motion_offenses(string).is_empty(), "a string is not a call");
+
+        let spaced = "fn f() { let ms = rate . duration ( -300.0 ); }\n";
+        let bezier = "fn f() { let e = nsh::easing :: Easing :: Bezier (0.2, 1.0, 0.3, 1.0); }\n";
+        let product = "fn f() { let ms = rate.duration(300.0 * scale); }\n";
+        let payload = "fn f() { let v = vec![rate.duration(300.0)]; }\n";
+        let receiver = "fn f() { let ms = rate.duration(300.0f32.min(cap)); }\n";
+        assert_eq!(
+            motion_offenses(spaced).len(),
+            1,
+            "a spaced call is still a call"
+        );
+        assert_eq!(
+            motion_offenses(bezier).len(),
+            1,
+            "a qualified curve is still a curve"
+        );
+        assert_eq!(
+            motion_offenses(product).len(),
+            1,
+            "a literal that leads a product is still a literal"
+        );
+        assert_eq!(
+            motion_offenses(payload).len(),
+            1,
+            "a call in a macro payload is still a call"
+        );
+        assert_eq!(
+            motion_offenses(receiver).len(),
+            1,
+            "a literal that leads a receiver is still a literal"
+        );
     }
 
     #[test]
