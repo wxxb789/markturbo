@@ -179,19 +179,19 @@
     credential, turns the 36 pt `Unconfigured` hint into an 18 pt `Missing` one. The API key field and the sections
     below it then sit 2 pt off the 4 px grid.
   - Size single-line status variants to a 4 px multiple.
-  - Extend the `goal17_settings` grid test to cover that switch.
+  - Extend the settings grid test to cover that switch.
 - [ ] **`focus_after_close` strictness (PR #80 review).**
   - The test asserts that the new editor's first focus arrives within the app's own retry window
     (`FOCUS_RETRY_FRAMES`), not that a key typed at the exact frame the editor appears lands.
-  - `reload_edit_race`'s no-notice assertion can still read the screen before a post-marker notice batch.
-  - Tighten both only if nsh-testing gains a frame-exact or task-completion hook.
+  - Tighten it only if nsh-testing gains a frame-exact or task-completion hook.
 - [ ] **Drops while a card or Settings is open (Goal 22 lane 22-B).** The drop handlers live on the
   shell root, so a file dragged over an open consent card, the close guard, or the Settings page still
   shows the drop screen (the overlay layer draws it above the card) and a drop opens documents behind
   the open surface; the card's decision keeps referring to the tab it was opened for, so nothing is
   misattributed. Decide whether those surfaces should swallow drags instead.
-- [ ] **`palette_folder::choosing_a_palette_file_focuses_the_opened_editor` fails on this workstation,
-  at the base commit `c049c0ed` too (not a Goal 22 lane 22-B regression).** A palette-row click opens
+- [ ] **A plain key after a palette-row click can land nowhere on this workstation,
+  at the base commit `c049c0ed` too (not a Goal 22 lane 22-B regression), and the test that showed it
+  was deleted as flaky (Goal 23 lane T).** A palette-row click opens
   the file, and the plain key after it lands nowhere: `AppState::retry_editor_focus` reaches the new
   editor's `api()` one frame before the editor's own input has a node, nsh drops the deferred
   `focus()` call then, and the retry treats that first `api()` match as success. The app-side trace

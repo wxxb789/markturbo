@@ -8,10 +8,9 @@
 //! headless backend delivers those on `Os::Linux`, as the Windows host does
 //! for a focused custom view.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
+use mt_core::test_support::loopback::{CannedResponse, LoopbackEndpoint, serve};
 use nsh_core::{
     EventKind, EventPayload, KeyEvent,
     element::{Idiom, Os, SharedString},
@@ -28,7 +27,10 @@ const EDITOR: &str = "label:Markdown source";
 /// no findings and a Revision of two changes; on the system's clock, or
 /// (`manual_clock`) on a manual one the test moves, under reduced motion. The
 /// temporary directories live as long as the returned guards.
-fn start(fixture: &support::AppFixture, manual_clock: bool) -> (Headless, tempfile::TempDir) {
+fn start(
+    fixture: &support::AppFixture,
+    manual_clock: bool,
+) -> (Headless, tempfile::TempDir, LoopbackEndpoint) {
     let review = serde_json::json!({
         "schema_version": "review-v1",
         "scope": {"kind": "document"},
@@ -66,23 +68,18 @@ fn start(fixture: &support::AppFixture, manual_clock: bool) -> (Headless, tempfi
         "question_coverage": []
     })
     .to_string();
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else {
-                return;
-            };
-            let body = read_http_body(&mut stream);
-            let request: serde_json::Value =
-                serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
-            if request["stream"].as_bool().unwrap_or(false) {
-                write_sse(&mut stream, &revision);
-            } else {
-                write_review_json(&mut stream, &review);
-            }
+    // The endpoint stays alive for the test: dropping it closes the request
+    // channel, and the fake then closes the connection before answering.
+    let provider = serve(16, move |_, request| {
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&request.body).unwrap_or(serde_json::Value::Null);
+        if parsed["stream"].as_bool().unwrap_or(false) {
+            CannedResponse::sse(revision_events(&revision))
+        } else {
+            CannedResponse::json(review_body(&review))
         }
     });
+    let base_url = provider.base_url().to_string();
     let directory = tempfile::tempdir().expect("document dir");
     let document = directory.path().join("plan.md");
     std::fs::write(&document, SOURCE).expect("write document");
@@ -110,7 +107,7 @@ fn start(fixture: &support::AppFixture, manual_clock: bool) -> (Headless, tempfi
     let mut app = fixture.start_with(start.open(&document));
     app.wait_for(EDITOR).expect("the source editor");
     app.settle();
-    (app, directory)
+    (app, directory, provider)
 }
 
 /// The keyboard focus into the source editor, as a click into it gives it:
@@ -220,7 +217,7 @@ fn ctrl_enter_reviews(app: &mut Headless, what: &str) {
 #[test]
 fn ctrl_enter_from_the_focused_editor_starts_review_after_every_refocus() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture, false);
+    let (mut app, _directory, _endpoint) = start(&fixture, false);
     focus_editor(&mut app);
     assert_eq!(editor_lines(&app), lines(SOURCE), "the document is loaded");
     assert!(!is_dirty(&app), "a focus edits nothing");
@@ -253,7 +250,7 @@ fn ctrl_enter_from_the_focused_editor_starts_review_after_every_refocus() {
 #[test]
 fn ctrl_enter_from_the_focused_editor_is_done_while_hunks_are_docked() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture, false);
+    let (mut app, _directory, _endpoint) = start(&fixture, false);
     app.press("id:title-review").expect("start review");
     app.wait_for("id:consent-card").expect("review disclosure");
     support::hold_send(&mut app);
@@ -330,7 +327,7 @@ fn a_held_ctrl_enter_on_the_card_charges_the_consent_hold() {
     // A manual clock: the charge completes only as far as the test moves it.
     // The card holds the keyboard focus, as it does when the editor's
     // `Ctrl+Enter` opened it, so the raw key events reach its handlers.
-    let (mut app, _directory) = start(&fixture, true);
+    let (mut app, _directory, _endpoint) = start(&fixture, true);
     app.press("id:title-review").expect("start review");
     app.wait_for("id:consent-card").expect("review disclosure");
 
@@ -352,7 +349,7 @@ fn a_held_ctrl_enter_on_the_card_charges_the_consent_hold() {
 #[test]
 fn a_ctrl_enter_tap_on_the_card_sends_nothing() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture, true);
+    let (mut app, _directory, _endpoint) = start(&fixture, true);
     app.press("id:title-review").expect("start review");
     app.wait_for("id:consent-card").expect("review disclosure");
 
@@ -378,7 +375,7 @@ fn a_ctrl_enter_tap_on_the_card_sends_nothing() {
 #[test]
 fn a_ctrl_release_and_repress_mid_hold_on_the_card_sends_nothing() {
     let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture, true);
+    let (mut app, _directory, _endpoint) = start(&fixture, true);
     app.press("id:title-review").expect("start review");
     app.wait_for("id:consent-card").expect("review disclosure");
 
@@ -401,31 +398,9 @@ fn a_ctrl_release_and_repress_mid_hold_on_the_card_sends_nothing() {
     assert!(app.shows("Send for review?"), "the card stayed up");
 }
 
-fn read_http_body(stream: &mut TcpStream) -> Vec<u8> {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("read timeout");
-    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-    let mut content_length = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read header");
-        if line == "\r\n" || line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().expect("content length");
-        }
-    }
-    let mut body = vec![0; content_length];
-    reader.read_exact(&mut body).expect("read body");
-    body
-}
-
-fn write_review_json(stream: &mut TcpStream, output: &str) {
-    let response = serde_json::json!({
+/// The chat-completion envelope around a Review's JSON.
+fn review_body(output: &str) -> String {
+    serde_json::json!({
         "id": "chatcmpl-review",
         "object": "chat.completion",
         "model": "review-model",
@@ -435,11 +410,11 @@ fn write_review_json(stream: &mut TcpStream, output: &str) {
             "finish_reason": "stop"
         }]
     })
-    .to_string();
-    write_response(stream, "application/json", response.as_bytes());
+    .to_string()
 }
 
-fn write_sse(stream: &mut TcpStream, output: &str) {
+/// The SSE stream around a Revision's JSON.
+fn revision_events(output: &str) -> String {
     let mut events = String::from("data: ");
     events.push_str(
         &serde_json::json!({
@@ -451,15 +426,5 @@ fn write_sse(stream: &mut TcpStream, output: &str) {
         .to_string(),
     );
     events.push_str("\n\ndata: [DONE]\n\n");
-    write_response(stream, "text/event-stream", events.as_bytes());
-}
-
-fn write_response(stream: &mut TcpStream, content_type: &str, body: &[u8]) {
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        body.len(),
-    );
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
+    events
 }

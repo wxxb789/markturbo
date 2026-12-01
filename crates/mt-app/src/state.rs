@@ -104,6 +104,14 @@ pub(crate) use view::FieldSurface;
 
 static FIRST_LAUNCH_CHECKED: AtomicBool = AtomicBool::new(false);
 
+/// Makes the next app in this process record its opted-in first launch
+/// again: the check is once per process, and one test binary links many
+/// apps.
+#[cfg(any(test, feature = "test-vault"))]
+pub(crate) fn reset_first_launch_check() {
+    FIRST_LAUNCH_CHECKED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[cfg(any(test, feature = "test-vault"))]
 static SUPERSEDED_SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -124,9 +132,11 @@ pub(crate) fn note_superseded_search() {
 static SUPERSEDED_TRANSLATIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// How many translation answers were dropped because their request was
-/// withdrawn while the model worked. A superseded answer writes nothing, so
-/// only this tells a test that the late answer actually came back.
+/// How many successful translation answers were dropped because their
+/// request was withdrawn while the model worked. A superseded answer writes
+/// nothing, so only this tells a test that the late answer actually came
+/// back; a failed one writes nothing whether or not the request was
+/// withdrawn and is not counted.
 #[cfg(any(test, feature = "test-vault"))]
 pub fn translation_superseded() -> usize {
     SUPERSEDED_TRANSLATIONS.load(Ordering::Acquire)
@@ -1356,7 +1366,7 @@ struct EditorAnchor {
 /// by line and column — the editor's own offset mapping would land it on
 /// another line when the text above it changed length — while a non-empty
 /// selection keeps the editor's own mapping, which the Selection review scope
-/// reads as it shows it (see `review_selection_stale`). The scroll offset is
+/// reads as it shows it (see `review.rs`'s stale-selection test). The scroll offset is
 /// restored first, and a caret the restored offset cannot show is revealed,
 /// so the caret line stays inside the viewport even when the new text wraps
 /// more rows above it.

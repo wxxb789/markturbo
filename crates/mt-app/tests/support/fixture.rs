@@ -3,13 +3,14 @@
 //! A test's app reads its config and data directories, its recovery lock
 //! namespace and the startup document from process-global variables, and
 //! tests in a binary run as threads of one process. The fixture owns those
-//! variables, the lock that serializes them and the temporary tree they
-//! point at; `Start` carries the engine choices a test used to make by hand.
+//! variables, the process-wide lock that serializes them
+//! ([`mt_app::test_env::lock`], one per test binary), the temporary tree
+//! they point at, and the variables' previous values, which the lock's drop
+//! restores; `Start` carries the engine choices a test used to make by hand.
 #![allow(dead_code)] // Each test binary uses a subset of these options.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use nsh_core::platform::{ColorScheme, Idiom, Os};
@@ -17,34 +18,26 @@ use nsh_core::time::Clock;
 use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::Headless;
 
-static APP_LOCK: Mutex<()> = Mutex::new(());
-
 /// One integration test's process-wide app state: the lock, the config tree
 /// and the environment every `AppState` reads at startup.
 pub struct AppFixture {
     config: tempfile::TempDir,
-    _lock: MutexGuard<'static, ()>,
+    _lock: mt_app::test_env::EnvLock,
 }
 
 impl AppFixture {
     /// Takes the process lock and points the app's config and data
     /// directories at a fresh tree; the fixture owns them until it drops.
     pub fn new() -> Self {
-        let lock = APP_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lock = mt_app::test_env::lock();
         let config = tempfile::tempdir().expect("config dir");
-        // SAFETY: the fixture holds the process lock for its whole life, so
-        // no other test in this binary reads the environment concurrently.
-        unsafe {
-            std::env::remove_var("MARKTURBO_OPEN");
-            std::env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-            std::env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-            std::env::set_var(
-                "MARKTURBO_TEST_LOCK_NAMESPACE",
-                std::process::id().to_string(),
-            );
-        }
+        mt_app::test_env::remove_var("MARKTURBO_OPEN");
+        mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
+        mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
+        mt_app::test_env::set_var(
+            "MARKTURBO_TEST_LOCK_NAMESPACE",
+            std::process::id().to_string(),
+        );
         Self {
             config,
             _lock: lock,
@@ -61,13 +54,11 @@ impl AppFixture {
 
     /// Sets one more process-global variable under the fixture's lock.
     pub fn set_var(&self, name: &str, value: impl AsRef<OsStr>) {
-        // SAFETY: the fixture holds the process lock.
-        unsafe { std::env::set_var(name, value) };
+        mt_app::test_env::set_var(name, value);
     }
 
     pub fn remove_var(&self, name: &str) {
-        // SAFETY: the fixture holds the process lock.
-        unsafe { std::env::remove_var(name) };
+        mt_app::test_env::remove_var(name);
     }
 
     pub fn start(&self) -> Headless {
@@ -189,13 +180,10 @@ impl Start {
         if let Some(clock) = self.clock.clone() {
             engine.clock = clock;
         }
-        // SAFETY: the fixture holds the process lock across the start.
-        unsafe {
-            if let Some(open) = &self.open {
-                std::env::set_var("MARKTURBO_OPEN", open);
-            } else if self.clear_open {
-                std::env::remove_var("MARKTURBO_OPEN");
-            }
+        if let Some(open) = &self.open {
+            mt_app::test_env::set_var("MARKTURBO_OPEN", open);
+        } else if self.clear_open {
+            mt_app::test_env::remove_var("MARKTURBO_OPEN");
         }
     }
 }
