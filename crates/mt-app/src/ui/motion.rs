@@ -374,7 +374,9 @@ mod tests {
                 // A payload that parses as expressions is visited; a
                 // `macro_rules!` body, an attribute's token stream and a macro
                 // DSL that does not are out of reach.
-                if let Ok(expressions) =
+                if let Ok(expression) = syn::parse_str::<syn::Expr>(&format!("[{}]", mac.tokens)) {
+                    self.visit_expr(&expression);
+                } else if let Ok(expressions) =
                     syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
                         .parse2(mac.tokens.clone())
                 {
@@ -465,34 +467,49 @@ mod tests {
         );
         assert!(motion_offenses(string).is_empty(), "a string is not a call");
 
+        let duration_offense = ["a `duration` call with a literal argument"];
+        let curve_offense = ["an `Easing::Bezier` curve built from literals"];
         let spaced = "fn f() { let ms = rate . duration ( -300.0 ); }\n";
         let bezier = "fn f() { let e = nsh::easing :: Easing :: Bezier (0.2, 1.0, 0.3, 1.0); }\n";
         let product = "fn f() { let ms = rate.duration(300.0 * scale); }\n";
         let payload = "fn f() { let v = vec![rate.duration(300.0)]; }\n";
+        let repeated = "fn f() { let v = vec![rate.duration(300.0); 2]; }\n";
+        let repeated_curve =
+            "fn f() { let v = vec![nsh::easing::Easing::Bezier(0.2, 1.0, 0.3, 1.0); 2]; }\n";
         let receiver = "fn f() { let ms = rate.duration(300.0f32.min(cap)); }\n";
         assert_eq!(
-            motion_offenses(spaced).len(),
-            1,
+            motion_offenses(spaced),
+            duration_offense,
             "a spaced call is still a call"
         );
         assert_eq!(
-            motion_offenses(bezier).len(),
-            1,
+            motion_offenses(bezier),
+            curve_offense,
             "a qualified curve is still a curve"
         );
         assert_eq!(
-            motion_offenses(product).len(),
-            1,
+            motion_offenses(product),
+            duration_offense,
             "a literal that leads a product is still a literal"
         );
         assert_eq!(
-            motion_offenses(payload).len(),
-            1,
+            motion_offenses(payload),
+            duration_offense,
             "a call in a macro payload is still a call"
         );
         assert_eq!(
-            motion_offenses(receiver).len(),
-            1,
+            motion_offenses(repeated),
+            duration_offense,
+            "a call repeated in a macro payload is still a call"
+        );
+        assert_eq!(
+            motion_offenses(repeated_curve),
+            curve_offense,
+            "a curve repeated in a macro payload is still a curve"
+        );
+        assert_eq!(
+            motion_offenses(receiver),
+            duration_offense,
             "a literal that leads a receiver is still a literal"
         );
     }
