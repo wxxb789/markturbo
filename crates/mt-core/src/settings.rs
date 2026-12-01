@@ -707,11 +707,50 @@ mod tests {
         assert_eq!(back, settings);
     }
 
+    /// Whether any key in the parsed document satisfies `predicate`, however
+    /// deep. Serialization checks walk the parsed document instead of scanning
+    /// its text, so a value that spells a field name cannot decide the answer.
+    fn keys_any(table: &toml::Table, predicate: &impl Fn(&str) -> bool) -> bool {
+        table
+            .iter()
+            .any(|(key, value)| predicate(key) || value_has_key(value, predicate))
+    }
+
+    fn value_has_key(value: &toml::Value, predicate: &impl Fn(&str) -> bool) -> bool {
+        match value {
+            toml::Value::Table(nested) => keys_any(nested, predicate),
+            toml::Value::Array(items) => items.iter().any(|item| value_has_key(item, predicate)),
+            _ => false,
+        }
+    }
+
     #[test]
     fn current_settings_never_serialize_an_api_credential_field() {
         let text = toml::to_string_pretty(&SettingsData::default()).unwrap();
+        let table: toml::Table = toml::from_str(&text).unwrap();
+
+        // The predicate catches the legacy field's own serialized key, so the
+        // check below fails again if that field ever becomes serializable.
+        let legacy: toml::Table = toml::from_str(r#"translate-api-key = "sentinel""#).unwrap();
         assert!(
-            !text.contains("api-key"),
+            keys_any(&legacy, &|key: &str| key.contains("api-key")),
+            "the credential predicate must catch the legacy field's key"
+        );
+        let value_only: toml::Table =
+            toml::from_str(r#"model-base-url = "https://gateway.invalid/v1?api-key=sentinel""#)
+                .unwrap();
+        assert!(
+            !keys_any(&value_only, &|key: &str| key.contains("api-key")),
+            "a value that spells a credential name is not a credential field"
+        );
+        let nested_arrays: toml::Table =
+            toml::from_str(r#"providers = [[{ api-key = "sentinel" }]]"#).unwrap();
+        assert!(
+            keys_any(&nested_arrays, &|key: &str| key.contains("api-key")),
+            "the credential walk must reach keys inside nested arrays"
+        );
+        assert!(
+            !keys_any(&table, &|key: &str| key.contains("api-key")),
             "credential field leaked:\n{text}"
         );
     }
@@ -869,13 +908,46 @@ mod tests {
             ..SettingsData::default()
         };
         let text = toml::to_string_pretty(&settings).unwrap();
+        let table: toml::Table = toml::from_str(&text).unwrap();
 
-        assert!(text.contains(r#"theme = "dark""#), "{text}");
-        assert!(text.contains(r#"language = "zh-cn""#), "{text}");
-        assert!(text.contains(r#"skills-group-by = "harness""#), "{text}");
-        assert!(text.contains("theme-light = "), "{text}");
+        assert_eq!(
+            table.get("theme").and_then(toml::Value::as_str),
+            Some("dark"),
+            "{text}"
+        );
+        assert_eq!(
+            table.get("language").and_then(toml::Value::as_str),
+            Some("zh-cn"),
+            "{text}"
+        );
+        assert_eq!(
+            table.get("skills-group-by").and_then(toml::Value::as_str),
+            Some("harness"),
+            "{text}"
+        );
+        assert_eq!(
+            table.get("theme-light").and_then(toml::Value::as_str),
+            Some(DEFAULT_LIGHT_THEME_ID),
+            "{text}"
+        );
+        let table_shaped: toml::Table = toml::from_str("[theme-light]\nid = \"light\"").unwrap();
         assert!(
-            !text.contains("theme_light"),
+            table_shaped.contains_key("theme-light"),
+            "the mutation must keep the field under its key"
+        );
+        assert_ne!(
+            table_shaped
+                .get("theme-light")
+                .and_then(toml::Value::as_str),
+            Some(DEFAULT_LIGHT_THEME_ID),
+            "a table-shaped theme-light must fail the string-valued check"
+        );
+        assert!(
+            keys_any(&table, &|key: &str| key.contains("theme")),
+            "the field-name walk must see the document's keys"
+        );
+        assert!(
+            !keys_any(&table, &|key: &str| key.contains('_')),
             "field names are kebab-case, not snake:\n{text}"
         );
     }
@@ -979,14 +1051,43 @@ translate-api-key = "legacy-secret-sentinel"
         );
 
         let before_migration = toml::to_string_pretty(&settings).unwrap();
+        let before_table: toml::Table = toml::from_str(&before_migration).unwrap();
         assert!(before_migration.contains("legacy-secret-sentinel"));
-        assert!(before_migration.contains("model-provider"));
-        assert!(!before_migration.contains("translate-provider"));
+        assert!(
+            keys_any(&before_table, &|key: &str| key.contains("model-provider")),
+            "{before_migration}"
+        );
+        assert!(
+            !keys_any(&before_table, &|key: &str| key
+                .contains("translate-provider")),
+            "{before_migration}"
+        );
+        let legacy_table: toml::Table = toml::from_str(legacy).unwrap();
+        assert!(
+            keys_any(&legacy_table, &|key: &str| key
+                .contains("translate-provider")),
+            "the key walk must catch the legacy provider key"
+        );
+        assert!(
+            keys_any(&legacy_table, &|key: &str| key
+                .contains("translate-api-key")),
+            "the key walk must catch the legacy credential key"
+        );
+        let value_only: toml::Table =
+            toml::from_str(r#"model-base-url = "https://gateway.invalid/model-provider""#).unwrap();
+        assert!(
+            !keys_any(&value_only, &|key: &str| key.contains("model-provider")),
+            "a value that spells the current provider key is not the key"
+        );
 
         settings.clear_legacy_model_api_key();
         let after_migration = toml::to_string_pretty(&settings).unwrap();
+        let after_table: toml::Table = toml::from_str(&after_migration).unwrap();
         assert!(!after_migration.contains("legacy-secret-sentinel"));
-        assert!(!after_migration.contains("translate-api-key"));
+        assert!(
+            !keys_any(&after_table, &|key: &str| key.contains("translate-api-key")),
+            "{after_migration}"
+        );
     }
 
     #[test]
