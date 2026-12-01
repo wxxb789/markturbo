@@ -1,14 +1,22 @@
 //! One bounded loopback model-endpoint fake.
 //!
 //! Every mt-core test that needs a real HTTP peer uses this endpoint instead
-//! of a private accept loop: the accept and each stream read are bounded, the
-//! request is parsed once, and the response is a canned value the test chose.
+//! of a private accept loop: the accept and each stream read are bounded by
+//! default, the request is parsed once, and the response is a canned value the
+//! test chose.
+//! A response may be gated ([`CannedResponse::Gated`]): the connection waits
+//! on its own thread for [`LoopbackEndpoint::release`] of its request index,
+//! so another connection can be served while it waits.
 //! A stalled or cancelled client therefore cannot pin the fake thread.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -16,6 +24,9 @@ use std::time::{Duration, Instant};
 const ACCEPT_DEADLINE: Duration = Duration::from_secs(20);
 /// How long one stream read may block before the fake gives up on it.
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a [`CannedResponse::Gated`] connection waits for its release
+/// before it closes unanswered.
+const GATED_RELEASE_DEADLINE: Duration = Duration::from_secs(60);
 /// How often the non-blocking accept loop retries.
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
 
@@ -50,6 +61,10 @@ pub enum CannedResponse {
     /// Read the request, then hold the connection open until the client
     /// closes it: the shape of a cancelled or timed-out request.
     Hold,
+    /// Wait for [`LoopbackEndpoint::release`] of this connection's request
+    /// index, then write `inner` on a thread of its own, so a connection the
+    /// test holds open does not stop the fake from accepting the next one.
+    Gated(Box<CannedResponse>),
 }
 
 impl CannedResponse {
@@ -73,6 +88,11 @@ impl CannedResponse {
         }
     }
 
+    /// Hold `inner` until the test releases this connection's request index.
+    pub fn gated(inner: CannedResponse) -> Self {
+        Self::Gated(Box::new(inner))
+    }
+
     /// A response with an explicit status line and headers, JSON content type.
     pub fn status(
         status: impl Into<String>,
@@ -88,10 +108,13 @@ impl CannedResponse {
     }
 }
 
-/// A running loopback endpoint: its base URL and every parsed request.
+/// A running loopback endpoint: its base URL, every parsed request and the
+/// connections it accepted.
 pub struct LoopbackEndpoint {
     base_url: String,
     requests: Receiver<LoopbackRequest>,
+    connections: Arc<AtomicUsize>,
+    gate: Arc<Gate>,
 }
 
 impl LoopbackEndpoint {
@@ -105,9 +128,61 @@ impl LoopbackEndpoint {
         &self.requests
     }
 
+    /// How many connections the fake accepted so far, whether or not the
+    /// client wrote a parseable request on any of them.
+    pub fn accepted_connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
     /// The base URL and the request channel.
     pub fn into_parts(self) -> (String, Receiver<LoopbackRequest>) {
         (self.base_url, self.requests)
+    }
+
+    /// Let the gated response for the connection whose request index is
+    /// `index` go out. A release before the wait is remembered.
+    pub fn release(&self, index: usize) {
+        self.gate.release(index);
+    }
+}
+
+/// The gated responses a test has released, by request index, with the wakeup
+/// the waiting connection threads need.
+#[derive(Default)]
+struct Gate {
+    released: Mutex<BTreeSet<usize>>,
+    woke: Condvar,
+}
+
+impl Gate {
+    fn release(&self, index: usize) {
+        self.released
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(index);
+        self.woke.notify_all();
+    }
+
+    /// Whether `index` is released, waiting up to `deadline` for it.
+    fn wait(&self, index: usize, deadline: Instant) -> bool {
+        let mut released = self
+            .released
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if released.contains(&index) {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (guard, _) = self
+                .woke
+                .wait_timeout(released, deadline - now)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            released = guard;
+        }
     }
 }
 
@@ -126,12 +201,23 @@ pub fn serve<F>(count: usize, respond: F) -> LoopbackEndpoint
 where
     F: FnMut(usize, &LoopbackRequest) -> CannedResponse + Send + 'static,
 {
-    serve_bounded(count, ACCEPT_DEADLINE, IO_TIMEOUT, respond).0
+    serve_bounded(count, Some(ACCEPT_DEADLINE), IO_TIMEOUT, respond).0
+}
+
+/// Serve exactly `count` connections on an ephemeral loopback port with no
+/// idle deadline: the fake keeps accepting until every connection is served,
+/// so a test whose client connects only after long user-visible setup cannot
+/// lose the endpoint in between.
+pub fn serve_without_idle_limit<F>(count: usize, respond: F) -> LoopbackEndpoint
+where
+    F: FnMut(usize, &LoopbackRequest) -> CannedResponse + Send + 'static,
+{
+    serve_bounded(count, None, IO_TIMEOUT, respond).0
 }
 
 fn serve_bounded<F>(
     count: usize,
-    accept_deadline: Duration,
+    accept_deadline: Option<Duration>,
     io_timeout: Duration,
     mut respond: F,
 ) -> (LoopbackEndpoint, JoinHandle<()>)
@@ -144,20 +230,32 @@ where
         .set_nonblocking(true)
         .expect("a non-blocking loopback listener");
     let (sender, requests) = mpsc::channel();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let accepted = Arc::clone(&connections);
+    let gate = Arc::new(Gate::default());
+    let accepted_gate = Arc::clone(&gate);
     let handle = std::thread::spawn(move || {
         let mut served = 0;
-        let mut deadline = Instant::now() + accept_deadline;
+        let mut deadline = accept_deadline.map(|limit| Instant::now() + limit);
         while served < count {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    if !serve_one(&stream, served, io_timeout, &mut respond, &sender) {
+                    accepted.fetch_add(1, Ordering::SeqCst);
+                    if !serve_one(
+                        &stream,
+                        served,
+                        io_timeout,
+                        &mut respond,
+                        &sender,
+                        &accepted_gate,
+                    ) {
                         break;
                     }
                     served += 1;
-                    deadline = Instant::now() + accept_deadline;
+                    deadline = accept_deadline.map(|limit| Instant::now() + limit);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if Instant::now() >= deadline {
+                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                         break;
                     }
                     std::thread::sleep(POLL_INTERVAL);
@@ -170,6 +268,8 @@ where
         LoopbackEndpoint {
             base_url: format!("http://{address}/v1/"),
             requests,
+            connections,
+            gate,
         },
         handle,
     )
@@ -181,6 +281,7 @@ fn serve_one<F>(
     io_timeout: Duration,
     respond: &mut F,
     sender: &Sender<LoopbackRequest>,
+    gate: &Arc<Gate>,
 ) -> bool
 where
     F: FnMut(usize, &LoopbackRequest) -> CannedResponse,
@@ -196,7 +297,23 @@ where
     if sender.send(request.clone()).is_err() {
         return false;
     }
-    match respond(index, &request) {
+    let response = respond(index, &request);
+    if let CannedResponse::Gated(inner) = response {
+        let stream = stream.try_clone().expect("a clone of the gated connection");
+        let gate = Arc::clone(gate);
+        std::thread::spawn(move || {
+            if gate.wait(index, Instant::now() + GATED_RELEASE_DEADLINE) {
+                write_response(&stream, *inner);
+            }
+        });
+        return true;
+    }
+    write_response(stream, response);
+    true
+}
+
+fn write_response(stream: &TcpStream, response: CannedResponse) {
+    match response {
         CannedResponse::Hold => {
             let mut reader = stream;
             let mut discarded = [0_u8; 1];
@@ -221,8 +338,8 @@ where
             let _ = writer.write_all(&body);
             let _ = writer.flush();
         }
+        CannedResponse::Gated(inner) => write_response(stream, *inner),
     }
-    true
 }
 
 fn read_request(stream: &TcpStream) -> Option<LoopbackRequest> {
@@ -301,7 +418,7 @@ mod tests {
     fn an_empty_endpoint_stops_accepting_after_its_deadline() {
         let (endpoint, handle) = serve_bounded(
             1,
-            Duration::from_millis(50),
+            Some(Duration::from_millis(50)),
             Duration::from_millis(50),
             |_, _| CannedResponse::Hold,
         );
@@ -310,10 +427,107 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_dropped_before_any_request_is_still_reported() {
+        let (endpoint, handle) = serve_bounded(
+            1,
+            Some(Duration::from_secs(2)),
+            Duration::from_millis(50),
+            |_, _| CannedResponse::json("{}"),
+        );
+        let client = TcpStream::connect(address(&endpoint)).expect("the fake accepts");
+        drop(client);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while endpoint.accepted_connections() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            endpoint.accepted_connections(),
+            1,
+            "a connection that wrote nothing was not reported"
+        );
+        handle
+            .join()
+            .expect("the empty connection ends the accept loop");
+    }
+
+    #[test]
+    fn without_an_idle_limit_the_fake_waits_past_any_deadline() {
+        let (endpoint, handle) = serve_bounded(1, None, Duration::from_millis(50), |_, _| {
+            CannedResponse::json("{}")
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        let mut client =
+            TcpStream::connect(address(&endpoint)).expect("the fake is still listening");
+        client
+            .write_all(b"POST /v1/late HTTP/1.1\r\ncontent-length: 0\r\n\r\n")
+            .expect("the late request is written");
+        let mut response = String::new();
+        BufReader::new(&client)
+            .read_to_string(&mut response)
+            .expect("the late response is read");
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        handle
+            .join()
+            .expect("the served connection ends the accept loop");
+    }
+
+    #[test]
+    fn a_gated_response_does_not_stop_the_next_connection() {
+        let endpoint = serve(2, |index, _| match index {
+            0 => CannedResponse::gated(CannedResponse::json("{\"late\":true}")),
+            _ => CannedResponse::json("{\"early\":true}"),
+        });
+        let mut gated = TcpStream::connect(address(&endpoint)).expect("the fake accepts");
+        gated
+            .write_all(b"POST /v1/first HTTP/1.1\r\ncontent-length: 0\r\n\r\n")
+            .expect("the first request is written");
+        let mut next = TcpStream::connect(address(&endpoint)).expect("the second connection");
+        next.write_all(b"POST /v1/second HTTP/1.1\r\ncontent-length: 0\r\n\r\n")
+            .expect("the second request is written");
+        let mut response = String::new();
+        BufReader::new(&next)
+            .read_to_string(&mut response)
+            .expect("the second response arrives while the first is gated");
+        assert!(response.contains("{\"early\":true}"), "{response}");
+
+        gated
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("a bounded read");
+        let mut held = [0_u8; 1];
+        assert_eq!(
+            gated.read(&mut held).unwrap_or(0),
+            0,
+            "the gated response was written before its release"
+        );
+        endpoint.release(0);
+        let mut response = String::new();
+        BufReader::new(&gated)
+            .read_to_string(&mut response)
+            .expect("the released response arrives");
+        assert!(response.contains("{\"late\":true}"), "{response}");
+    }
+
+    #[test]
+    fn a_release_before_the_wait_is_remembered() {
+        let endpoint = serve_once(CannedResponse::gated(CannedResponse::json("{\"ok\":true}")));
+        endpoint.release(0);
+        let mut client = TcpStream::connect(address(&endpoint)).expect("the fake accepts");
+        client
+            .write_all(b"POST /v1/test HTTP/1.1\r\ncontent-length: 0\r\n\r\n")
+            .expect("the request is written");
+        let mut response = String::new();
+        BufReader::new(&client)
+            .read_to_string(&mut response)
+            .expect("the released response arrives");
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(response.ends_with("{\"ok\":true}"));
+    }
+
+    #[test]
     fn a_stalled_connection_cannot_pin_the_server() {
         let (endpoint, handle) = serve_bounded(
             1,
-            Duration::from_millis(50),
+            Some(Duration::from_millis(50)),
             Duration::from_millis(50),
             |_, _| CannedResponse::Hold,
         );

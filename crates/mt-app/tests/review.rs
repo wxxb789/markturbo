@@ -4,7 +4,7 @@
 //! independently.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use mt_core::recovery::RecoveryKey;
@@ -753,8 +753,11 @@ fn a_selection_review_sends_only_the_selection_and_anchors_its_findings() {
     app.wait_for_within("text:/line 5/", Duration::from_secs(5))
         .expect("the finding names the document's line");
     assert!(
-        received.recv_timeout(Duration::from_millis(200)).is_err(),
-        "one consent sent one request"
+        matches!(
+            received.recv_timeout(Duration::from_millis(200)),
+            Err(RecvTimeoutError::Timeout)
+        ),
+        "one consent sent one request; the loopback channel closed or a second request arrived"
     );
 }
 
@@ -1090,8 +1093,13 @@ fn an_external_reload_marks_the_result_stale_without_dirtying_the_tab() {
     app.wait_for("id:review-again").expect("Review again stays");
 
     if cfg!(windows) {
-        app.wait(Duration::from_secs(3))
-            .expect("let the checkpoint tick run");
+        let ticks = mt_app::test_vault::checkpoint_ticks();
+        support::wait_for_marker(
+            &mut app,
+            "the checkpoint tick after the reload",
+            Duration::from_secs(20),
+            |_| mt_app::test_vault::checkpoint_ticks() > ticks,
+        );
         let record = mt_core::runtime_paths::recovery_dir()
             .expect("the recovery directory")
             .join(format!(

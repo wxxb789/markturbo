@@ -4,10 +4,10 @@
 //!
 //! Each test binary links the whole app, so one binary per
 //! file dominated the suite's build time. This target compiles the same files
-//! as modules and links once. It is `test = false` in `Cargo.toml`, so plain
-//! `cargo test` keeps running the individual binaries and never this one; the
-//! workflows select it with `--test suite` under `cargo nextest`, which runs
-//! each test in its own process. Most of these tests read the process
+//! as modules and links once: `autotests = false` in `Cargo.toml` keeps Cargo
+//! from building each file as its own target, so this is the one integration
+//! target. The workflows select it with `--test suite` under `cargo nextest`,
+//! which runs each test in its own process. Most of these tests read the process
 //! environment when their app starts, so every test that owns that environment
 //! holds the one process-wide lock (`mt_app::test_env::lock`, taken by
 //! `support::AppFixture`): a threaded run of this binary serializes them
@@ -16,7 +16,8 @@
 //! Keep the list in step with the directory; `scripts/tests/test_checks.py`
 //! fails when a test file is missing here.
 
-// Each file declares its own `mod support;`, as it does as a standalone binary.
+// Each file declares its own `mod support;`, resolving to this directory's
+// `support/` through the `#[path]` anchors.
 #![allow(clippy::duplicate_mod)]
 
 #[path = "cjk_font_download.rs"]

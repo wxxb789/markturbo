@@ -5,8 +5,8 @@ use std::{path::PathBuf, sync::Mutex};
 
 use mt_app::state::AppState;
 use nsh_core::prelude::*;
-use nsh_engine::EngineConfig;
-use nsh_testing::Headless;
+
+mod support;
 
 static CLOSED_REVIEW_UNAVAILABLE: Mutex<Option<(bool, bool, bool)>> = Mutex::new(None);
 
@@ -33,20 +33,11 @@ fn ClosedReviewUnavailableProbe() -> impl IntoElement {
 
 #[test]
 fn closing_a_tab_drops_its_review_unavailable_reason() {
-    let _guard = mt_app::test_env::lock();
-    let config = tempfile::tempdir().expect("config dir");
-    mt_app::test_env::remove_var("MARKTURBO_OPEN");
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
+    let fixture = support::AppFixture::new();
+    let mut app = fixture.start_root(
+        support::Start::new(),
+        nsh_testing::windowed_root::<ClosedReviewUnavailableProbe>(),
     );
-
-    let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
-        ClosedReviewUnavailableProbe,
-    >()))
-    .expect("start the probe");
     app.first_render().expect("render the probe");
 
     let (recorded, leaked, b_clean) = CLOSED_REVIEW_UNAVAILABLE
@@ -99,28 +90,14 @@ fn ClosedConflictDiskProbe() -> impl IntoElement {
 
 #[test]
 fn closing_a_tab_drops_its_conflict_disk_and_comparison() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let document = workspace.path().join("plan.md");
     std::fs::write(&document, "# Plan\n").expect("write the document");
-    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
+    let mut app = fixture.start_root(
+        support::Start::new().open(&document),
+        nsh_testing::windowed_root::<ClosedConflictDiskProbe>(),
     );
-
-    let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
-        ClosedConflictDiskProbe,
-    >()))
-    .expect("start the probe");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1280.0),
-        nsh_engine::Points(800.0),
-    ))
-    .expect("wide viewport");
     app.first_render().expect("render the probe");
 
     app.press("text:Open file").expect("open the document");

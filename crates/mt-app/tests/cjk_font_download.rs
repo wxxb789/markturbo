@@ -10,7 +10,7 @@ use std::fs::{self, File, FileTimes};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use mt_core::test_support::loopback::{CannedResponse, LoopbackEndpoint, serve};
+use mt_core::test_support::loopback::{CannedResponse, LoopbackEndpoint, serve_without_idle_limit};
 use nsh_core::{ApproxTextEngine, AttributedText, Size, TextEngine, TextLayout, font_family};
 use nsh_engine::Points;
 use nsh_testing::Headless;
@@ -53,7 +53,7 @@ fn serve_font(
     corrupt_first: bool,
     stall_at: Option<usize>,
 ) -> LoopbackEndpoint {
-    serve(request_limit, move |index, _| {
+    serve_without_idle_limit(request_limit, move |index, _| {
         if stall_at == Some(index) {
             return CannedResponse::Hold;
         }

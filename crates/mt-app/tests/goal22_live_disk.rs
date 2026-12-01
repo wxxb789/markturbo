@@ -15,7 +15,6 @@ use nsh_core::{
     MountItem, NodeId,
     animation::{AnimationOp, AnimationProp, Driver},
 };
-use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::{Headless, Screen};
 
 mod support;
@@ -31,32 +30,19 @@ fn file_uri(path: &Path) -> String {
 }
 
 /// The app with `MARKTURBO_OPEN` pointed at `open` (a folder or a file).
-fn start(config: &Path, open: Option<&Path>) -> Headless {
+fn start(fixture: &support::AppFixture, open: Option<&Path>) -> Headless {
+    let start = support::Start::new().os(Os::Windows).idiom(Idiom::Desktop);
     match open {
-        Some(path) => mt_app::test_env::set_var("MARKTURBO_OPEN", path),
-        None => mt_app::test_env::remove_var("MARKTURBO_OPEN"),
+        Some(path) => fixture.start_with(start.open(path)),
+        None => fixture.start_with(start.clear_open()),
     }
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config);
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
-    );
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    // A drop is a desktop event: the headless default is an iOS phone.
-    engine.environment.os = Os::Windows;
-    engine.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("viewport");
-    app
 }
 
 /// A workspace with no tab open: its home lists the tree, which proves the
 /// folder committed (and therefore that the recursive watch is installed)
 /// before the test writes anything.
-fn start_workspace(config: &Path, workspace: &Path) -> Headless {
-    let mut app = start(config, Some(workspace));
+fn start_workspace(fixture: &support::AppFixture, workspace: &Path) -> Headless {
+    let mut app = start(fixture, Some(workspace));
     app.wait_for("id:workspace-home")
         .expect("the workspace home");
     app
@@ -201,16 +187,15 @@ impl SlipMarks {
 
 #[test]
 fn a_blocked_watch_registration_does_not_freeze_the_ui() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let document_dir = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let path = document_dir.path().join("dropped.md");
     std::fs::write(&path, "# Dropped\n").expect("write dropped.md");
-    let release = config.path().join("release-watch-registration");
+    let release = fixture.config().join("release-watch-registration");
     let document_root = std::path::absolute(document_dir.path()).expect("absolute document dir");
     mt_core::test_probe::gate_watch_registration(&document_root, &release);
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.drop_files("id:shell", vec![file_uri(&path)])
         .expect("drop the document");
     app.wait_for("text:# Dropped")
@@ -242,14 +227,13 @@ fn a_blocked_watch_registration_does_not_freeze_the_ui() {
 
 #[test]
 fn a_renamed_parent_directory_tab_moves_to_outside_folder() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     std::fs::create_dir(workspace.path().join("drafts")).expect("create drafts");
     std::fs::write(workspace.path().join("drafts/plan.md"), "# Draft plan\n")
         .expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "drafts/plan.md");
     app.wait_for("text:# Draft plan").expect("the document");
 
@@ -279,14 +263,13 @@ fn a_renamed_parent_directory_tab_moves_to_outside_folder() {
 
 #[test]
 fn a_save_as_scan_never_overwrites_a_newer_watcher_scan() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("plan.md"), "# Plan\n").expect("write plan.md");
     let root = std::path::absolute(workspace.path()).expect("absolute root");
-    let release = config.path().join("release-save-as-scan");
+    let release = fixture.config().join("release-save-as-scan");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.wait_for("text:# Plan").expect("the document");
     wait_for_marker(
@@ -332,11 +315,10 @@ fn a_save_as_scan_never_overwrites_a_newer_watcher_scan() {
 
 #[test]
 fn a_retargeted_link_back_to_its_baseline_closes_the_comparison() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let first = tempfile::tempdir().expect("first target dir");
     let second = tempfile::tempdir().expect("second target dir");
-    let config = tempfile::tempdir().expect("config dir");
     let target_one = first.path().join("target.md");
     std::fs::write(&target_one, "# Target one\n").expect("write the first target");
     let target_two = second.path().join("target.md");
@@ -347,7 +329,7 @@ fn a_retargeted_link_back_to_its_baseline_closes_the_comparison() {
         return;
     }
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "link.md");
     app.wait_for("text:# Target one")
         .expect("the linked document is open");
@@ -380,13 +362,12 @@ fn a_retargeted_link_back_to_its_baseline_closes_the_comparison() {
 
 #[test]
 fn an_external_write_reloads_a_clean_tab_and_says_updated_from_disk() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.wait_for("text:# Original").expect("the document");
 
@@ -423,13 +404,12 @@ fn an_external_write_reloads_a_clean_tab_and_says_updated_from_disk() {
 
 #[test]
 fn an_external_write_to_a_dirty_tab_raises_the_conflict_banner() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.type_text(EDITOR, "\nLocal edit.")
         .expect("edit the buffer");
@@ -460,13 +440,12 @@ fn an_external_write_to_a_dirty_tab_raises_the_conflict_banner() {
 
 #[test]
 fn the_apps_own_save_never_reloads_or_conflicts() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.type_text(EDITOR, "\nSaved edit.")
         .expect("edit the buffer");
@@ -503,14 +482,13 @@ fn the_apps_own_save_never_reloads_or_conflicts() {
 
 #[test]
 fn a_delete_during_a_reloads_read_keeps_the_missing_banner() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
-    let release = config.path().join("release-reload-read");
+    let release = fixture.config().join("release-reload-read");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.wait_for("text:# Original").expect("the document");
 
@@ -558,14 +536,13 @@ fn a_delete_during_a_reloads_read_keeps_the_missing_banner() {
 
 #[test]
 fn an_edit_during_a_reloads_read_keeps_the_edits_and_raises_the_banner() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
-    let release = config.path().join("release-reload-read");
+    let release = fixture.config().join("release-reload-read");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.wait_for("text:# Original").expect("the document");
 
@@ -603,13 +580,12 @@ fn an_edit_during_a_reloads_read_keeps_the_edits_and_raises_the_banner() {
 
 #[test]
 fn a_document_opened_without_a_workspace_is_still_watched() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let path = directory.path().join("dropped.md");
     std::fs::write(&path, "# Dropped\n").expect("write dropped.md");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.drop_files("id:shell", vec![file_uri(&path)])
         .expect("drop the document");
     app.wait_for("text:# Dropped").expect("the document");
@@ -622,12 +598,11 @@ fn a_document_opened_without_a_workspace_is_still_watched() {
 
 #[test]
 fn a_workspace_with_no_tabs_keeps_its_tree_current() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("plan.md"), "# Plan\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     app.wait_for("id:workspace-home-file >> text:plan.md")
         .expect("the tree lists the file that was there");
 
@@ -669,15 +644,14 @@ fn linked_document(workspace: &Path, outside: &Path) -> Option<std::path::PathBu
 
 #[test]
 fn an_external_write_to_a_symlink_target_outside_the_workspace_reloads_the_clean_tab() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let outside = tempfile::tempdir().expect("outside dir");
-    let config = tempfile::tempdir().expect("config dir");
     let Some(target) = linked_document(workspace.path(), outside.path()) else {
         return;
     };
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "link.md");
     app.wait_for("text:# Target one")
         .expect("the linked document is open");
@@ -689,15 +663,14 @@ fn an_external_write_to_a_symlink_target_outside_the_workspace_reloads_the_clean
 
 #[test]
 fn an_external_write_to_a_symlink_target_raises_the_banner_on_a_dirty_tab() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let outside = tempfile::tempdir().expect("outside dir");
-    let config = tempfile::tempdir().expect("config dir");
     let Some(target) = linked_document(workspace.path(), outside.path()) else {
         return;
     };
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "link.md");
     app.wait_for("text:# Target one")
         .expect("the linked document is open");
@@ -719,9 +692,8 @@ fn an_external_write_to_a_symlink_target_raises_the_banner_on_a_dirty_tab() {
 /// normalized spelling matches them after the target is gone.
 #[test]
 fn deleting_a_symlink_target_inside_the_workspace_raises_the_missing_banner() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let link = workspace.path().join("link.md");
     let target = workspace.path().join("real.md");
     std::fs::write(&target, "# Real\n").expect("write the target");
@@ -730,7 +702,7 @@ fn deleting_a_symlink_target_inside_the_workspace_raises_the_missing_banner() {
         return;
     }
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "link.md");
     app.wait_for("text:# Real")
         .expect("the linked document is open");
@@ -741,11 +713,10 @@ fn deleting_a_symlink_target_inside_the_workspace_raises_the_missing_banner() {
 
 #[test]
 fn a_retargeted_symlink_watch_follows_the_new_target() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let first = tempfile::tempdir().expect("first target dir");
     let second = tempfile::tempdir().expect("second target dir");
-    let config = tempfile::tempdir().expect("config dir");
     let target_one = first.path().join("target.md");
     std::fs::write(&target_one, "# Target one\n").expect("write the first target");
     let target_two = second.path().join("target.md");
@@ -756,7 +727,7 @@ fn a_retargeted_symlink_watch_follows_the_new_target() {
         return;
     }
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "link.md");
     app.wait_for("text:# Target one")
         .expect("the linked document is open");
@@ -777,13 +748,12 @@ fn a_retargeted_symlink_watch_follows_the_new_target() {
 
 #[test]
 fn typing_right_after_a_save_does_not_raise_a_conflict() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.type_text(EDITOR, "\nSaved edit.")
         .expect("edit the buffer");
@@ -814,14 +784,13 @@ fn typing_right_after_a_save_does_not_raise_a_conflict() {
 
 #[test]
 fn a_manual_reload_answer_after_a_delete_keeps_the_missing_banner() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
-    let release = config.path().join("release-commit");
+    let release = fixture.config().join("release-commit");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.type_text(EDITOR, "\nLocal edit.")
         .expect("edit the buffer");
@@ -866,13 +835,12 @@ fn a_manual_reload_answer_after_a_delete_keeps_the_missing_banner() {
 
 #[test]
 fn a_newer_disk_version_after_the_overwrite_card_is_not_clobbered() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.type_text(EDITOR, "\nLocal edit.")
         .expect("edit the buffer");
@@ -911,14 +879,13 @@ fn a_newer_disk_version_after_the_overwrite_card_is_not_clobbered() {
 
 #[test]
 fn a_pending_reload_never_overwrites_a_just_kept_version() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
-    let release = config.path().join("release-kept-read");
+    let release = fixture.config().join("release-kept-read");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.type_text(EDITOR, "\nLocal edit.")
         .expect("edit the buffer");
@@ -969,11 +936,10 @@ fn a_pending_reload_never_overwrites_a_just_kept_version() {
 
 #[test]
 fn a_dirty_retargeted_symlink_keeps_watching_the_new_target() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let first = tempfile::tempdir().expect("first target dir");
     let second = tempfile::tempdir().expect("second target dir");
-    let config = tempfile::tempdir().expect("config dir");
     let target_one = first.path().join("target.md");
     std::fs::write(&target_one, "# Target one\n").expect("write the first target");
     let target_two = second.path().join("target.md");
@@ -984,7 +950,7 @@ fn a_dirty_retargeted_symlink_keeps_watching_the_new_target() {
         return;
     }
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "link.md");
     app.wait_for("text:# Target one")
         .expect("the linked document is open");
@@ -1021,13 +987,12 @@ fn a_dirty_retargeted_symlink_keeps_watching_the_new_target() {
 
 #[test]
 fn a_newer_external_write_closes_an_open_comparison() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.type_text(EDITOR, "\nLocal edit.")
         .expect("edit the buffer");
@@ -1066,19 +1031,16 @@ fn a_newer_external_write_closes_an_open_comparison() {
 
 #[test]
 fn a_relative_workspace_path_still_matches_its_own_tree_events() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let parent = tempfile::tempdir().expect("workspace parent");
-    let config = tempfile::tempdir().expect("config dir");
     let workspace = parent.path().join("notes");
     std::fs::create_dir(&workspace).expect("create the workspace");
     std::fs::write(workspace.join("plan.md"), "# Plan\n").expect("write plan.md");
 
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
-    );
-    mt_app::test_env::set_current_dir(parent.path()).expect("enter the parent");
-    let mut app = start(config.path(), Some(Path::new("notes")));
+    fixture
+        .set_current_dir(parent.path())
+        .expect("enter the parent");
+    let mut app = start(&fixture, Some(Path::new("notes")));
     app.wait_for("id:workspace-home-file >> text:plan.md")
         .expect("the relative workspace lists its file");
 
@@ -1097,12 +1059,11 @@ fn a_relative_workspace_path_still_matches_its_own_tree_events() {
 
 #[test]
 fn a_normal_open_leaves_the_editor_at_its_place() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("plan.md"), "# Original\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     let marks = SlipMarks::observe(&mut app);
     open_from_home(&mut app, "plan.md");
     app.wait_for("text:# Original").expect("the document");
@@ -1126,26 +1087,18 @@ fn a_normal_open_leaves_the_editor_at_its_place() {
 
 #[test]
 fn under_reduced_motion_a_reload_does_not_slide_the_text() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("plan.md");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
 
-    mt_app::test_env::set_var("MARKTURBO_OPEN", workspace.path());
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
+    let mut app = fixture.start_with(
+        support::Start::new()
+            .os(Os::Windows)
+            .idiom(Idiom::Desktop)
+            .reduce_motion()
+            .open(workspace.path()),
     );
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    engine.environment.os = Os::Windows;
-    engine.environment.idiom = Idiom::Desktop;
-    engine.environment.reduce_motion = true;
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("viewport");
     app.wait_for("id:workspace-home")
         .expect("the workspace home");
     let marks = SlipMarks::observe(&mut app);
@@ -1184,9 +1137,8 @@ fn under_reduced_motion_a_reload_does_not_slide_the_text() {
 #[cfg(windows)]
 #[test]
 fn a_differently_cased_workspace_raises_the_missing_banner() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let parent = tempfile::tempdir().expect("workspace parent");
-    let config = tempfile::tempdir().expect("config dir");
     let real = parent.path().join("Notes");
     std::fs::create_dir(&real).expect("the real workspace name");
     let flipped = parent.path().join("notes");
@@ -1198,7 +1150,7 @@ fn a_differently_cased_workspace_raises_the_missing_banner() {
         return;
     }
 
-    let mut app = start(config.path(), Some(&flipped));
+    let mut app = start(&fixture, Some(&flipped));
     app.wait_for("id:workspace-home")
         .expect("the differently cased workspace opens");
     open_from_home(&mut app, "link.md");
@@ -1213,12 +1165,11 @@ fn a_differently_cased_workspace_raises_the_missing_banner() {
 
 #[test]
 fn a_deleted_file_tab_moves_to_outside_folder() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("plan.md"), "# Plan\n").expect("write plan.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.wait_for("text:# Plan").expect("the document");
 
@@ -1244,15 +1195,14 @@ fn a_deleted_file_tab_moves_to_outside_folder() {
 
 #[test]
 fn a_symlink_tab_whose_target_vanished_leaves_the_tree_marking() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let outside = tempfile::tempdir().expect("outside dir");
-    let config = tempfile::tempdir().expect("config dir");
     let Some(target) = linked_document(workspace.path(), outside.path()) else {
         return;
     };
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "link.md");
     app.wait_for("text:# Target one")
         .expect("the linked document");
@@ -1278,16 +1228,15 @@ fn a_symlink_tab_whose_target_vanished_leaves_the_tree_marking() {
 
 #[test]
 fn a_file_created_between_the_workspace_scan_and_its_watch_still_reaches_the_tree() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("plan.md"), "# Plan\n").expect("write plan.md");
     let scan_root = std::path::absolute(workspace.path()).expect("absolute root");
-    let release = config.path().join("release-first-scan");
+    let release = fixture.config().join("release-first-scan");
 
     // The first scan reads the folder and parks before committing.
     mt_app::test_vault::gate_commit(&scan_root, &release);
-    let mut app = start(config.path(), Some(workspace.path()));
+    let mut app = start(&fixture, Some(workspace.path()));
     wait_for_marker(
         &mut app,
         "the first workspace scan to reach its commit",
@@ -1313,19 +1262,18 @@ fn a_file_created_between_the_workspace_scan_and_its_watch_still_reaches_the_tre
 
 #[test]
 fn a_write_between_the_open_read_and_the_watch_still_reloads() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let other = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("plan.md"), "# Plan\n").expect("write plan.md");
     // The window exists only outside the workspace: the root watch already
     // covers a workspace file, but an outside document's own watch is
     // installed after its first read.
     let path = other.path().join("outside.md");
     std::fs::write(&path, "# Original\n").expect("write outside.md");
-    let release = config.path().join("release-open-commit");
+    let release = fixture.config().join("release-open-commit");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     mt_app::test_vault::gate_commit(&path, &release);
     app.drop_files("id:shell", vec![file_uri(&path)])
         .expect("drop the outside document");
@@ -1344,13 +1292,12 @@ fn a_write_between_the_open_read_and_the_watch_still_reloads() {
 
 #[test]
 fn a_tree_row_that_becomes_a_directory_renders_the_folder_control() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let path = workspace.path().join("notes.md");
     std::fs::write(&path, "# Notes\n").expect("write notes.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     wait_for_marker(
         &mut app,
         "the file row",
@@ -1382,9 +1329,8 @@ fn a_tree_row_that_becomes_a_directory_renders_the_folder_control() {
 
 #[test]
 fn two_names_that_differ_only_in_case_stay_two_tabs() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     if !enable_case_sensitive_directory(workspace.path()) {
         eprintln!("skipping case-sensitive tab test: the filesystem folds case");
         return;
@@ -1400,7 +1346,7 @@ fn two_names_that_differ_only_in_case_stay_two_tabs() {
         return;
     }
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "Plan.md");
     app.wait_for("text:# Upper").expect("the upper document");
     app.press("label:plan.md")
@@ -1417,15 +1363,14 @@ fn two_names_that_differ_only_in_case_stay_two_tabs() {
 
 #[test]
 fn opening_a_document_directory_as_the_workspace_keeps_its_recursive_watch() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let parent = tempfile::tempdir().expect("workspace parent");
-    let config = tempfile::tempdir().expect("config dir");
     let workspace = parent.path().join("A");
     std::fs::create_dir_all(workspace.join("notes")).expect("create the workspace");
     std::fs::write(workspace.join("plan.md"), "# Plan\n").expect("write plan.md");
 
     // Open the document first: its own directory gets a non-recursive watch.
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.drop_files("id:shell", vec![file_uri(&workspace.join("plan.md"))])
         .expect("drop the document");
     app.wait_for("text:# Plan").expect("the document");
@@ -1457,9 +1402,8 @@ fn opening_a_document_directory_as_the_workspace_keeps_its_recursive_watch() {
 
 #[test]
 fn opening_a_workspace_over_a_documents_subdirectory_keeps_its_recursive_watch() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let parent = tempfile::tempdir().expect("workspace parent");
-    let config = tempfile::tempdir().expect("config dir");
     let workspace = parent.path().join("A");
     let notes = workspace.join("notes");
     std::fs::create_dir_all(&notes).expect("create the workspace");
@@ -1468,7 +1412,7 @@ fn opening_a_workspace_over_a_documents_subdirectory_keeps_its_recursive_watch()
 
     // Open the document first: its own directory (`A/notes`) gets a
     // non-recursive watch.
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.drop_files("id:shell", vec![file_uri(&document)])
         .expect("drop the document");
     app.wait_for("text:# Plan").expect("the document");
@@ -1526,15 +1470,14 @@ fn enable_case_sensitive_directory(dir: &Path) -> bool {
 
 #[test]
 fn a_drop_and_a_tree_event_resolve_no_paths_on_the_ui_thread() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let other = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("plan.md"), "# Plan\n").expect("write plan.md");
     let dropped = other.path().join("dropped.md");
     std::fs::write(&dropped, "# Dropped\n").expect("write dropped.md");
 
-    let mut app = start_workspace(config.path(), workspace.path());
+    let mut app = start_workspace(&fixture, workspace.path());
     open_from_home(&mut app, "plan.md");
     app.wait_for("text:# Plan").expect("the document");
     pump_for(&mut app, Duration::from_millis(600));

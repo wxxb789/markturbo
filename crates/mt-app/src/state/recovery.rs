@@ -37,6 +37,8 @@ impl AppState {
     /// Write idle or interval-due dirty buffers. Checkpoints are best effort:
     /// a failure is surfaced, never allowed to block editing or saving.
     pub fn checkpoint_tick(&self) {
+        #[cfg(any(test, feature = "test-vault"))]
+        crate::test_vault::note_checkpoint_tick();
         let Some(store) = self.recovery.as_ref() else {
             return;
         };

@@ -10,7 +10,6 @@
 //! binary builds sees the keys another stored.
 
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
@@ -19,75 +18,12 @@ use std::{
     time::Duration,
 };
 
-use mt_core::credentials::{CredentialError, CredentialVault, Secret, SecureCredentialStore};
+use mt_core::credentials::CredentialVault;
+#[cfg(test)]
+use mt_core::credentials::{CredentialError, Secret, SecureCredentialStore};
+use mt_core::test_support::credentials::FakeCredentialStore;
 
-/// A secure store that keeps its secrets in this process's memory.
-#[derive(Default)]
-struct MemoryStore {
-    values: Mutex<HashMap<String, Secret>>,
-    generations: Mutex<HashMap<String, u64>>,
-    writes: Mutex<u64>,
-}
-
-impl MemoryStore {
-    fn values(&self) -> std::sync::MutexGuard<'_, HashMap<String, Secret>> {
-        self.values
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-}
-
-impl SecureCredentialStore for MemoryStore {
-    fn is_supported(&self) -> bool {
-        true
-    }
-
-    fn read(&self, target: &str) -> Result<Option<Secret>, CredentialError> {
-        Ok(self.values().get(target).cloned())
-    }
-
-    fn read_versioned(
-        &self,
-        target: &str,
-    ) -> Result<Option<(Secret, Option<u64>)>, CredentialError> {
-        let secret = self.read(target)?;
-        let identity = self
-            .generations
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(target)
-            .copied();
-        Ok(secret.map(|secret| (secret, identity)))
-    }
-
-    fn write(&self, target: &str, secret: &Secret) -> Result<(), CredentialError> {
-        self.values().insert(target.to_owned(), secret.clone());
-        let identity = {
-            let mut writes = self
-                .writes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *writes += 1;
-            *writes
-        };
-        self.generations
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(target.to_owned(), identity);
-        Ok(())
-    }
-
-    fn delete(&self, target: &str) -> Result<(), CredentialError> {
-        self.values().remove(target);
-        self.generations
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(target);
-        Ok(())
-    }
-}
-
-static STORE: LazyLock<Arc<MemoryStore>> = LazyLock::new(Arc::default);
+static STORE: LazyLock<Arc<FakeCredentialStore>> = LazyLock::new(Arc::default);
 
 /// A credential store with nothing in it: the test never reaches the
 /// platform's secure store.
@@ -190,6 +126,18 @@ pub fn glow_ticks() -> u64 {
     crate::ui::glow::tick_count()
 }
 
+static CHECKPOINT_TICKS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many checkpoint ticks the app has run: a test that must observe the
+/// ticker's work waits on this instead of elapsing real time.
+pub fn checkpoint_ticks() -> usize {
+    CHECKPOINT_TICKS.load(Ordering::Acquire)
+}
+
+pub(crate) fn note_checkpoint_tick() {
+    CHECKPOINT_TICKS.fetch_add(1, Ordering::Release);
+}
+
 /// The vault [`AppState::new`](crate::state::AppState::new) uses in a test
 /// build.
 pub(crate) fn vault() -> CredentialVault {
@@ -199,10 +147,7 @@ pub(crate) fn vault() -> CredentialVault {
 /// The secret this process's store holds for `target`, for a test's own
 /// assertions.
 pub fn stored(target: &str) -> Option<String> {
-    STORE
-        .values()
-        .get(target)
-        .map(|secret| secret.expose().to_owned())
+    STORE.stored(target)
 }
 
 struct PathGate {

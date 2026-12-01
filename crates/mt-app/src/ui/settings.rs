@@ -1169,16 +1169,10 @@ fn s(key: S, language: Language) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        collections::HashMap,
-        sync::{
-            Arc, LazyLock, Mutex,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
-        },
-    };
+    use std::sync::{Arc, LazyLock};
 
     use crate::ui::motion;
-    use mt_core::credentials::{CredentialError, Secret, SecureCredentialStore};
+    use mt_core::test_support::credentials::FakeCredentialStore;
 
     /// One choice, current, and a line that counts the presses it hears.
     #[component]
@@ -1349,108 +1343,6 @@ mod tests {
         app.wait_for("text:1 presses").expect("the press heard");
     }
 
-    /// The vault a test drives: credentials live in this map and never in the
-    /// platform's secure store, and every read is counted, so a test can prove
-    /// the page does not read the store per keystroke. `fail_read` makes the
-    /// next reads fail the way a contended store does.
-    #[derive(Default)]
-    struct CountingStore {
-        values: Mutex<HashMap<String, Secret>>,
-        reads: AtomicUsize,
-        fail_read: AtomicBool,
-        fail_write: AtomicBool,
-    }
-
-    impl CountingStore {
-        fn reads(&self) -> usize {
-            self.reads.load(Ordering::Relaxed)
-        }
-
-        fn forget_reads(&self) {
-            self.reads.store(0, Ordering::Relaxed);
-        }
-
-        /// The secret stored for `target`, for the test's own assertions.
-        fn stored(&self, target: &str) -> Option<String> {
-            self.values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .get(target)
-                .map(|secret| secret.expose().to_owned())
-        }
-
-        /// Store `secret` for `target` behind the page's back, as another
-        /// instance of the app would.
-        fn store_externally(&self, target: &str, secret: &str) {
-            self.values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(target.to_owned(), Secret::new(secret).expect("a secret"));
-        }
-
-        /// The one error a test can build with the public API: `Secret::new`
-        /// refuses an empty value, and the status cares only that the store
-        /// failed.
-        fn an_error() -> CredentialError {
-            Secret::new("").expect_err("an empty secret is refused")
-        }
-    }
-
-    impl SecureCredentialStore for CountingStore {
-        fn is_supported(&self) -> bool {
-            true
-        }
-
-        fn read(&self, target: &str) -> Result<Option<Secret>, CredentialError> {
-            self.reads.fetch_add(1, Ordering::Relaxed);
-            if self.fail_read.load(Ordering::Relaxed) {
-                return Err(Self::an_error());
-            }
-            Ok(self
-                .values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .get(target)
-                .cloned())
-        }
-
-        fn write(&self, target: &str, secret: &Secret) -> Result<(), CredentialError> {
-            if self.fail_write.load(Ordering::Relaxed) {
-                return Err(Self::an_error());
-            }
-            self.values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(target.to_owned(), secret.clone());
-            Ok(())
-        }
-
-        fn delete(&self, target: &str) -> Result<(), CredentialError> {
-            self.values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(target);
-            Ok(())
-        }
-    }
-
-    struct NoSecureStore;
-
-    impl SecureCredentialStore for NoSecureStore {
-        fn is_supported(&self) -> bool {
-            false
-        }
-        fn read(&self, _: &str) -> Result<Option<Secret>, CredentialError> {
-            Ok(None)
-        }
-        fn write(&self, _: &str, _: &Secret) -> Result<(), CredentialError> {
-            Ok(())
-        }
-        fn delete(&self, _: &str) -> Result<(), CredentialError> {
-            Ok(())
-        }
-    }
-
     #[component]
     fn CredentialErrorProbe() -> impl IntoElement {
         let configure = |state: &AppState| {
@@ -1459,9 +1351,10 @@ mod tests {
                 settings.model_base_url = "http://127.0.0.1:11434/v1".to_owned();
             });
         };
-        let unsupported = AppState::with_vault(
-            mt_core::credentials::CredentialVault::with_test_store(Arc::new(NoSecureStore)),
-        );
+        let unsupported =
+            AppState::with_vault(mt_core::credentials::CredentialVault::with_test_store(
+                Arc::new(crate::test_vault::NoStore),
+            ));
         configure(&unsupported);
         let unsupported_status = credential_status_text(&unsupported, Language::English);
         let unsupported_status_chinese = credential_status_text(&unsupported, Language::Chinese);
@@ -1475,8 +1368,8 @@ mod tests {
             .store_persistent_credential("synthetic")
             .expect_err("an unsupported store refuses a secure write in Chinese");
 
-        let failing = Arc::new(CountingStore::default());
-        failing.fail_write.store(true, Ordering::Relaxed);
+        let failing = Arc::new(FakeCredentialStore::new());
+        failing.set_fail_write(true);
         let failing_state = AppState::with_vault(
             mt_core::credentials::CredentialVault::with_test_store(failing),
         );
@@ -1491,8 +1384,8 @@ mod tests {
             .store_persistent_credential("synthetic")
             .expect_err("a failing store reports the write refusal in Chinese");
 
-        let unreadable = Arc::new(CountingStore::default());
-        unreadable.fail_read.store(true, Ordering::Relaxed);
+        let unreadable = Arc::new(FakeCredentialStore::new());
+        unreadable.set_fail_read(true);
         let unreadable_state = AppState::with_vault(
             mt_core::credentials::CredentialVault::with_test_store(unreadable),
         );
@@ -1542,8 +1435,8 @@ mod tests {
 
     /// The probe's vault: one per test binary, read by the test that drives the
     /// page so it can count the store reads.
-    static PROBE_STORE: LazyLock<Arc<CountingStore>> =
-        LazyLock::new(|| Arc::new(CountingStore::default()));
+    static PROBE_STORE: LazyLock<Arc<FakeCredentialStore>> =
+        LazyLock::new(|| Arc::new(FakeCredentialStore::new()));
 
     #[test]
     fn an_empty_base_url_uses_the_provider_default() {
@@ -1759,7 +1652,7 @@ mod tests {
         }
         // The store fails until the probe has seen the failure: a contended
         // store must show up and must not be remembered.
-        PROBE_STORE.fail_read.store(true, Ordering::Relaxed);
+        PROBE_STORE.set_fail_read(true);
         let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
             nsh_testing::windowed_root::<SettingsProbe>(),
         ))
@@ -1781,7 +1674,7 @@ mod tests {
 
         // The failure was a moment, not a state: an unrelated change re-reads
         // the vault and the status recovers without the endpoint moving.
-        PROBE_STORE.fail_read.store(false, Ordering::Relaxed);
+        PROBE_STORE.set_fail_read(false);
         app.clear("id:settings-model")
             .expect("clear the model field");
         app.type_text("id:settings-model", "probe-model")
@@ -1839,7 +1732,7 @@ mod tests {
         // The status is read from the vault for an endpoint change, and for
         // nothing else: typing in a field the status does not depend on, or
         // toggling the local counters, must not touch the secure store.
-        PROBE_STORE.forget_reads();
+        let reads = PROBE_STORE.reads();
         app.clear("id:settings-model")
             .expect("clear the model field");
         app.type_text("id:settings-model", "reads-check")
@@ -1847,7 +1740,7 @@ mod tests {
         app.wait_for("text:reads-check").expect("the model landed");
         assert_eq!(
             PROBE_STORE.reads(),
-            0,
+            reads,
             "the status read the vault for a model edit"
         );
         app.clear("id:settings-target-language")
@@ -1860,7 +1753,7 @@ mod tests {
             .expect("the counters were saved");
         assert_eq!(
             PROBE_STORE.reads(),
-            0,
+            reads,
             "the status read the vault for a preference change"
         );
 
@@ -1970,7 +1863,7 @@ mod tests {
         app.press("text:Close").expect("close settings");
         app.wait_for_gone("id:settings-page", std::time::Duration::from_secs(5))
             .expect("the page closed");
-        PROBE_STORE.store_externally(&target, "external-key");
+        PROBE_STORE.insert(&target, "external-key");
         app.press("id:title-settings").expect("open the menu again");
         app.wait_for("id:title-menu-settings").expect("the menu");
         app.press("id:title-menu-settings")
@@ -1979,52 +1872,9 @@ mod tests {
             .expect("the status read the store afresh");
     }
 
-    #[derive(Default)]
-    struct FailingDeleteStore {
-        values: Mutex<HashMap<String, Secret>>,
-        fail_delete: AtomicBool,
-    }
-
-    impl SecureCredentialStore for FailingDeleteStore {
-        fn is_supported(&self) -> bool {
-            true
-        }
-        fn read(&self, target: &str) -> Result<Option<Secret>, CredentialError> {
-            Ok(self
-                .values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .get(target)
-                .cloned())
-        }
-        fn read_versioned(
-            &self,
-            target: &str,
-        ) -> Result<Option<(Secret, Option<u64>)>, CredentialError> {
-            Ok(self.read(target)?.map(|secret| (secret, Some(1))))
-        }
-        fn write(&self, target: &str, secret: &Secret) -> Result<(), CredentialError> {
-            self.values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(target.to_owned(), secret.clone());
-            Ok(())
-        }
-        fn delete(&self, target: &str) -> Result<(), CredentialError> {
-            if self.fail_delete.load(Ordering::Relaxed) {
-                return Err(Secret::new("").expect_err("an empty secret is refused"));
-            }
-            self.values
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(target);
-            Ok(())
-        }
-    }
-
     #[component]
     fn FailedDeleteProbe() -> impl IntoElement {
-        let store = Arc::new(FailingDeleteStore::default());
+        let store = Arc::new(FakeCredentialStore::new());
         let state = AppState::with_vault(mt_core::credentials::CredentialVault::with_test_store(
             store.clone(),
         ));
@@ -2041,7 +1891,7 @@ mod tests {
             .w_full()
             .h(relative(1.0))
             .child(prims::primary_action("probe-arm", "Arm", move || {
-                store.fail_delete.store(true, Ordering::Relaxed);
+                store.set_fail_delete(true);
                 remove_state
                     .remove_credential()
                     .expect("the capture succeeds");
