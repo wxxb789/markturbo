@@ -1,12 +1,14 @@
 use super::*;
 
+use mt_core::test_support::credentials::FakeCredentialStore;
+
 static FAILED_SAVE_UNDO: std::sync::Mutex<Option<(bool, bool, bool)>> = std::sync::Mutex::new(None);
 
 #[component]
 fn FailedSaveKeepsUndoProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(
-        FailingWriteStore,
-    )));
+    let store = Arc::new(FakeCredentialStore::new());
+    store.set_fail_write(true);
+    let state = AppState::with_vault(CredentialVault::with_test_store(store));
     configure_endpoint(&state);
     state.clear_usage();
     let before = state.pending_undo.borrow().is_some();
@@ -41,7 +43,9 @@ static CAPTURE_FAILURE: std::sync::Mutex<Option<(String, bool, bool, String)>> =
 
 #[component]
 fn CaptureFailureProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(FailingReadStore)));
+    let store = Arc::new(FakeCredentialStore::new());
+    store.set_fail_read(true);
+    let state = AppState::with_vault(CredentialVault::with_test_store(store));
     configure_endpoint(&state);
     let error = state
         .remove_credential()
@@ -80,7 +84,9 @@ static FAILED_CAPTURE_KEEPS_UNDO: std::sync::Mutex<Option<(bool, bool, bool, boo
 
 #[component]
 fn FailedCaptureKeepsUndoProbe() -> impl IntoElement {
-    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(FailingReadStore)));
+    let store = Arc::new(FakeCredentialStore::new());
+    store.set_fail_read(true);
+    let state = AppState::with_vault(CredentialVault::with_test_store(store));
     configure_endpoint(&state);
     state.clear_usage();
     let before = state.pending_undo.borrow().is_some();

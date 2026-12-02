@@ -1847,7 +1847,8 @@ mod tests {
         variants.push(("wrong question id", wrong_question_id));
 
         for (label, wire) in variants {
-            let (base_url, requests) = one_shot_server(Provider::OpenAiResponses, wire.to_string());
+            let (base_url, requests, _loop_guard) =
+                one_shot_server(Provider::OpenAiResponses, wire.to_string());
             let prepared = prepared_revision_for_test(Provider::OpenAiResponses, &base_url);
             let disclosure = prepared.disclosure().clone();
             let mut consent = ConsentCapability::from_decision(
@@ -1883,7 +1884,8 @@ mod tests {
                 }]
             }));
 
-        let (base_url, requests) = one_shot_server(Provider::OpenAiResponses, wire.to_string());
+        let (base_url, requests, _loop_guard) =
+            one_shot_server(Provider::OpenAiResponses, wire.to_string());
         let prepared = prepared_revision_for_test(Provider::OpenAiResponses, &base_url);
         let disclosure = prepared.disclosure().clone();
         let mut consent =
@@ -1897,7 +1899,8 @@ mod tests {
     #[test]
     fn revision_loopback_fixtures_cover_all_supported_provider_wire_formats() {
         for provider in Provider::ALL {
-            let (base_url, requests) = one_shot_server(provider, valid_revision_response());
+            let (base_url, requests, _loop_guard) =
+                one_shot_server(provider, valid_revision_response());
             let prepared = prepared_revision_for_test(provider, &base_url);
             let disclosure = prepared.disclosure().clone();
             let mut consent = ConsentCapability::from_decision(
@@ -1991,7 +1994,8 @@ mod tests {
     fn revision_streaming_reassembles_exact_json_chunks() {
         let expected_response = valid_revision_response();
         for provider in Provider::ALL {
-            let (base_url, requests) = one_shot_server(provider, expected_response.clone());
+            let (base_url, requests, _loop_guard) =
+                one_shot_server(provider, expected_response.clone());
             let prepared = prepared_revision_for_test(provider, &base_url);
             let disclosure = prepared.disclosure().clone();
             let mut consent = ConsentCapability::from_decision(
@@ -2018,7 +2022,8 @@ mod tests {
     #[test]
     fn revision_response_limit_stops_stream_and_retains_only_answers() {
         let oversized_response = "x".repeat(REVISION_MAX_DECODED_RESPONSE_BYTES + 1);
-        let (base_url, requests) = one_shot_server(Provider::OpenAiResponses, oversized_response);
+        let (base_url, requests, _loop_guard) =
+            one_shot_server(Provider::OpenAiResponses, oversized_response);
         let (request, output, answers) = revision_fixture();
         let prepared = prepared_revision_from_parts(
             Provider::OpenAiResponses,
@@ -2059,7 +2064,7 @@ mod tests {
             ("401 Unauthorized", "authentication"),
             ("429 Too Many Requests", "rate-limited"),
         ] {
-            let (base_url, requests) = crate::test_support::loopback::serve_once(
+            let (base_url, requests, _loop_guard) = crate::test_support::loopback::serve_once(
                 crate::test_support::loopback::CannedResponse::status(status, Vec::new(), "{}"),
             )
             .into_parts();
@@ -2091,7 +2096,7 @@ mod tests {
     #[test]
     fn revision_model_failure_retains_answers_but_redacts_source_answer_and_raw_response() {
         let raw_response = "raw-revision-response-sentinel";
-        let (base_url, requests) =
+        let (base_url, requests, _loop_guard) =
             one_shot_server(Provider::OpenAiResponses, raw_response.to_owned());
         let (request, output, answers) = revision_fixture();
         let settings = settings(Provider::OpenAiResponses, &base_url);
@@ -2164,7 +2169,7 @@ mod tests {
             "question_coverage": []
         })
         .to_string();
-        let (base_url, requests) = one_shot_server(Provider::OpenAiChat, response);
+        let (base_url, requests, _loop_guard) = one_shot_server(Provider::OpenAiChat, response);
         let prepared =
             prepared_revision_from_parts(Provider::OpenAiChat, &base_url, request, output, answers);
         let expected_payload = prepared.payload.clone();
@@ -2244,7 +2249,8 @@ mod tests {
             "question_coverage": []
         })
         .to_string();
-        let (base_url, requests) = one_shot_server(Provider::OpenAiResponses, response);
+        let (base_url, requests, _loop_guard) =
+            one_shot_server(Provider::OpenAiResponses, response);
         let prepared = prepared_revision_from_parts(
             Provider::OpenAiResponses,
             &base_url,
@@ -2416,7 +2422,8 @@ mod tests {
             "kind": "intentionally_omitted",
             "reason": "The answered question is intentionally not written."
         });
-        let (base_url, requests) = one_shot_server(Provider::OpenAiResponses, wire.to_string());
+        let (base_url, requests, _loop_guard) =
+            one_shot_server(Provider::OpenAiResponses, wire.to_string());
         let prepared = prepared_revision_for_test(Provider::OpenAiResponses, &base_url);
         let disclosure = prepared.disclosure().clone();
         let mut consent =

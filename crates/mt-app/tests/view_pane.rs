@@ -3,9 +3,6 @@
 
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
-use nsh_testing::Headless;
-
 mod support;
 
 #[test]
@@ -51,10 +48,7 @@ fn documents_open_in_source_then_in_the_pane_last_chosen() {
 
     // A new session reads the pane back: the same document opens in Split.
     drop(app);
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("restart the app");
-    app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
-        .expect("wide viewport");
+    let mut app = fixture.start_with(support::Start::new().viewport(1440.0, 900.0));
     app.wait_for("id:stage-dock >> text:First heading")
         .expect("the restarted app opens in the pane last chosen");
     app.wait_for("label:Markdown source")

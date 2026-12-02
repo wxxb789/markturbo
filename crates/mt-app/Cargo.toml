@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
 name = "mt_app"
@@ -15,13 +16,10 @@ doctest = false
 name = "markturbo"
 path = "src/main.rs"
 
-# All of `tests/*.rs` as one binary for the app suites (see the file header).
-# `test = false` keeps it out of plain `cargo test`, which runs the per-file
-# binaries instead.
+# All of `tests/*.rs` as one binary, selected with `--test suite`.
 [[test]]
 name = "suite"
 path = "tests/suite.rs"
-test = false
 
 [features]
 default = ["model-transport"]

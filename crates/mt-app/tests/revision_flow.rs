@@ -2,22 +2,18 @@
 //! provider. The server returns a fixed Review and a streaming Revision so the
 //! app's real transport, disclosure, approval and apply paths run.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc::RecvTimeoutError;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mt_core::settings::Language;
-use mt_core::test_support::loopback::{CannedResponse, LoopbackEndpoint, serve};
+use mt_core::test_support::loopback::{CannedResponse, HoldOutcome, LoopbackEndpoint, serve};
 use nsh_core::prelude::*;
-use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 
 mod support;
 
 #[test]
 fn cancelling_revision_stops_the_pending_request_and_restores_review() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
     let question = "Which audience should this revision prioritize?";
     let unanswered_question = "What should readers do after reading it?";
@@ -46,11 +42,8 @@ fn cancelling_revision_stops_the_pending_request_and_restores_review() {
             CannedResponse::Hold
         }
     });
-    let (document, _directory, _config) = revision_fixture(source, server.base_url());
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(px(1440.0), px(900.0)))
-        .expect("wide viewport");
+    let (document, _directory) = revision_fixture(&fixture, source, server.base_url());
+    let mut app = fixture.start_with(support::Start::new().viewport(1440.0, 900.0));
     app.wait_for("label:Markdown source")
         .expect("source editor");
     app.type_text("label:Markdown source", "\nUnsaved edit.")
@@ -109,7 +102,6 @@ fn cancelling_revision_stops_the_pending_request_and_restores_review() {
             .expect("the finding selector"),
         "preparing Revision hides the expanded finding"
     );
-    let disconnect_deadline = Instant::now() + Duration::from_secs(5);
     support::hold_send(&mut app);
     server
         .requests()
@@ -120,14 +112,16 @@ fn cancelling_revision_stops_the_pending_request_and_restores_review() {
         .expect("original Review restored");
     app.wait_for("text:The title needs a clearer promise.")
         .expect("the expanded finding is restored");
-    // Hold also closes the request channel on read timeout, so require it to close earlier.
-    let disconnect = server
-        .requests()
-        .recv_timeout(disconnect_deadline.saturating_duration_since(Instant::now()));
-    assert!(
-        matches!(&disconnect, Err(RecvTimeoutError::Disconnected))
-            && Instant::now() < disconnect_deadline,
-        "the pending HTTP request did not disconnect: {disconnect:?}"
+    // The fake's own read times out after 10 s; require the client's close
+    // within 5 s.
+    let outcome = server
+        .held_outcomes()
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the client closed the pending HTTP request within 5 s");
+    assert_eq!(
+        outcome,
+        HoldOutcome::ClientClosed,
+        "the pending HTTP request ended without the client closing it"
     );
     let restored_buffer = app
         .screen()
@@ -167,7 +161,7 @@ fn cancelling_revision_stops_the_pending_request_and_restores_review() {
 
 #[test]
 fn partial_accept_records_the_final_split_once() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
     let review_output = serde_json::json!({
         "schema_version": "review-v1",
@@ -207,42 +201,15 @@ fn partial_accept_records_the_final_split_once() {
 
     let server =
         serve_review_and_revision(4, review_output.to_string(), revision_output.to_string());
-    let base_url = server.base_url();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let config = tempfile::tempdir().expect("config dir");
     let document = dir.path().join("plan.md");
     std::fs::write(&document, source).expect("write fixture");
-    let endpoint = mt_core::model::EndpointIdentity::parse(
-        mt_core::model::Provider::OpenAiChat,
-        Some(base_url),
-    )
-    .expect("endpoint");
-    let identity = endpoint.credential_target().to_string();
-    std::fs::write(
-        config.path().join("settings.toml"),
-        format!(
-            "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
-        ),
-    )
-    .expect("write settings");
+    settings_pointing_at(&fixture, server.base_url());
+    fixture.set_var("MARKTURBO_OPEN", &document);
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
-    );
-    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
-
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1280.0),
-        nsh_engine::Points(800.0),
-    ))
-    .expect("wide viewport");
+    let mut app = fixture.start();
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -489,22 +456,22 @@ fn two_change_outputs(source: &str) -> (String, String) {
 /// the returned guards. The buffer holds `source` with `\n` line ends, and
 /// the Revision's ranges are in the buffer's text.
 fn start_field_over_buffer(
+    fixture: &support::AppFixture,
     source: &str,
 ) -> (
     Headless,
     std::path::PathBuf,
-    tempfile::TempDir,
     tempfile::TempDir,
     LoopbackEndpoint,
 ) {
     let buffer = source.replace("\r\n", "\n");
     let (review_output, revision_output) = two_change_outputs(&buffer);
     let server = serve_review_and_revision(4, review_output, revision_output);
-    let (document, directory, config) = revision_fixture(source, server.base_url());
-    let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
-        RevisionFieldOverBuffer,
-    >()))
-    .expect("start the field over the buffer");
+    let (document, directory) = revision_fixture(fixture, source, server.base_url());
+    let mut app = fixture.start_root(
+        support::Start::new(),
+        nsh_testing::windowed_root::<RevisionFieldOverBuffer>(),
+    );
     app.wait_for(&format!("text:Buffer: {buffer}"))
         .expect("document loaded");
     app.press("text:Review").expect("prepare Review");
@@ -518,35 +485,33 @@ fn start_field_over_buffer(
         .expect("the hunks arrive");
     app.wait_for("text:0 of 2 decided")
         .expect("nothing is decided yet");
-    (app, document, directory, config, server)
+    (app, document, directory, server)
 }
 
 fn revision_fixture(
+    fixture: &support::AppFixture,
     source: &str,
     base_url: &str,
-) -> (std::path::PathBuf, tempfile::TempDir, tempfile::TempDir) {
+) -> (std::path::PathBuf, tempfile::TempDir) {
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let document = directory.path().join("plan.md");
     std::fs::write(&document, source).expect("write document");
+    settings_pointing_at(fixture, base_url);
+    fixture.set_var("MARKTURBO_OPEN", &document);
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
+    (document, directory)
+}
+
+fn settings_pointing_at(fixture: &support::AppFixture, base_url: &str) {
     let endpoint = mt_core::model::EndpointIdentity::parse(
         mt_core::model::Provider::OpenAiChat,
         Some(base_url),
     )
     .expect("endpoint");
     let identity = endpoint.credential_target();
-    std::fs::write(config.path().join("settings.toml"), format!(
+    std::fs::write(fixture.config().join("settings.toml"), format!(
         "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
     )).expect("write settings");
-    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
-    );
-    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    (document, directory, config)
 }
 
 /// Accept writes its hunk into the buffer at once, and only that hunk; a
@@ -556,9 +521,9 @@ fn revision_fixture(
 /// unwritten, and nothing reaches the disk.
 #[test]
 fn decisions_write_at_once_and_undo_restores_the_exact_text() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
-    let (mut app, document, _directory, _config, _server) = start_field_over_buffer(source);
+    let (mut app, document, _directory, _server) = start_field_over_buffer(&fixture, source);
 
     // Accept the docked first hunk: its replacement is in the buffer now,
     // before any `Done`, and the second line is untouched.
@@ -646,9 +611,9 @@ fn decisions_write_at_once_and_undo_restores_the_exact_text() {
 /// rejections. A second `Ctrl+Enter` records nothing more.
 #[test]
 fn rejecting_every_hunk_then_done_keeps_the_exact_bytes() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original 标题 🎉\r\nUnchanged 第二行 😀\r\n";
-    let (mut app, document, _directory, config, _server) = start_field_over_buffer(source);
+    let (mut app, document, _directory, _server) = start_field_over_buffer(&fixture, source);
     // The editor breaks lines at `\r\n` and holds `\n`; saving restores the
     // file's line ends, which nothing here does.
     let bytes = format!("Bytes: {:?}", source.replace("\r\n", "\n"));
@@ -689,7 +654,7 @@ fn rejecting_every_hunk_then_done_keeps_the_exact_bytes() {
         "one decision record: two rejected, nothing applied"
     );
 
-    let store = config.path().join("data/usage.json");
+    let store = fixture.data().join("usage.json");
     let finalized = std::fs::read(&store).expect("finalized usage aggregate");
     app.press_key("ctrl+enter").expect("Ctrl+Enter again");
     support::wait_for_marker(
@@ -708,9 +673,9 @@ fn rejecting_every_hunk_then_done_keeps_the_exact_bytes() {
 /// while the untouched hunk still lands on its own, moved bytes.
 #[test]
 fn an_edit_between_decisions_refuses_the_undo_it_would_corrupt() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
-    let (mut app, document, _directory, _config, _server) = start_field_over_buffer(source);
+    let (mut app, document, _directory, _server) = start_field_over_buffer(&fixture, source);
 
     app.press_key("a").expect("accept the first hunk");
     app.wait_for("text:Buffer: Revised\nUnchanged\n")
@@ -755,9 +720,9 @@ fn an_edit_between_decisions_refuses_the_undo_it_would_corrupt() {
 /// were.
 #[test]
 fn copy_exports_only_the_approved_result_and_saves_nothing() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
-    let (mut app, document, _directory, _config, _server) = start_field_over_buffer(source);
+    let (mut app, document, _directory, _server) = start_field_over_buffer(&fixture, source);
     // The footer's actions lead with `Done`: a phone-width window would clip
     // the trailing ones, so the whole row is judged at a desktop size.
     app.set_viewport(nsh_core::Size::new(px(1440.0), px(900.0)))
@@ -823,15 +788,12 @@ fn copy_exports_only_the_approved_result_and_saves_nothing() {
 /// what it would reverse.
 #[test]
 fn copy_beside_a_live_undo_keeps_its_own_confirmation() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
     let (review, revision) = two_change_outputs(source);
     let server = serve_review_and_revision(2, review, revision);
-    let (_document, _directory, _config) = revision_fixture(source, server.base_url());
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(px(1440.0), px(900.0)))
-        .expect("wide viewport");
+    let (_document, _directory) = revision_fixture(&fixture, source, server.base_url());
+    let mut app = fixture.start_with(support::Start::new().viewport(1440.0, 900.0));
     app.wait_for("label:Markdown source")
         .expect("source editor");
     app.press("id:title-review").expect("prepare Review");
@@ -882,9 +844,9 @@ const REPLACEMENT: &str = "Typed over everything\n";
 
 #[test]
 fn an_edit_over_every_hunk_keeps_accept_disabled_and_done_writes_nothing() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
-    let (mut app, document, _directory, _config, _server) = start_field_over_buffer(source);
+    let (mut app, document, _directory, _server) = start_field_over_buffer(&fixture, source);
 
     app.press("text:Replace the document")
         .expect("type over the document");
@@ -1011,7 +973,7 @@ fn RevisionAcrossDocuments() -> impl IntoElement {
 /// document.
 #[test]
 fn a_prepared_review_keeps_an_in_flight_revision_until_it_is_sent() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
     let (review_output, revision_output) = two_change_outputs(source);
     let (release, released) = std::sync::mpsc::channel::<()>();
@@ -1023,9 +985,7 @@ fn a_prepared_review_keeps_an_in_flight_revision_until_it_is_sent() {
             CannedResponse::json(review_body(&review_output))
         }
     });
-    let base_url = server.base_url();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let document = directory.path().join("plan.md");
     let other = directory.path().join("other.md");
     // The other document starts with the reviewed one's text: a placement
@@ -1034,28 +994,14 @@ fn a_prepared_review_keeps_an_in_flight_revision_until_it_is_sent() {
     let other_source = "Original\nUnchanged\nMore\n";
     std::fs::write(&document, source).expect("write document");
     std::fs::write(&other, other_source).expect("write other document");
-    let endpoint = mt_core::model::EndpointIdentity::parse(
-        mt_core::model::Provider::OpenAiChat,
-        Some(base_url),
-    )
-    .expect("endpoint");
-    let identity = endpoint.credential_target();
-    std::fs::write(config.path().join("settings.toml"), format!(
-        "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
-    )).expect("write settings");
-    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
-    mt_app::test_env::set_var("MARKTURBO_OTHER", &other);
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
+    settings_pointing_at(&fixture, server.base_url());
+    fixture.set_var("MARKTURBO_OPEN", &document);
+    fixture.set_var("MARKTURBO_OTHER", &other);
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
+    let mut app = fixture.start_root(
+        support::Start::new(),
+        nsh_testing::windowed_root::<RevisionAcrossDocuments>(),
     );
-    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
-        RevisionAcrossDocuments,
-    >()))
-    .expect("start the two-document controls");
     app.wait_for("text:Tabs: 1").expect("document loaded");
     app.press("text:Review").expect("prepare Review");
     app.press("text:Send Review").expect("send Review");
@@ -1158,7 +1104,7 @@ fn a_prepared_review_keeps_an_in_flight_revision_until_it_is_sent() {
 // send cannot redirect it.
 #[test]
 fn a_prepared_revision_lands_on_the_tab_that_prepared_it() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
     let other_source = "Original\nUnchanged\nMore\n";
     let (review_output, revision_output) = two_change_outputs(source);
@@ -1171,35 +1117,19 @@ fn a_prepared_revision_lands_on_the_tab_that_prepared_it() {
             CannedResponse::json(review_body(&review_output))
         }
     });
-    let base_url = server.base_url();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let document = directory.path().join("plan.md");
     let other = directory.path().join("other.md");
     std::fs::write(&document, source).expect("write document");
     std::fs::write(&other, other_source).expect("write other document");
-    let endpoint = mt_core::model::EndpointIdentity::parse(
-        mt_core::model::Provider::OpenAiChat,
-        Some(base_url),
-    )
-    .expect("endpoint");
-    let identity = endpoint.credential_target();
-    std::fs::write(config.path().join("settings.toml"), format!(
-        "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
-    )).expect("write settings");
-    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
-    mt_app::test_env::set_var("MARKTURBO_OTHER", &other);
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
+    settings_pointing_at(&fixture, server.base_url());
+    fixture.set_var("MARKTURBO_OPEN", &document);
+    fixture.set_var("MARKTURBO_OTHER", &other);
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
+    let mut app = fixture.start_root(
+        support::Start::new(),
+        nsh_testing::windowed_root::<RevisionAcrossDocuments>(),
     );
-    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
-        RevisionAcrossDocuments,
-    >()))
-    .expect("start the two-document controls");
     app.wait_for("text:Tabs: 1").expect("document loaded");
 
     // A reviews; B reviews too, so B has a Revision context of its own.
@@ -1281,18 +1211,12 @@ fn serve_review_and_revision(
 // inert under the Translation card, and nothing of it reaches the proposal.
 #[test]
 fn revision_keys_are_inert_under_a_translation_card() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
     let (review, revision) = two_change_outputs(source);
     let server = serve_review_and_revision(2, review, revision);
-    let (_document, _directory, _config) = revision_fixture(source, server.base_url());
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1280.0),
-        nsh_engine::Points(800.0),
-    ))
-    .expect("wide viewport");
+    let (_document, _directory) = revision_fixture(&fixture, source, server.base_url());
+    let mut app = fixture.start();
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -1367,18 +1291,12 @@ fn revision_keys_are_inert_under_a_translation_card() {
 // and decides nothing.
 #[test]
 fn a_decision_survives_the_cancel_of_a_later_review() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
     let (review, revision) = two_change_outputs(source);
     let server = serve_review_and_revision(2, review, revision);
-    let (_document, _directory, _config) = revision_fixture(source, server.base_url());
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1280.0),
-        nsh_engine::Points(800.0),
-    ))
-    .expect("wide viewport");
+    let (_document, _directory) = revision_fixture(&fixture, source, server.base_url());
+    let mut app = fixture.start();
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -1477,62 +1395,22 @@ fn a_decision_survives_the_cancel_of_a_later_review() {
 // that card still lands its hunks.
 #[test]
 fn a_background_reviews_answer_leaves_another_tabs_revision_card() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
     let (review_output, revision_output) = two_change_outputs(source);
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let (release_answer, answer_waits) = std::sync::mpsc::channel::<()>();
-    let server = std::thread::spawn(move || {
-        let mut reviews = 0;
-        for _ in 0..4 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
-            let body = read_http_body(&mut stream);
-            let request: serde_json::Value =
-                serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
-            if request["stream"].as_bool().unwrap_or(false) {
-                write_sse(&mut stream, &revision_output);
-            } else {
-                reviews += 1;
-                if reviews == 3 {
-                    let _ = answer_waits.recv();
-                }
-                write_review_json(&mut stream, &review_output);
-            }
+    let server = serve(4, move |index, request| {
+        if is_streaming(&request.body) {
+            CannedResponse::sse(revision_events(&revision_output))
+        } else if index == 2 {
+            CannedResponse::gated(CannedResponse::json(review_body(&review_output)))
+        } else {
+            CannedResponse::json(review_body(&review_output))
         }
     });
-    let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
-    let document = directory.path().join("plan.md");
+    let (document, directory) = revision_fixture(&fixture, source, server.base_url());
     let other = directory.path().join("other.md");
-    std::fs::write(&document, source).expect("write document");
     std::fs::write(&other, source).expect("write other document");
-    let endpoint = mt_core::model::EndpointIdentity::parse(
-        mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
-    )
-    .expect("endpoint");
-    let identity = endpoint.credential_target();
-    std::fs::write(config.path().join("settings.toml"), format!(
-        "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
-    )).expect("write settings");
-    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
-    );
-    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1280.0),
-        nsh_engine::Points(800.0),
-    ))
-    .expect("wide viewport");
+    let mut app = fixture.start();
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -1585,7 +1463,7 @@ fn a_background_reviews_answer_leaves_another_tabs_revision_card() {
     mt_app::test_vault::on_review_generation_checked(move || {
         let _ = checked_tx.send(());
     });
-    release_answer.send(()).expect("release A's answer");
+    server.release(2);
     checked_rx
         .recv_timeout(Duration::from_secs(20))
         .expect("A's answer reached the app");
@@ -1602,7 +1480,6 @@ fn a_background_reviews_answer_leaves_another_tabs_revision_card() {
         .expect("B's Revision answer still lands");
     app.wait_for("text:0 of 2 decided")
         .expect("B's hunks arrived");
-    let _ = server.join();
     assert_eq!(
         std::fs::read_to_string(&document).unwrap(),
         source,
@@ -1619,64 +1496,22 @@ fn a_background_reviews_answer_leaves_another_tabs_revision_card() {
 // transport stays live while the answer lands, and its hunks still arrive.
 #[test]
 fn a_background_reviews_answer_leaves_a_sent_revisions_result_alone() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
     let (review_output, revision_output) = two_change_outputs(source);
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let (release_answer, answer_waits) = std::sync::mpsc::channel::<()>();
-    let (release_revision, revision_waits) = std::sync::mpsc::channel::<()>();
-    let server = std::thread::spawn(move || {
-        let mut reviews = 0;
-        for _ in 0..4 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
-            let body = read_http_body(&mut stream);
-            let request: serde_json::Value =
-                serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
-            if request["stream"].as_bool().unwrap_or(false) {
-                let _ = revision_waits.recv();
-                write_sse(&mut stream, &revision_output);
-            } else {
-                reviews += 1;
-                if reviews == 3 {
-                    let _ = answer_waits.recv();
-                }
-                write_review_json(&mut stream, &review_output);
-            }
+    let server = serve(4, move |index, request| {
+        if is_streaming(&request.body) {
+            CannedResponse::gated(CannedResponse::sse(revision_events(&revision_output)))
+        } else if index == 2 {
+            CannedResponse::gated(CannedResponse::json(review_body(&review_output)))
+        } else {
+            CannedResponse::json(review_body(&review_output))
         }
     });
-    let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
-    let document = directory.path().join("plan.md");
+    let (_document, directory) = revision_fixture(&fixture, source, server.base_url());
     let other = directory.path().join("other.md");
-    std::fs::write(&document, source).expect("write document");
     std::fs::write(&other, source).expect("write other document");
-    let endpoint = mt_core::model::EndpointIdentity::parse(
-        mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
-    )
-    .expect("endpoint");
-    let identity = endpoint.credential_target();
-    std::fs::write(config.path().join("settings.toml"), format!(
-        "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
-    )).expect("write settings");
-    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
-    );
-    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1280.0),
-        nsh_engine::Points(800.0),
-    ))
-    .expect("wide viewport");
+    let mut app = fixture.start();
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -1731,7 +1566,7 @@ fn a_background_reviews_answer_leaves_a_sent_revisions_result_alone() {
     mt_app::test_vault::on_review_generation_checked(move || {
         let _ = checked_tx.send(());
     });
-    release_answer.send(()).expect("release A's answer");
+    server.release(2);
     checked_rx
         .recv_timeout(Duration::from_secs(20))
         .expect("A's answer reached the app");
@@ -1745,83 +1580,31 @@ fn a_background_reviews_answer_leaves_a_sent_revisions_result_alone() {
     );
 
     // The transport still delivers: releasing the answer lands the hunks.
-    release_revision
-        .send(())
-        .expect("release the Revision answer");
+    server.release(3);
     app.wait_for_within("id:revision-accept", Duration::from_secs(20))
         .expect("B's Revision answer still lands");
     app.wait_for("text:0 of 2 decided")
         .expect("B's hunks arrived");
-    let _ = server.join();
 }
 
 #[test]
 fn sending_another_tabs_review_leaves_a_sent_revision_alone() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
     let (review_output, revision_output) = two_change_outputs(source);
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let (revision_started_tx, revision_started_rx) = std::sync::mpsc::sync_channel::<()>(1);
-    let (release_revision, revision_waits) = std::sync::mpsc::channel::<()>();
-    let (b_review_started_tx, b_review_started_rx) = std::sync::mpsc::sync_channel::<()>(1);
-    let (release_b_review, b_review_waits) = std::sync::mpsc::channel::<()>();
-    let (server_done_tx, server_done_rx) = std::sync::mpsc::channel::<()>();
-    let server = std::thread::spawn(move || {
-        let Some(mut stream) = accept_within(&listener, Duration::from_secs(20)) else {
-            return;
-        };
-        read_http_body(&mut stream);
-        write_review_json(&mut stream, &review_output);
-        let Some(mut stream) = accept_within(&listener, Duration::from_secs(20)) else {
-            return;
-        };
-        read_http_body(&mut stream);
-        let _ = revision_started_tx.send(());
-        let revision = std::thread::spawn(move || {
-            let _ = revision_waits.recv_timeout(Duration::from_secs(30));
-            write_sse(&mut stream, &revision_output);
-        });
-        let Some(mut stream) = accept_within(&listener, Duration::from_secs(20)) else {
-            return;
-        };
-        read_http_body(&mut stream);
-        let _ = b_review_started_tx.send(());
-        let _ = b_review_waits.recv_timeout(Duration::from_secs(30));
-        write_review_json(&mut stream, &review_output);
-        let _ = revision.join();
-        let _ = server_done_tx.send(());
+    let server = serve(3, move |index, request| {
+        if is_streaming(&request.body) {
+            CannedResponse::gated(CannedResponse::sse(revision_events(&revision_output)))
+        } else if index == 2 {
+            CannedResponse::gated(CannedResponse::json(review_body(&review_output)))
+        } else {
+            CannedResponse::json(review_body(&review_output))
+        }
     });
-    let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
-    let document = directory.path().join("plan.md");
+    let (_document, directory) = revision_fixture(&fixture, source, server.base_url());
     let other = directory.path().join("other.md");
-    std::fs::write(&document, source).expect("write document");
     std::fs::write(&other, source).expect("write other document");
-    let endpoint = mt_core::model::EndpointIdentity::parse(
-        mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
-    )
-    .expect("endpoint");
-    let identity = endpoint.credential_target();
-    std::fs::write(config.path().join("settings.toml"), format!(
-        "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
-    )).expect("write settings");
-    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
-    );
-    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1280.0),
-        nsh_engine::Points(800.0),
-    ))
-    .expect("wide viewport");
+    let mut app = fixture.start();
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -1838,9 +1621,16 @@ fn sending_another_tabs_review_leaves_a_sent_revision_alone() {
     support::hold_send(&mut app);
     app.wait_for("id:revision-busy")
         .expect("A's Revision is in flight");
-    revision_started_rx
+    let reviewed = server
+        .requests()
+        .recv_timeout(Duration::from_secs(20))
+        .expect("A's Review reached the server");
+    assert!(!is_streaming(&reviewed.body));
+    let revision = server
+        .requests()
         .recv_timeout(Duration::from_secs(20))
         .expect("A's Revision reached the server");
+    assert!(is_streaming(&revision.body));
 
     // B is idle: A's Revision row does not follow the tab, and coming back
     // to A shows it again.
@@ -1873,9 +1663,11 @@ fn sending_another_tabs_review_leaves_a_sent_revision_alone() {
     support::hold_send(&mut app);
     app.wait_for_gone("id:consent-card", Duration::from_secs(2))
         .expect("B's Review is out");
-    b_review_started_rx
+    let review = server
+        .requests()
         .recv_timeout(Duration::from_secs(20))
         .expect("B's Review reached the server");
+    assert!(!is_streaming(&review.body));
 
     // B shows its own waiting line, never A's Revision row; Escape cancels
     // B's Review and discards its late answer.
@@ -1890,7 +1682,7 @@ fn sending_another_tabs_review_leaves_a_sent_revision_alone() {
     mt_app::test_vault::on_review_generation_checked(move || {
         let _ = b_checked_tx.send(());
     });
-    release_b_review.send(()).expect("release B's answer");
+    server.release(2);
     b_checked_rx
         .recv_timeout(Duration::from_secs(20))
         .expect("B's late answer reached its generation check");
@@ -1921,9 +1713,7 @@ fn sending_another_tabs_review_leaves_a_sent_revision_alone() {
         .expect("the consent closed");
 
     // A's release must still land on A, under its own name.
-    release_revision
-        .send(())
-        .expect("release A's Revision answer");
+    server.release(1);
     app.press_key("mod+p").expect("open the palette");
     app.type_text("id:palette-input", "plan")
         .expect("filter back to plan.md");
@@ -1934,10 +1724,6 @@ fn sending_another_tabs_review_leaves_a_sent_revision_alone() {
         .expect("A's Revision still lands");
     app.wait_for("text:0 of 2 decided")
         .expect("A's hunks arrived");
-    server_done_rx
-        .recv_timeout(Duration::from_secs(20))
-        .expect("the server finished");
-    let _ = server.join();
 }
 
 // A Revision on one document blocks `Prepare revision` on another, with the
@@ -1945,68 +1731,20 @@ fn sending_another_tabs_review_leaves_a_sent_revision_alone() {
 // slot for the next one.
 #[test]
 fn a_revision_on_another_document_waits_and_closing_its_tab_frees_it() {
-    let _guard = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let source = "Original\nUnchanged\n";
     let (review_output, revision_output) = two_change_outputs(source);
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
-    let (revision_started_tx, revision_started_rx) = std::sync::mpsc::sync_channel::<()>(1);
-    let (release_revision, revision_waits) = std::sync::mpsc::channel::<()>();
-    let server = std::thread::spawn(move || {
-        // A's Review answers at once.
-        let Some(mut stream) = accept_within(&listener, Duration::from_secs(20)) else {
-            return;
-        };
-        read_http_body(&mut stream);
-        write_review_json(&mut stream, &review_output);
-        // A's Revision is held open.
-        let Some(mut stream) = accept_within(&listener, Duration::from_secs(20)) else {
-            return;
-        };
-        read_http_body(&mut stream);
-        let _ = revision_started_tx.send(());
-        let revision = std::thread::spawn(move || {
-            let _ = revision_waits.recv_timeout(Duration::from_secs(60));
-            write_sse(&mut stream, &revision_output);
-        });
-        // B's Review answers while the Revision still waits.
-        let Some(mut stream) = accept_within(&listener, Duration::from_secs(20)) else {
-            return;
-        };
-        read_http_body(&mut stream);
-        write_review_json(&mut stream, &review_output);
-        let _ = revision.join();
+    let server = serve(3, move |_, request| {
+        if is_streaming(&request.body) {
+            CannedResponse::gated(CannedResponse::sse(revision_events(&revision_output)))
+        } else {
+            CannedResponse::json(review_body(&review_output))
+        }
     });
-    let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
-    let document = directory.path().join("plan.md");
+    let (_document, directory) = revision_fixture(&fixture, source, server.base_url());
     let other = directory.path().join("other.md");
-    std::fs::write(&document, source).expect("write document");
     std::fs::write(&other, source).expect("write other document");
-    let endpoint = mt_core::model::EndpointIdentity::parse(
-        mt_core::model::Provider::OpenAiChat,
-        Some(&base_url),
-    )
-    .expect("endpoint");
-    let identity = endpoint.credential_target();
-    std::fs::write(config.path().join("settings.toml"), format!(
-        "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\nusage-metrics-enabled = true\n"
-    )).expect("write settings");
-    mt_app::test_env::set_var("MARKTURBO_OPEN", &document);
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
-    );
-    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(
-        nsh_engine::Points(1280.0),
-        nsh_engine::Points(800.0),
-    ))
-    .expect("wide viewport");
+    let mut app = fixture.start();
     app.wait_for("label:Markdown source")
         .expect("source editor");
 
@@ -2023,9 +1761,16 @@ fn a_revision_on_another_document_waits_and_closing_its_tab_frees_it() {
     support::hold_send(&mut app);
     app.wait_for("id:revision-busy")
         .expect("A's Revision is in flight");
-    revision_started_rx
+    let reviewed = server
+        .requests()
+        .recv_timeout(Duration::from_secs(20))
+        .expect("A's Review reached the server");
+    assert!(!is_streaming(&reviewed.body));
+    let revision = server
+        .requests()
         .recv_timeout(Duration::from_secs(20))
         .expect("A's Revision reached the server");
+    assert!(is_streaming(&revision.body));
 
     // B gets its own Review result; `Prepare revision` waits, with the reason.
     app.press_key("mod+p").expect("open the palette");
@@ -2082,10 +1827,7 @@ fn a_revision_on_another_document_waits_and_closing_its_tab_frees_it() {
         .expect("cancel the Revision consent");
     app.wait_for_gone("id:consent-card", Duration::from_secs(2))
         .expect("the consent closed");
-    release_revision
-        .send(())
-        .expect("release A's Revision answer");
-    let _ = server.join();
+    server.release(1);
 }
 
 /// Whether the buffer line reads `text` exactly (`shows` trims the final
@@ -2123,61 +1865,10 @@ fn revision_usage_totals() -> (u64, u64, u64, u64) {
         })
 }
 
-/// Accept one loopback connection, or `None` after `timeout`: a server that
-/// waits forever turns a missing request into a hung test.
-fn accept_within(listener: &TcpListener, timeout: Duration) -> Option<TcpStream> {
-    listener
-        .set_nonblocking(true)
-        .expect("nonblocking listener");
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                stream.set_nonblocking(false).expect("blocking stream");
-                return Some(stream);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if std::time::Instant::now() >= deadline {
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => return None,
-        }
-    }
-}
-
-fn read_http_body(stream: &mut TcpStream) -> Vec<u8> {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("read timeout");
-    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-    let mut content_length = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read header");
-        if line == "\r\n" || line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().expect("content length");
-        }
-    }
-    let mut body = vec![0; content_length];
-    reader.read_exact(&mut body).expect("read body");
-    body
-}
-
 fn is_streaming(body: &[u8]) -> bool {
     let request: serde_json::Value =
         serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
     request["stream"].as_bool().unwrap_or(false)
-}
-
-fn write_review_json(stream: &mut TcpStream, output: &str) {
-    write_response(stream, "application/json", review_body(output).as_bytes());
 }
 
 fn review_body(output: &str) -> String {
@@ -2192,14 +1883,6 @@ fn review_body(output: &str) -> String {
         }]
     })
     .to_string()
-}
-
-fn write_sse(stream: &mut TcpStream, output: &str) {
-    write_response(
-        stream,
-        "text/event-stream",
-        revision_events(output).as_bytes(),
-    );
 }
 
 fn revision_events(output: &str) -> String {
@@ -2224,14 +1907,4 @@ fn revision_events(output: &str) -> String {
     }
     events.push_str("data: [DONE]\n\n");
     events
-}
-
-fn write_response(stream: &mut TcpStream, content_type: &str, body: &[u8]) {
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        body.len(),
-    );
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
 }

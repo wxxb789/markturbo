@@ -3,6 +3,7 @@
 //! the saved copy under a new tab id, the source identity the in-flight work
 //! was bound to.
 
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use mt_core::test_support::loopback::{CannedResponse, serve};
@@ -66,7 +67,14 @@ fn a_translation_result_does_not_land_after_save_as() {
     support::hold_send(&mut app);
 
     let deadline = Instant::now() + TIMEOUT;
-    while provider.requests().try_recv().is_err() {
+    loop {
+        match provider.requests().try_recv() {
+            Ok(_) => break,
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                panic!("the loopback fake exited before the translation request left")
+            }
+        }
         assert!(
             Instant::now() < deadline,
             "the translation request never left: {:?}",

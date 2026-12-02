@@ -57,8 +57,9 @@ combined `check ci` on `ubuntu-24.04`, the workspace suites under
 suite` on `macos-15` and `windows-2022`, as a non-blocking safety net
 rather than a PR gate. `suite` links every `crates/mt-app/tests/*.rs`
 file into one binary, because every test binary links the whole app; plain
-`cargo test` never builds it and keeps the per-file binaries: most of these
-tests set process environment variables and need their own process. The nightly run
+`cargo test` builds it as the crate's one test target (`autotests = false`
+keeps the per-file targets from existing), and nextest gives each of these
+tests its own process for the environment they set. The nightly run
 is also what saves the rust-cache entries the PR jobs restore; PR jobs only
 restore. The PR workflow
 classifies the diff before it spends runner time, in two steps. When every
@@ -90,12 +91,12 @@ uv run --locked --project scripts scripts/mt.py check ci   # the PR gate
 
 `cargo nextest` is the parallel runner CI uses for both crates; install it once
 with `cargo install cargo-nextest --locked`. `--test suite` is the mt-app
-default: plain `cargo test` builds each `tests/*.rs` file as its own
-executable, so a library change relinks all of them and Windows Defender scans
-each new executable on first open. `suite` links the same files once while
-nextest still gives every test its own process; the tests that own the process
-environment hold one process-wide lock (`mt_app::test_env::lock`) as well, so
-the binary stays correct under a threaded runner.
+default: `autotests = false` keeps Cargo from building each `tests/*.rs` file
+as its own executable, where a library change would relink all of them and
+Windows Defender would scan each new executable on first open; `suite` links
+the same files once. Nextest gives every test its own process; the tests that
+own the process environment hold one process-wide lock (`mt_app::test_env::lock`)
+as well, so the binary stays correct under a threaded runner.
 `cargo test` remains the only one of the two that runs doctests, but both
 workspace libraries set `doctest = false` and no gate pays for the zero-test
 `--doc` compile. `check fast` reads the workspace manifests and fails when a
@@ -160,7 +161,7 @@ label, presses/types/scrolls, and reads the text and state on screen. The shell
 regression is `crates/mt-app/tests/shell.rs`; for example:
 
 ```sh
-cargo test --locked -p mt-app --test shell
+cargo test --locked -p mt-app --test suite shell::
 ```
 
 It opens a real Markdown fixture through `MARKTURBO_OPEN`, waits for the source

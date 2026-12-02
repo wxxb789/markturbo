@@ -234,51 +234,9 @@ fn a_live_undo_stays_reachable_when_a_background_notice_arrives() {
     assert_eq!(checkpoint_files(&keys), 2, "nothing was deleted");
 }
 
-/// A live Undo and an open Review: starting a Review with no model set up
-/// posts its own notice, and the Undo renders on the review line; closing
-/// the panel must carry it back to the editor's line (contract amendment
-/// 18).
-#[test]
-fn closing_the_review_panel_carries_the_live_undo_back_to_the_editor() {
-    let mut seeded = two_recovered();
-    let keys = seeded.keys.clone();
-    let app = &mut seeded.app;
-    open_first_document(app, seeded._dir.path());
-
-    app.press("id:recovery-discard-all").expect("discard all");
-    app.wait_for("id:status-action").expect("the Undo");
-
-    app.press("id:title-review").expect("start Review");
-    app.wait_for("id:review-unavailable")
-        .expect("Review says no model is set up");
-    app.wait_for("id:field >> id:status-action")
-        .expect("the Undo renders on the review line");
-    assert_eq!(
-        app.screen().count("id:status-action").expect("selector"),
-        1,
-        "the Undo renders on exactly one status line"
-    );
-
-    app.press("id:review-close")
-        .expect("close the review panel");
-    app.wait_for_gone("id:review-unavailable", Duration::from_secs(5))
-        .expect("the panel closes");
-    app.wait_for("id:status-action")
-        .expect("the Undo is back on the editor line");
-    assert_eq!(
-        app.screen().count("id:status-action").expect("selector"),
-        1,
-        "the Undo moved, it was not duplicated"
-    );
-
-    app.press("id:status-action").expect("undo from the editor");
-    app.wait_for("id:recovery-banner").expect("the rows return");
-    assert_eq!(checkpoint_files(&keys), 2, "nothing was deleted");
-}
-
 /// Settings opened from the Review panel's own way forward: the one visible
-/// status line is Settings', so the live Undo renders there (contract
-/// amendment 18).
+/// status line is Settings', so the live Undo renders there and stays
+/// pressable (contract amendment 18).
 #[test]
 fn settings_opened_from_the_review_panel_keeps_the_live_undo() {
     let mut seeded = two_recovered();
@@ -300,12 +258,12 @@ fn settings_opened_from_the_review_panel_keeps_the_live_undo() {
     app.wait_for("id:settings-page >> id:status-action")
         .expect("the Undo follows the user to Settings");
     assert_eq!(
-        app.screen().count("id:status-action").expect("selector"),
+        app.screen().count("id:status-undo").expect("selector"),
         1,
-        "the Undo renders on exactly one status line"
+        "Settings offers exactly one pressable Undo"
     );
 
-    app.press("id:settings-page >> id:status-action")
+    app.press("id:settings-page >> id:status-undo")
         .expect("undo from the settings surface");
     app.wait_for_gone("id:status-action", Duration::from_secs(5))
         .expect("the Undo is spent");

@@ -1,9 +1,9 @@
 //! The palette: it names the missing folder instead of pretending a search
 //! ran, and a search ticket keeps a stale answer from landing over a newer one.
 
+use std::path::Path;
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::Headless;
 
 mod support;
@@ -122,18 +122,8 @@ fn an_open_title_menu_keeps_the_keyboard_from_a_finishing_load() {
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-fn start_app(workspace: &std::path::Path, config: &std::path::Path) -> Headless {
-    mt_app::test_env::remove_var("MARKTURBO_OPEN");
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config);
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
-    );
-    let mut app =
-        Headless::start(EngineConfig::new(Root::of::<mt_app::App>())).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("wide viewport");
+fn start_app(fixture: &support::AppFixture, workspace: &Path) -> Headless {
+    let mut app = fixture.start();
     app.wait_for("id:welcome-open-folder")
         .expect("the welcome's next action");
     app.on_pick_paths(vec![workspace.to_path_buf()])
@@ -154,22 +144,21 @@ fn submit_search(app: &mut Headless, query: &str) {
     app.submit("id:palette-input").expect("run the search");
 }
 
-fn workspace_with_two_documents() -> (tempfile::TempDir, tempfile::TempDir) {
+fn workspace_with_two_documents() -> tempfile::TempDir {
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     std::fs::write(workspace.path().join("first.md"), "# first\nalpha\n").expect("write first");
     std::fs::write(workspace.path().join("second.md"), "# second\nbeta\n").expect("write second");
-    (workspace, config)
+    workspace
 }
 
 #[test]
 fn a_stale_search_never_overwrites_a_newer_result() {
-    let _guard = mt_app::test_env::lock();
-    let (workspace, config) = workspace_with_two_documents();
-    let mut app = start_app(workspace.path(), config.path());
+    let fixture = support::AppFixture::new();
+    let workspace = workspace_with_two_documents();
+    let mut app = start_app(&fixture, workspace.path());
 
-    let old_release = config.path().join("release-old-search");
-    let new_release = config.path().join("release-new-search");
+    let old_release = fixture.config().join("release-old-search");
+    let new_release = fixture.config().join("release-new-search");
     std::fs::write(&new_release, "go").expect("the newer search proceeds");
     mt_app::test_vault::gate_reads(workspace.path(), [old_release.clone(), new_release]);
     assert_eq!(
@@ -215,11 +204,11 @@ fn a_stale_search_never_overwrites_a_newer_result() {
 
 #[test]
 fn a_stale_search_never_refills_a_cleared_palette() {
-    let _guard = mt_app::test_env::lock();
-    let (workspace, config) = workspace_with_two_documents();
-    let mut app = start_app(workspace.path(), config.path());
+    let fixture = support::AppFixture::new();
+    let workspace = workspace_with_two_documents();
+    let mut app = start_app(&fixture, workspace.path());
 
-    let release = config.path().join("release-old-search");
+    let release = fixture.config().join("release-old-search");
     mt_app::test_vault::gate_read(workspace.path(), &release);
     let before = mt_app::state::search_superseded();
 
@@ -261,12 +250,12 @@ fn a_stale_search_never_refills_a_cleared_palette() {
 
 #[test]
 fn a_released_old_search_keeps_the_newer_search_busy() {
-    let _guard = mt_app::test_env::lock();
-    let (workspace, config) = workspace_with_two_documents();
-    let mut app = start_app(workspace.path(), config.path());
+    let fixture = support::AppFixture::new();
+    let workspace = workspace_with_two_documents();
+    let mut app = start_app(&fixture, workspace.path());
 
-    let old_release = config.path().join("release-old-search");
-    let new_release = config.path().join("release-new-search");
+    let old_release = fixture.config().join("release-old-search");
+    let new_release = fixture.config().join("release-new-search");
     mt_app::test_vault::gate_reads(workspace.path(), [old_release.clone(), new_release.clone()]);
     let before = mt_app::state::search_superseded();
 

@@ -4,7 +4,7 @@ use std::{
     collections::HashSet,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use mt_app::ui::{motion, tokens};
@@ -15,9 +15,8 @@ use nsh_core::{
     geometry::{point, px},
     keymap::{Keymap, Keystroke},
     platform::{Idiom, Os},
-    time::Clock,
 };
-use nsh_engine::{EngineConfig, Points, Root};
+use nsh_engine::Points;
 use nsh_testing::{DragOptions, Headless, LayoutNode, Screen};
 
 mod support;
@@ -32,24 +31,20 @@ const PREVIEW: &str = "View: Preview — switch to Edit";
 const DIVIDER: &str = "id:stage-divider";
 
 struct Fixture {
+    env: support::AppFixture,
     dir: tempfile::TempDir,
+    open: PathBuf,
 }
 
 impl Fixture {
     fn new(startup: &str, body: &str) -> Self {
-        let fixture = Self {
-            dir: tempfile::tempdir().expect("test directory"),
-        };
-        let path = fixture.write(startup, body);
-        let config = fixture.dir.path().join("config");
-        mt_app::test_env::set_var("MARKTURBO_OPEN", path);
-        mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", &config);
-        mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
-        mt_app::test_env::set_var(
-            "MARKTURBO_TEST_LOCK_NAMESPACE",
-            std::process::id().to_string(),
-        );
-        fixture
+        let env = support::AppFixture::new();
+        let dir = tempfile::tempdir().expect("test directory");
+        let open = dir.path().join(startup);
+        std::fs::create_dir_all(open.parent().expect("document directory"))
+            .expect("create document directory");
+        std::fs::write(&open, body).expect("write Markdown fixture");
+        Self { env, dir, open }
     }
 
     fn notes() -> Self {
@@ -63,15 +58,27 @@ impl Fixture {
         std::fs::write(&path, body).expect("write Markdown fixture");
         path
     }
-}
 
-fn start(reduce_motion: bool) -> Headless {
-    let mut config = EngineConfig::new(Root::of::<mt_app::App>());
-    config.clock = Clock::manual(SystemTime::now());
-    config.environment.os = Os::Windows;
-    config.environment.idiom = Idiom::Desktop;
-    config.environment.reduce_motion = reduce_motion;
-    Headless::start(config).expect("start the app")
+    fn start(&self, reduce_motion: bool) -> Headless {
+        let start = support::Start::new()
+            .os(Os::Windows)
+            .idiom(Idiom::Desktop)
+            .manual_clock()
+            .open(&self.open)
+            .without_viewport_step();
+        let start = if reduce_motion {
+            start.reduce_motion()
+        } else {
+            start
+        };
+        self.env.start_with(start)
+    }
+
+    fn start_in(&self, viewport: Size<Points>) -> Headless {
+        let mut app = self.start(false);
+        open_document_at(&mut app, viewport);
+        app
+    }
 }
 
 fn open_document_at(app: &mut Headless, viewport: Size<Points>) {
@@ -84,12 +91,6 @@ fn open_document_at(app: &mut Headless, viewport: Size<Points>) {
     })
     .expect("resize the visible app window");
     app.wait_for("id:source-editor").expect("open the document");
-}
-
-fn start_in(viewport: Size<Points>) -> Headless {
-    let mut app = start(false);
-    open_document_at(&mut app, viewport);
-    app
 }
 
 fn node(screen: &Screen, id: &str) -> Option<LayoutNode> {
@@ -233,10 +234,9 @@ fn step_view(app: &mut Headless) {
 
 #[test]
 fn the_sidebar_opens_a_file_from_the_tree_in_one_click() {
-    let _env = mt_app::test_env::lock();
     let fixture = Fixture::new("workspace/first.md", "# First heading\n");
     fixture.write("workspace/second.md", "# Second heading\n");
-    let mut app = start_in(WIDE);
+    let mut app = fixture.start_in(WIDE);
     wait_for_title(&mut app, "first.md");
     wait_for_sidebar_width(&mut app, tokens::SIDEBAR_W);
 
@@ -251,23 +251,21 @@ fn the_sidebar_opens_a_file_from_the_tree_in_one_click() {
 
 #[test]
 fn ctrl_b_remembers_the_collapsed_sidebar() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let mut app = start_in(WIDE);
+    let fixture = Fixture::notes();
+    let mut app = fixture.start_in(WIDE);
     wait_for_sidebar_width(&mut app, tokens::SIDEBAR_W);
     app.press_key("mod+b").expect("collapse the sidebar");
     wait_for_sidebar_width(&mut app, COLLAPSED);
     drop(app);
 
-    let mut restarted = start_in(WIDE);
+    let mut restarted = fixture.start_in(WIDE);
     wait_for_sidebar_width(&mut restarted, COLLAPSED);
 }
 
 #[test]
 fn the_narrow_layout_collapses_the_sidebar_and_overlays_it_without_pushing() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let mut app = start_in(NARROW);
+    let fixture = Fixture::notes();
+    let mut app = fixture.start_in(NARROW);
     let started = app.clock().now();
     app.wait_until("the narrow stage starts at x=44", WAIT, |screen| {
         node(screen, "stage").is_some_and(|stage| stage.bounds.origin.x.0 == COLLAPSED)
@@ -321,9 +319,8 @@ fn the_narrow_layout_collapses_the_sidebar_and_overlays_it_without_pushing() {
 
 #[test]
 fn the_view_button_cycles_in_order_and_the_shortcut_cycles_too() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let mut app = start_in(WIDE);
+    let fixture = Fixture::notes();
+    let mut app = fixture.start_in(WIDE);
     assert_view(&app, EDIT);
     for next in [SPLIT, PREVIEW, EDIT] {
         app.press("id:title-view").expect("press the view button");
@@ -335,9 +332,8 @@ fn the_view_button_cycles_in_order_and_the_shortcut_cycles_too() {
 
 #[test]
 fn cycling_moves_the_divider_to_the_matching_stop() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let mut app = start_in(WIDE);
+    let fixture = Fixture::notes();
+    let mut app = fixture.start_in(WIDE);
     wait_for_sidebar_width(&mut app, tokens::SIDEBAR_W);
     assert_stop(&app, 1.0);
     for ratio in [0.5, 0.0, 1.0] {
@@ -348,9 +344,8 @@ fn cycling_moves_the_divider_to_the_matching_stop() {
 
 #[test]
 fn a_grab_at_the_divider_hit_edges_keeps_its_offset() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let mut app = start_in(WIDE);
+    let fixture = Fixture::notes();
+    let mut app = fixture.start_in(WIDE);
     step_view(&mut app);
     assert_stop(&app, 0.5);
 
@@ -385,9 +380,8 @@ fn a_grab_at_the_divider_hit_edges_keeps_its_offset() {
 
 #[test]
 fn dragging_the_divider_snaps_to_the_nearest_stop() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let mut app = start_in(WIDE);
+    let fixture = Fixture::notes();
+    let mut app = fixture.start_in(WIDE);
     step_view(&mut app);
     assert_stop(&app, 0.5);
     let width = stage_width(&app);
@@ -432,8 +426,8 @@ struct MountTrace {
     animation: Vec<MountItem>,
 }
 
-fn traced_document(reduce_motion: bool) -> (Headless, Arc<Mutex<MountTrace>>) {
-    let mut app = start(reduce_motion);
+fn traced_document(fixture: &Fixture, reduce_motion: bool) -> (Headless, Arc<Mutex<MountTrace>>) {
+    let mut app = fixture.start(reduce_motion);
     let trace = Arc::new(Mutex::new(MountTrace::default()));
     app.observe({
         let trace = trace.clone();
@@ -487,9 +481,8 @@ fn cycle_without_advancing(app: &mut Headless, trace: &Mutex<MountTrace>) {
 
 #[test]
 fn a_second_press_mid_slide_retargets_from_the_current_position() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let (mut app, trace) = traced_document(false);
+    let fixture = Fixture::notes();
+    let (mut app, trace) = traced_document(&fixture, false);
     let width = stage_width(&app);
     let sample = Duration::from_millis(120);
 
@@ -584,9 +577,8 @@ fn assert_dock_fade(app: &Headless, trace: &Mutex<MountTrace>, transition: &str)
 
 #[test]
 fn reduced_motion_fades_the_new_screen_without_sliding_it() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let (mut app, trace) = traced_document(true);
+    let fixture = Fixture::notes();
+    let (mut app, trace) = traced_document(&fixture, true);
     assert_stop(&app, 1.0);
     let mut ids = stage_subtree(app.screen());
     trace.lock().expect("mount trace").animation.clear();
@@ -620,9 +612,8 @@ fn reduced_motion_fades_the_new_screen_without_sliding_it() {
 
 #[test]
 fn reduced_motion_does_not_fade_a_context_dock_that_did_not_change() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let (mut app, trace) = traced_document(true);
+    let fixture = Fixture::notes();
+    let (mut app, trace) = traced_document(&fixture, true);
     app.press("id:title-file").expect("open Context over Edit");
     app.wait_for("id:context-field")
         .expect("Context occupies the dock");
@@ -640,9 +631,8 @@ fn reduced_motion_does_not_fade_a_context_dock_that_did_not_change() {
 
 #[test]
 fn opening_settings_settles_a_captured_divider_drag() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let mut app = start_in(WIDE);
+    let fixture = Fixture::notes();
+    let mut app = fixture.start_in(WIDE);
     let dx = -0.3 * stage_width(&app);
     app.drag_and_hold(DIVIDER, point(px(dx), px(0.0)), DragOptions::default())
         .expect("drag Edit to 0.7");
@@ -662,12 +652,11 @@ fn opening_settings_settles_a_captured_divider_drag() {
 
 #[test]
 fn save_as_keeps_the_tab_switchable_until_the_tree_is_refreshed() {
-    let _env = mt_app::test_env::lock();
     let fixture = Fixture::notes();
     let root = fixture.dir.path().join("workspace");
     let destination = root.join("saved.md");
     let release = fixture.dir.path().join("release-refresh");
-    let mut app = start_in(WIDE);
+    let mut app = fixture.start_in(WIDE);
     let notes = "id:sidebar-tree >> role:button[notes.md]";
     app.wait_for(notes).expect("the workspace's initial tree");
     mt_app::test_vault::gate_read(&root, &release);
@@ -700,13 +689,12 @@ fn save_as_keeps_the_tab_switchable_until_the_tree_is_refreshed() {
 
 #[test]
 fn a_second_quick_open_of_one_file_reuses_its_tab() {
-    let _env = mt_app::test_env::lock();
     let fixture = Fixture::notes();
     let root = fixture.dir.path().join("workspace");
     let slow = fixture.write("workspace/slow.md", "# Slow\n");
     let first_release = fixture.dir.path().join("release-first");
     let second_release = fixture.dir.path().join("release-second");
-    let mut app = start_in(WIDE);
+    let mut app = fixture.start_in(WIDE);
     wait_for_sidebar_width(&mut app, tokens::SIDEBAR_W);
     app.on_pick_paths(vec![root])
         .expect("choose the workspace in the picker");
@@ -749,7 +737,6 @@ fn a_second_quick_open_of_one_file_reuses_its_tab() {
 
 #[test]
 fn recovery_and_conflict_actions_remain_visible_in_full_preview() {
-    let _env = mt_app::test_env::lock();
     use mt_core::{
         document::io,
         recovery::{RecoveryCheckpoint, RecoveryKey, RecoveryMetadata, RecoveryStore},
@@ -773,7 +760,7 @@ fn recovery_and_conflict_actions_remain_visible_in_full_preview() {
             )
             .expect("seed a recovery record");
     }
-    let mut app = start_in(WIDE);
+    let mut app = fixture.start_in(WIDE);
     if cfg!(windows) {
         app.wait_for("id:recovery-restore-0")
             .expect("recovery is offered in Edit");
@@ -836,9 +823,8 @@ fn recovery_and_conflict_actions_remain_visible_in_full_preview() {
 
 #[test]
 fn escape_from_context_focuses_the_live_full_preview() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let mut app = start_in(WIDE);
+    let fixture = Fixture::notes();
+    let mut app = fixture.start_in(WIDE);
     step_view(&mut app);
     step_view(&mut app);
     app.press("id:title-file")
@@ -861,9 +847,8 @@ fn escape_from_context_focuses_the_live_full_preview() {
 
 #[test]
 fn split_web_keeps_the_same_webview_in_preview_and_on_the_way_out() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let (mut app, trace) = traced_document(false);
+    let fixture = Fixture::notes();
+    let (mut app, trace) = traced_document(&fixture, false);
     step_view(&mut app);
     app.press("id:title-settings").expect("open the menu");
     app.press("id:title-menu-web")
@@ -890,9 +875,8 @@ fn split_web_keeps_the_same_webview_in_preview_and_on_the_way_out() {
 
 #[test]
 fn leaving_narrow_through_settings_discards_the_invisible_sidebar_overlay() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let mut app = start_in(NARROW);
+    let fixture = Fixture::notes();
+    let mut app = fixture.start_in(NARROW);
     app.press_key("mod+b").expect("open the narrow overlay");
     app.wait_for("id:sidebar-panel").expect("the overlay opens");
     app.press_key("mod+,").expect("open Settings over it");
@@ -917,9 +901,8 @@ fn leaving_narrow_through_settings_discards_the_invisible_sidebar_overlay() {
 
 #[test]
 fn one_escape_closes_settings_over_the_narrow_sidebar_overlay() {
-    let _env = mt_app::test_env::lock();
-    let _fixture = Fixture::notes();
-    let mut app = start_in(NARROW);
+    let fixture = Fixture::notes();
+    let mut app = fixture.start_in(NARROW);
     app.press_key("mod+b").expect("open the narrow overlay");
     app.wait_for("id:sidebar-panel").expect("the overlay opens");
     app.press_key("mod+,").expect("open Settings over it");
@@ -944,10 +927,9 @@ fn one_escape_closes_settings_over_the_narrow_sidebar_overlay() {
 
 #[test]
 fn every_open_tab_is_one_click_away_with_the_sidebar_expanded() {
-    let _env = mt_app::test_env::lock();
     let fixture = Fixture::new("external/outside.md", "# Outside\n");
     let inside = fixture.write("workspace/inside.md", "# Inside\n");
-    let mut app = start_in(WIDE);
+    let mut app = fixture.start_in(WIDE);
     wait_for_title(&mut app, "outside.md");
     wait_for_sidebar_width(&mut app, tokens::SIDEBAR_W);
     app.on_pick_paths(vec![inside.parent().expect("workspace root").to_path_buf()])

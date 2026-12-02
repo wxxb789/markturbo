@@ -61,6 +61,11 @@ impl AppFixture {
         mt_app::test_env::remove_var(name);
     }
 
+    /// Moves the process's working directory under the fixture's lock.
+    pub fn set_current_dir(&self, path: impl AsRef<Path>) -> std::io::Result<()> {
+        mt_app::test_env::set_current_dir(path)
+    }
+
     pub fn start(&self) -> Headless {
         self.start_with(Start::new())
     }
@@ -73,11 +78,7 @@ impl AppFixture {
         let mut engine = EngineConfig::new(root);
         start.apply(&mut engine);
         let mut app = Headless::start(engine).expect("start the app");
-        app.set_viewport(nsh_core::Size::new(
-            Points(start.width),
-            Points(start.height),
-        ))
-        .expect("the fixture viewport");
+        start.apply_viewport(&mut app);
         app
     }
 
@@ -89,11 +90,7 @@ impl AppFixture {
         let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
         start.apply(&mut engine);
         let mut app = Headless::start_with_text_engine(engine, text_engine).expect("start the app");
-        app.set_viewport(nsh_core::Size::new(
-            Points(start.width),
-            Points(start.height),
-        ))
-        .expect("the fixture viewport");
+        start.apply_viewport(&mut app);
         app
     }
 }
@@ -104,8 +101,7 @@ pub struct Start {
     os: Option<Os>,
     idiom: Option<Idiom>,
     color_scheme: Option<ColorScheme>,
-    width: f32,
-    height: f32,
+    viewport: Option<(f32, f32)>,
     clock: Option<Clock>,
     reduce_motion: bool,
     open: Option<PathBuf>,
@@ -115,15 +111,21 @@ pub struct Start {
 impl Start {
     pub fn new() -> Self {
         Self {
-            width: 1280.0,
-            height: 800.0,
+            viewport: Some((1280.0, 800.0)),
             ..Self::default()
         }
     }
 
     pub fn viewport(mut self, width: f32, height: f32) -> Self {
-        self.width = width;
-        self.height = height;
+        self.viewport = Some((width, height));
+        self
+    }
+
+    /// Starts on the engine's own default viewport, with no viewport step:
+    /// a test that observes the first mount installs its observer before any
+    /// step and sets its viewport after.
+    pub fn without_viewport_step(mut self) -> Self {
+        self.viewport = None;
         self
     }
 
@@ -185,6 +187,14 @@ impl Start {
         } else if self.clear_open {
             mt_app::test_env::remove_var("MARKTURBO_OPEN");
         }
+    }
+
+    fn apply_viewport(&self, app: &mut Headless) {
+        let Some((width, height)) = self.viewport else {
+            return;
+        };
+        app.set_viewport(nsh_core::Size::new(Points(width), Points(height)))
+            .expect("the fixture viewport");
     }
 }
 

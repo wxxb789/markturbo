@@ -187,6 +187,82 @@ fn an_expired_undo_leaves_no_wait_notice_once_the_slot_frees() {
     );
 }
 
+static UNDO_CARRY: std::sync::Mutex<Option<(bool, bool, bool, bool, bool, bool)>> =
+    std::sync::Mutex::new(None);
+
+/// A live Undo kept while Settings and the Review panel open and close:
+/// every transition moves the Undo to the surface the user sees, and the
+/// carried action still reverses its work (contract amendment 18).
+#[component]
+fn UndoCarryProbe() -> impl IntoElement {
+    let state = AppState::with_vault(CredentialVault::with_test_store(Arc::new(NoStore)));
+    state.new_document();
+    state.review_open.set(true);
+    let reversed = Rc::new(Cell::new(false));
+    let reverse = Rc::clone(&reversed);
+    state.notify_undo(
+        StatusSurface::Editor,
+        crate::state::copy::discarded_draft,
+        UndoNotice {
+            label: |_| "Undo discard",
+            reverse: Rc::new(move || {
+                reverse.set(true);
+                Ok(())
+            }),
+            commit: Rc::new(|| {}),
+        },
+    );
+    let review = state.status_surface.get() == StatusSurface::Review
+        && state.status.get_untracked().action.is_some();
+    state.open_settings();
+    let settings = state.status_surface.get() == StatusSurface::Settings
+        && state.status.get_untracked().action.is_some();
+    state.close_settings();
+    let review_again = state.status_surface.get() == StatusSurface::Review
+        && state.status.get_untracked().action.is_some();
+    state.close_review();
+    let editor = state.status_surface.get() == StatusSurface::Editor
+        && state.status.get_untracked().action.is_some();
+    state.undo_last();
+    let spent = state.status.get_untracked().action.is_none();
+    *UNDO_CARRY.lock().expect("the outcome") = Some((
+        review,
+        settings,
+        review_again,
+        editor,
+        reversed.get(),
+        spent,
+    ));
+    view()
+}
+
+#[test]
+fn a_live_undo_follows_the_visible_surface() {
+    let mut app =
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            UndoCarryProbe,
+        >()))
+        .expect("start the probe");
+    app.first_render().expect("render the probe");
+    let (review, settings, review_again, editor, reversed, spent) = UNDO_CARRY
+        .lock()
+        .expect("the outcome")
+        .take()
+        .expect("the probe ran");
+    assert!(review, "the live Undo did not render on the review surface");
+    assert!(settings, "opening Settings dropped the live Undo");
+    assert!(
+        review_again,
+        "closing Settings left the Undo off the surface still open"
+    );
+    assert!(
+        editor,
+        "closing the review panel left the Undo off the editor line"
+    );
+    assert!(reversed, "the carried Undo no longer reversed its work");
+    assert!(spent, "the spent Undo kept its action on the line");
+}
+
 #[test]
 fn one_classifier_maps_every_model_call_failure_to_its_usage_event() {
     use crate::state::notices::model_failure_event;

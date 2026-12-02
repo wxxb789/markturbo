@@ -2254,33 +2254,6 @@ mod tests {
         );
     }
 
-    /// A credential store with nothing in it: no probe reaches the
-    /// platform's secure store.
-    struct EmptyStore;
-
-    impl mt_core::credentials::SecureCredentialStore for EmptyStore {
-        fn is_supported(&self) -> bool {
-            false
-        }
-        fn read(
-            &self,
-            _: &str,
-        ) -> Result<Option<mt_core::credentials::Secret>, mt_core::credentials::CredentialError>
-        {
-            Ok(None)
-        }
-        fn write(
-            &self,
-            _: &str,
-            _: &mt_core::credentials::Secret,
-        ) -> Result<(), mt_core::credentials::CredentialError> {
-            Ok(())
-        }
-        fn delete(&self, _: &str) -> Result<(), mt_core::credentials::CredentialError> {
-            Ok(())
-        }
-    }
-
     /// The file the save-conflict probe opens.
     static CONFLICT_DOCUMENT: std::sync::Mutex<Option<std::path::PathBuf>> =
         std::sync::Mutex::new(None);
@@ -2299,7 +2272,7 @@ mod tests {
             .clone()
             .expect("the test set the document path");
         let state = AppState::with_vault(mt_core::credentials::CredentialVault::with_test_store(
-            std::sync::Arc::new(EmptyStore),
+            std::sync::Arc::new(crate::test_vault::NoStore),
         ));
         state.open_file(path);
         let propose_state = state.clone();

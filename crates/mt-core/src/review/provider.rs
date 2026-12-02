@@ -2697,7 +2697,11 @@ mod tests {
         );
     }
     #[cfg(feature = "model-transport")]
-    fn holding_server() -> (String, Receiver<LoopbackRequest>) {
+    fn holding_server() -> (
+        String,
+        Receiver<LoopbackRequest>,
+        crate::test_support::loopback::LoopGuard,
+    ) {
         crate::test_support::loopback::serve(1, |_, _| {
             crate::test_support::loopback::CannedResponse::Hold
         })
@@ -3302,7 +3306,7 @@ mod tests {
             "clarification_questions": []
         })
         .to_string();
-        let (base_url, requests) = one_shot_server(Provider::OpenAiChat, response);
+        let (base_url, requests, _loop_guard) = one_shot_server(Provider::OpenAiChat, response);
         let settings = settings(Provider::OpenAiChat, &base_url);
         let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(&base_url)).unwrap();
@@ -3517,7 +3521,7 @@ mod tests {
     #[cfg(feature = "model-transport")]
     #[test]
     fn in_flight_cancellation_stops_a_waiting_loopback_request() {
-        let (base_url, request_started) = holding_server();
+        let (base_url, request_started, _loop_guard) = holding_server();
         let settings = settings(Provider::OpenAiChat, &base_url);
         let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(&base_url)).unwrap();
@@ -3619,7 +3623,7 @@ mod tests {
     #[cfg(feature = "model-transport")]
     #[test]
     fn timeout_stops_a_waiting_loopback_request() {
-        let (base_url, _request_started) = holding_server();
+        let (base_url, _request_started, _loop_guard) = holding_server();
         let settings = settings(Provider::OpenAiChat, &base_url);
         let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(&base_url)).unwrap();
@@ -3790,7 +3794,8 @@ mod tests {
             "clarification_questions": []
         })
         .to_string();
-        let (base_url, requests) = one_shot_server(Provider::OpenAiResponses, response.clone());
+        let (base_url, requests, _loop_guard) =
+            one_shot_server(Provider::OpenAiResponses, response.clone());
         let settings = settings(Provider::OpenAiResponses, &base_url);
         let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiResponses, Some(&base_url)).unwrap();
@@ -3844,7 +3849,8 @@ mod tests {
     fn owner_local_execution_error_retains_raw_response_but_redacts_debug_output() {
         let source = "owner-local failure source sentinel";
         let raw_response = "not a Review JSON response";
-        let (base_url, requests) = one_shot_server(Provider::OpenAiResponses, raw_response.into());
+        let (base_url, requests, _loop_guard) =
+            one_shot_server(Provider::OpenAiResponses, raw_response.into());
         let settings = settings(Provider::OpenAiResponses, &base_url);
         let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiResponses, Some(&base_url)).unwrap();
@@ -3900,7 +3906,8 @@ mod tests {
             "oversized-review-response-sentinel{}",
             "r".repeat(REVIEW_MAX_DECODED_RESPONSE_BYTES)
         );
-        let (base_url, requests) = one_shot_server(Provider::AnthropicMessages, raw_response);
+        let (base_url, requests, _loop_guard) =
+            one_shot_server(Provider::AnthropicMessages, raw_response);
         let settings = settings(Provider::AnthropicMessages, &base_url);
         let vault = CredentialVault::with_store(empty_store());
         let endpoint =
@@ -4031,7 +4038,8 @@ mod tests {
             "text": "an absent quote is a finding",
             "anchor": {"kind": "document_quote", "quote": "absent from the frozen source"}
         }]);
-        let (base_url, requests) = one_shot_server(Provider::OpenAiChat, wire.to_string());
+        let (base_url, requests, _loop_guard) =
+            one_shot_server(Provider::OpenAiChat, wire.to_string());
         let settings = settings(Provider::OpenAiChat, &base_url);
         let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(&base_url)).unwrap();
@@ -4072,7 +4080,8 @@ mod tests {
     #[cfg(feature = "model-transport")]
     #[test]
     fn valid_json_with_missing_fields_is_a_shape_failure() {
-        let (base_url, requests) = one_shot_server(Provider::OpenAiChat, "{}".to_string());
+        let (base_url, requests, _loop_guard) =
+            one_shot_server(Provider::OpenAiChat, "{}".to_string());
         let settings = settings(Provider::OpenAiChat, &base_url);
         let vault = CredentialVault::with_store(empty_store());
         let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some(&base_url)).unwrap();
@@ -4139,7 +4148,7 @@ mod tests {
         })
         .to_string();
         for provider in Provider::ALL {
-            let (base_url, requests) = one_shot_server(provider, response.clone());
+            let (base_url, requests, _loop_guard) = one_shot_server(provider, response.clone());
             let settings = settings(provider, &base_url);
             let vault = CredentialVault::with_store(empty_store());
             let endpoint = EndpointIdentity::parse(provider, Some(&base_url)).unwrap();
@@ -4219,7 +4228,7 @@ mod tests {
             review_output.understood_intent.relevant_context =
                 vec!["prior-review-evidence-sentinel".into()];
             let response = serde_json::to_string(&review_output).unwrap();
-            let (base_url, requests) = one_shot_server(provider, response);
+            let (base_url, requests, _loop_guard) = one_shot_server(provider, response);
             let settings = settings(provider, &base_url);
             let vault = CredentialVault::with_store(empty_store());
             let endpoint = EndpointIdentity::parse(provider, Some(&base_url)).unwrap();
@@ -4265,7 +4274,7 @@ mod tests {
                 "schema_version": "revision-v1", "groups": [], "question_coverage": [],
             })
             .to_string();
-            let (base_url, requests) = one_shot_server(provider, revision_response);
+            let (base_url, requests, _loop_guard) = one_shot_server(provider, revision_response);
             let frozen = prepared_revision_from_parts(
                 provider,
                 &base_url,
@@ -4318,7 +4327,7 @@ mod tests {
             let request = effective_context_skill_fixture();
             let expected = document_agent_skill_request(&request).unwrap();
             let output = empty_review_output(&request);
-            let (base_url, requests) =
+            let (base_url, requests, _loop_guard) =
                 one_shot_server(provider, serde_json::to_string(&output).unwrap());
             let settings = settings(provider, &base_url);
             let vault = CredentialVault::with_store(empty_store());
@@ -4405,7 +4414,7 @@ mod tests {
                 }], "question_coverage": []
             })
             .to_string();
-            let (base_url, requests) = one_shot_server(provider, raw);
+            let (base_url, requests, _loop_guard) = one_shot_server(provider, raw);
             let revision = prepared_revision_from_parts(
                 provider,
                 &base_url,

@@ -14,7 +14,6 @@ use nsh_core::{
     animation::{AnimationOp, AnimationProp, Driver},
     element::{Idiom, Os},
 };
-use nsh_engine::{EngineConfig, Points, Root};
 use nsh_testing::{Headless, Screen};
 
 mod support;
@@ -32,25 +31,12 @@ fn folder_uri(path: &Path) -> String {
 }
 
 /// The app, with `MARKTURBO_OPEN` pointed at `open` when there is one.
-fn start(config: &Path, open: Option<&Path>) -> Headless {
+fn start(fixture: &support::AppFixture, open: Option<&Path>) -> Headless {
+    let start = support::Start::new().os(Os::Windows).idiom(Idiom::Desktop);
     match open {
-        Some(path) => mt_app::test_env::set_var("MARKTURBO_OPEN", path),
-        None => mt_app::test_env::remove_var("MARKTURBO_OPEN"),
+        Some(path) => fixture.start_with(start.open(path)),
+        None => fixture.start_with(start.clear_open()),
     }
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config);
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
-    );
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    // A drop is a desktop event: the headless default is an iOS phone.
-    engine.environment.os = Os::Windows;
-    engine.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("viewport");
-    app
 }
 
 /// The first view with test id `id`, as laid out.
@@ -146,15 +132,14 @@ fn short_path(path: &Path) -> Option<std::path::PathBuf> {
 
 #[test]
 fn a_drop_opens_each_document_and_the_last_one_is_active() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let first = directory.path().join("a.md");
     let second = directory.path().join("b.md");
     std::fs::write(&first, "# A file\n").expect("write a.md");
     std::fs::write(&second, "# B file\n").expect("write b.md");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.drop_files("id:shell", vec![file_uri(&first), file_uri(&second)])
         .expect("drop both documents");
 
@@ -171,13 +156,12 @@ fn a_drop_opens_each_document_and_the_last_one_is_active() {
 
 #[test]
 fn a_drop_with_no_position_opens_documents_too() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let path = directory.path().join("notes.md");
     std::fs::write(&path, "# No position\n").expect("write notes.md");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     // Windows sends `FileDrop(uris)` with no position; `Headless::drop_files`
     // sends the `FileDropAt` form.
     dispatch(
@@ -193,15 +177,14 @@ fn a_drop_with_no_position_opens_documents_too() {
 
 #[test]
 fn a_folder_drop_opens_it_as_the_workspace_and_keeps_the_tabs() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace dir");
     let dropped = tempfile::tempdir().expect("dropped folder");
-    let config = tempfile::tempdir().expect("config dir");
     let open_file = workspace.path().join("open.md");
     std::fs::write(&open_file, "# Already open\n").expect("write open.md");
     std::fs::write(dropped.path().join("inside.md"), "# Inside\n").expect("write inside.md");
 
-    let mut app = start(config.path(), Some(&open_file));
+    let mut app = start(&fixture, Some(&open_file));
     app.wait_for("text:# Already open")
         .expect("the file is open");
 
@@ -224,13 +207,12 @@ fn a_folder_drop_opens_it_as_the_workspace_and_keeps_the_tabs() {
 
 #[test]
 fn an_unsupported_drop_shows_one_count_notice_and_names_no_path() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let picture = directory.path().join("photo.png");
     std::fs::write(&picture, b"\x89PNG\r\n\x1a\n").expect("write photo.png");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.drop_files("id:shell", vec![file_uri(&picture)])
         .expect("drop the picture");
 
@@ -249,15 +231,14 @@ fn an_unsupported_drop_shows_one_count_notice_and_names_no_path() {
 
 #[test]
 fn the_drop_screen_follows_the_confirmed_and_unknown_cases() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let document = directory.path().join("plan.md");
     let second = directory.path().join("notes.md");
     std::fs::write(&document, "# plan\n").expect("write plan.md");
     std::fs::write(&second, "# notes\n").expect("write notes.md");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
 
     drag_enter(&mut app, vec![file_uri(&document)]);
     app.wait_for("text:Open plan.md")
@@ -394,14 +375,13 @@ impl ScreenBindings {
 
 #[test]
 fn the_drop_screen_slides_in_from_the_right_edge_unless_motion_is_reduced() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let document = directory.path().join("plan.md");
     std::fs::write(&document, "# plan\n").expect("write plan.md");
     let uri = file_uri(&document);
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     let seen = ScreenBindings::observe(&mut app);
     drag_enter(&mut app, vec![uri.clone()]);
     app.wait_for("id:drop-screen").expect("the screen is up");
@@ -428,26 +408,17 @@ fn the_drop_screen_slides_in_from_the_right_edge_unless_motion_is_reduced() {
 
 #[test]
 fn under_reduced_motion_the_drop_screen_fades_without_translating() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let document = directory.path().join("plan.md");
     std::fs::write(&document, "# plan\n").expect("write plan.md");
 
-    mt_app::test_env::remove_var("MARKTURBO_OPEN");
-    mt_app::test_env::set_var("MARKTURBO_CONFIG_DIR", config.path());
-    mt_app::test_env::set_var("MARKTURBO_DATA_DIR", config.path().join("data"));
-    mt_app::test_env::set_var(
-        "MARKTURBO_TEST_LOCK_NAMESPACE",
-        std::process::id().to_string(),
+    let mut app = fixture.start_with(
+        support::Start::new()
+            .os(Os::Windows)
+            .idiom(Idiom::Desktop)
+            .reduce_motion(),
     );
-    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
-    engine.environment.os = Os::Windows;
-    engine.environment.idiom = Idiom::Desktop;
-    engine.environment.reduce_motion = true;
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1280.0), Points(800.0)))
-        .expect("viewport");
 
     let seen = ScreenBindings::observe(&mut app);
     drag_enter(&mut app, vec![file_uri(&document)]);
@@ -478,15 +449,14 @@ fn under_reduced_motion_the_drop_screen_fades_without_translating() {
 
 #[test]
 fn a_drop_behind_a_card_changes_nothing() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let open_path = directory.path().join("open.md");
     std::fs::write(&open_path, "# Open\n").expect("write open.md");
     let dropped = directory.path().join("dropped.md");
     std::fs::write(&dropped, "# Dropped\n").expect("write dropped.md");
 
-    let mut app = start(config.path(), Some(&open_path));
+    let mut app = start(&fixture, Some(&open_path));
     app.wait_for("text:# Open").expect("the document");
     app.type_text("label:Markdown source", "\nLocal edit.")
         .expect("edit the buffer");
@@ -541,14 +511,13 @@ fn a_drop_behind_a_card_changes_nothing() {
 
 #[test]
 fn a_drop_that_lands_behind_settings_does_not_open() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let dropped = directory.path().join("slow.md");
-    let release = config.path().join("release-drop-read");
+    let release = fixture.config().join("release-drop-read");
     std::fs::write(&dropped, "# Slow\n").expect("write slow.md");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.wait_for("id:welcome-open-folder").expect("the welcome");
 
     // The drop is accepted while nothing blocks it; its read parks.
@@ -590,14 +559,13 @@ fn a_drop_that_lands_behind_settings_does_not_open() {
 
 #[test]
 fn a_folder_scan_that_lands_behind_settings_does_not_open() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let dropped = tempfile::tempdir().expect("dropped folder");
-    let config = tempfile::tempdir().expect("config dir");
     std::fs::write(dropped.path().join("inside.md"), "# Inside\n").expect("write inside.md");
-    let release = config.path().join("release-folder-scan");
+    let release = fixture.config().join("release-folder-scan");
     let scan_path = std::path::absolute(dropped.path()).expect("absolute scan path");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.wait_for("id:welcome-open-folder").expect("the welcome");
 
     // The drop is accepted while nothing blocks it; its folder scan parks.
@@ -641,17 +609,16 @@ fn a_folder_scan_that_lands_behind_settings_does_not_open() {
 
 #[test]
 fn a_folder_drop_blocked_by_a_card_clears_its_opening_notice() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let work = tempfile::tempdir().expect("workspace");
     let dropped = tempfile::tempdir().expect("dropped folder");
-    let config = tempfile::tempdir().expect("config dir");
     let path = work.path().join("plan.md");
     std::fs::write(&path, "# Original\n").expect("write plan.md");
     std::fs::write(dropped.path().join("inside.md"), "# Inside\n").expect("write inside.md");
-    let release = config.path().join("release-folder-scan");
+    let release = fixture.config().join("release-folder-scan");
     let scan_path = std::path::absolute(dropped.path()).expect("absolute scan path");
 
-    let mut app = start(config.path(), Some(&path));
+    let mut app = start(&fixture, Some(&path));
     app.wait_for("text:# Original").expect("the document");
     app.type_text("label:Markdown source", "\nLocal edit.")
         .expect("edit the buffer");
@@ -702,18 +669,17 @@ fn a_folder_drop_blocked_by_a_card_clears_its_opening_notice() {
 
 #[test]
 fn a_superseded_mixed_drop_publishes_no_skipped_notice() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let first = tempfile::tempdir().expect("dropped folder");
     let other = tempfile::tempdir().expect("picked folder");
-    let config = tempfile::tempdir().expect("config dir");
     let doc = first.path().join("slow.md");
     let picture = first.path().join("photo.png");
-    let release = config.path().join("release-slow-drop-read");
+    let release = fixture.config().join("release-slow-drop-read");
     std::fs::write(&doc, "# Slow\n").expect("write slow.md");
     std::fs::write(&picture, b"\x89PNG").expect("write photo.png");
     std::fs::write(other.path().join("other.md"), "# Other\n").expect("write other.md");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.wait_for("id:welcome-open-folder").expect("the welcome");
 
     // The drop names the slow document, a skipped picture and folder A; its
@@ -769,18 +735,17 @@ fn a_superseded_mixed_drop_publishes_no_skipped_notice() {
 
 #[test]
 fn a_superseded_document_only_drop_publishes_no_skipped_notice() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let first = tempfile::tempdir().expect("dropped dir");
     let other = tempfile::tempdir().expect("picked folder");
-    let config = tempfile::tempdir().expect("config dir");
     let doc = first.path().join("slow.md");
     let picture = first.path().join("photo.png");
-    let release = config.path().join("release-slow-doc-only-drop");
+    let release = fixture.config().join("release-slow-doc-only-drop");
     std::fs::write(&doc, "# Slow\n").expect("write slow.md");
     std::fs::write(&picture, b"\x89PNG").expect("write photo.png");
     std::fs::write(other.path().join("other.md"), "# Other\n").expect("write other.md");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.wait_for("id:welcome-open-folder").expect("the welcome");
 
     // A document-only drop: no folder follows it, but the skipped picture
@@ -821,9 +786,8 @@ fn a_superseded_document_only_drop_publishes_no_skipped_notice() {
 
 #[test]
 fn a_drop_behind_the_review_consent_changes_nothing() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let open_path = directory.path().join("open.md");
     std::fs::write(&open_path, "# Open\n").expect("write open.md");
     let dropped = directory.path().join("dropped.md");
@@ -836,16 +800,16 @@ fn a_drop_behind_the_review_consent_changes_nothing() {
     )
     .expect("endpoint");
     std::fs::write(
-        config.path().join("settings.toml"),
+        fixture.config().join("settings.toml"),
         format!(
             "model-provider = \"openai-chat\"\nmodel-name = \"drop-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{}\"\n",
             endpoint.credential_target()
         ),
     )
     .expect("write settings");
-    mt_app::test_env::set_var("OPENAI_API_KEY", "loopback-test-key");
+    fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
 
-    let mut app = start(config.path(), Some(&open_path));
+    let mut app = start(&fixture, Some(&open_path));
     app.wait_for("text:# Open").expect("the document");
     app.press("id:title-review").expect("open Review");
     app.wait_for("id:consent-card")
@@ -893,16 +857,15 @@ fn a_drop_behind_the_review_consent_changes_nothing() {
 
 #[test]
 fn a_slow_drop_never_overrides_a_newer_workspace_choice() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let first = tempfile::tempdir().expect("dropped folder");
     let other = tempfile::tempdir().expect("picked folder");
-    let config = tempfile::tempdir().expect("config dir");
     let doc = first.path().join("slow.md");
-    let release = config.path().join("release-slow-drop-read");
+    let release = fixture.config().join("release-slow-drop-read");
     std::fs::write(&doc, "# Slow\n").expect("write slow.md");
     std::fs::write(other.path().join("other.md"), "# Other\n").expect("write other.md");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.wait_for("id:welcome-open-folder").expect("the welcome");
 
     // The drop names the slow document and folder A; its read parks.
@@ -957,8 +920,7 @@ fn a_slow_drop_never_overrides_a_newer_workspace_choice() {
         .expect("B stays the workspace");
 }
 
-fn a_link_to_an_open_target_focuses_its_tab(workspace: &Path) {
-    let config = tempfile::tempdir().expect("config dir");
+fn a_link_to_an_open_target_focuses_its_tab(fixture: &support::AppFixture, workspace: &Path) {
     let target = workspace.join("real.md");
     std::fs::write(&target, "# Real\n").expect("write the target");
     let other = workspace.join("other.md");
@@ -969,7 +931,7 @@ fn a_link_to_an_open_target_focuses_its_tab(workspace: &Path) {
         return;
     }
 
-    let mut app = start(config.path(), Some(workspace));
+    let mut app = start(fixture, Some(workspace));
     app.wait_for("id:workspace-home")
         .expect("the workspace home");
     app.press("id:workspace-home >> label:real.md")
@@ -1030,21 +992,20 @@ fn a_link_to_an_open_target_focuses_its_tab(workspace: &Path) {
 
 #[test]
 fn dropping_a_symlink_to_an_open_target_focuses_the_existing_tab() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    a_link_to_an_open_target_focuses_its_tab(workspace.path());
+    a_link_to_an_open_target_focuses_its_tab(&fixture, workspace.path());
 }
 
 #[test]
 fn renaming_a_file_on_disk_gives_its_new_name_its_own_tab() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let before = workspace.path().join("a.md");
     let after = workspace.path().join("b.md");
     std::fs::write(&before, "# Renamed\n").expect("write a.md");
 
-    let mut app = start(config.path(), Some(workspace.path()));
+    let mut app = start(&fixture, Some(workspace.path()));
     app.wait_for("id:workspace-home")
         .expect("the workspace home");
     app.press("id:workspace-home >> label:a.md")
@@ -1081,9 +1042,8 @@ fn renaming_a_file_on_disk_gives_its_new_name_its_own_tab() {
 
 #[test]
 fn two_hard_links_to_one_file_are_two_tabs() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
-    let config = tempfile::tempdir().expect("config dir");
     let first = workspace.path().join("first.md");
     let second = workspace.path().join("second.md");
     std::fs::write(&first, "# Linked\n").expect("write first.md");
@@ -1092,7 +1052,7 @@ fn two_hard_links_to_one_file_are_two_tabs() {
         return;
     }
 
-    let mut app = start(config.path(), Some(workspace.path()));
+    let mut app = start(&fixture, Some(workspace.path()));
     app.wait_for("id:workspace-home")
         .expect("the workspace home");
     app.press("id:workspace-home >> label:first.md")
@@ -1123,7 +1083,7 @@ fn two_hard_links_to_one_file_are_two_tabs() {
 #[cfg(windows)]
 #[test]
 fn dropping_a_plain_file_through_a_short_name_path_focuses_the_existing_tab() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let directory = tempfile::tempdir().expect("short-name root");
     let long = directory
         .path()
@@ -1147,9 +1107,8 @@ fn dropping_a_plain_file_through_a_short_name_path_focuses_the_existing_tab() {
     std::fs::write(&plan, "# Plan\n").expect("write plan.md");
     let other = long.join("other.md");
     std::fs::write(&other, "# Other\n").expect("write other.md");
-    let config = tempfile::tempdir().expect("config dir");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.wait_for("id:welcome-open-folder").expect("the welcome");
     // One drop per file: the column mounts only the active document, so
     // plan.md's body is gone once the later drop makes other.md active.
@@ -1191,16 +1150,15 @@ fn dropping_a_plain_file_through_a_short_name_path_focuses_the_existing_tab() {
 
 #[test]
 fn a_superseded_drops_read_failure_publishes_no_notice() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let first = tempfile::tempdir().expect("dropped dir");
     let other = tempfile::tempdir().expect("picked folder");
-    let config = tempfile::tempdir().expect("config dir");
     let doc = first.path().join("slow.md");
-    let release = config.path().join("release-failing-drop-read");
+    let release = fixture.config().join("release-failing-drop-read");
     std::fs::write(&doc, "# Slow\n").expect("write slow.md");
     std::fs::write(other.path().join("other.md"), "# Other\n").expect("write other.md");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.wait_for("id:welcome-open-folder").expect("the welcome");
 
     // The drop's read parks, then fails once released — after folder B was
@@ -1242,15 +1200,14 @@ fn a_superseded_drops_read_failure_publishes_no_notice() {
 
 #[test]
 fn a_successful_mixed_drop_publishes_the_skipped_count() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let dropped = tempfile::tempdir().expect("dropped folder");
-    let config = tempfile::tempdir().expect("config dir");
     let document = dropped.path().join("plan.md");
     let picture = dropped.path().join("photo.png");
     std::fs::write(&document, "# Plan\n").expect("write plan.md");
     std::fs::write(&picture, b"\x89PNG").expect("write photo.png");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.wait_for("id:welcome-open-folder").expect("the welcome");
 
     // The folder becomes the workspace; the picture is skipped. The drop's
@@ -1276,14 +1233,13 @@ fn a_successful_mixed_drop_publishes_the_skipped_count() {
 
 #[test]
 fn a_file_dropped_twice_opens_one_tab() {
-    let _env = mt_app::test_env::lock();
+    let fixture = support::AppFixture::new();
     let directory = tempfile::tempdir().expect("document dir");
-    let config = tempfile::tempdir().expect("config dir");
     let path = directory.path().join("notes.md");
-    let release = config.path().join("release-double-drop");
+    let release = fixture.config().join("release-double-drop");
     std::fs::write(&path, "# Notes\n").expect("write notes.md");
 
-    let mut app = start(config.path(), None);
+    let mut app = start(&fixture, None);
     app.wait_for("id:welcome-open-folder").expect("the welcome");
 
     // Two drops of one slow file: both reads are in flight before either

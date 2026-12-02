@@ -1,11 +1,8 @@
 use std::sync::Arc;
 
-use mt_core::{
-    credentials::{CredentialError, Secret, SecureCredentialStore},
-    review::{
-        ByteRange,
-        revision::{RevisionChange, RevisionEdit, RevisionLimits},
-    },
+use mt_core::review::{
+    ByteRange,
+    revision::{RevisionChange, RevisionEdit, RevisionLimits},
 };
 
 use super::*;
@@ -39,41 +36,6 @@ fn revision_output(goal: &str, question: &str) -> ReviewModelOutput {
             question: question.into(),
             impact: None,
         }],
-    }
-}
-
-#[derive(Default)]
-struct FailingWriteStore;
-
-impl SecureCredentialStore for FailingWriteStore {
-    fn is_supported(&self) -> bool {
-        true
-    }
-    fn read(&self, _: &str) -> Result<Option<Secret>, CredentialError> {
-        Ok(None)
-    }
-    fn write(&self, _: &str, _: &Secret) -> Result<(), CredentialError> {
-        Err(Secret::new("").expect_err("an empty secret is refused"))
-    }
-    fn delete(&self, _: &str) -> Result<(), CredentialError> {
-        Ok(())
-    }
-}
-
-struct FailingReadStore;
-
-impl SecureCredentialStore for FailingReadStore {
-    fn is_supported(&self) -> bool {
-        true
-    }
-    fn read(&self, _: &str) -> Result<Option<Secret>, CredentialError> {
-        Err(Secret::new("").expect_err("an empty secret is refused"))
-    }
-    fn write(&self, _: &str, _: &Secret) -> Result<(), CredentialError> {
-        Ok(())
-    }
-    fn delete(&self, _: &str) -> Result<(), CredentialError> {
-        Ok(())
     }
 }
 

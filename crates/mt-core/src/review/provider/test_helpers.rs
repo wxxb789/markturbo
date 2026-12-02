@@ -223,7 +223,11 @@ pub(super) fn sse_revision_response(provider: Provider, response: &str) -> Vec<u
 pub(super) fn one_shot_server(
     provider: Provider,
     response: String,
-) -> (String, Receiver<LoopbackRequest>) {
+) -> (
+    String,
+    Receiver<LoopbackRequest>,
+    crate::test_support::loopback::LoopGuard,
+) {
     crate::test_support::loopback::serve(1, move |_, request| {
         provider_review_response(provider, request, &response)
     })
