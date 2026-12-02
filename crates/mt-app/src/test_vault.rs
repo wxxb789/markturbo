@@ -80,26 +80,29 @@ pub(crate) fn review_generation_checked() {
 
 type KeepMineProbeHook = Box<dyn Fn(&Path) + Send + 'static>;
 
-// One hook, run when Keep mine's pre-flight probe has found a readable
-// regular file at the path and before the overwrite fingerprint is read. A
-// later install replaces it; its first fire consumes it.
-static KEEP_MINE_PROBE: LazyLock<Mutex<Option<KeepMineProbeHook>>> =
-    LazyLock::new(|| Mutex::new(None));
+static KEEP_MINE_PROBES: LazyLock<Mutex<Vec<(PathBuf, KeepMineProbeHook)>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
 
-/// Run `hook` between Keep mine's probe of a readable regular file and the
-/// overwrite fingerprint's read: a test stages that race instead of timing
-/// it.
-pub fn on_keep_mine_probe(hook: impl Fn(&Path) + Send + 'static) {
-    *KEEP_MINE_PROBE
+/// Run `hook` between Keep mine's probe of a readable regular file at `path`
+/// and the overwrite fingerprint's read: a test stages that race. Answers
+/// once, for that path only.
+pub fn on_keep_mine_probe(path: impl Into<PathBuf>, hook: impl Fn(&Path) + Send + 'static) {
+    KEEP_MINE_PROBES
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(hook));
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push((path.into(), Box::new(hook)));
 }
 
 pub(crate) fn keep_mine_probe_readable(path: &Path) {
-    let hook = KEEP_MINE_PROBE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take();
+    let hook = {
+        let mut probes = KEEP_MINE_PROBES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        probes
+            .iter()
+            .position(|(registered, _)| same_path(registered, path))
+            .map(|index| probes.remove(index).1)
+    };
     if let Some(hook) = hook {
         hook(path);
     }

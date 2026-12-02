@@ -2,6 +2,8 @@
 
 mod support;
 
+const IDLE_CHECKPOINT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+
 #[test]
 fn untitled_draft_is_checkpointed() {
     if !cfg!(windows) {
@@ -72,21 +74,34 @@ fn a_new_draft_reaches_the_recovery_store_at_the_idle_deadline() {
     app.press("label:New file").expect("new draft");
     app.wait_for("label:Markdown source").expect("draft editor");
     let baseline = recovery_entries(&recovery);
+
+    let interval = mt_app::app::CHECKPOINT_TICK;
+    let ticks = mt_app::test_vault::checkpoint_ticks();
+    run_to_tick(&mut app, ticks + 1);
+    let reference = app.clock().now();
+    app.run_for(interval / 10)
+        .expect("the edit lands in the interval after the reference tick");
     app.type_text("label:Markdown source", "First tick recovery")
         .expect("edit draft");
+    let placed = app.clock().now().saturating_duration_since(reference);
+    assert!(
+        placed < interval / 4,
+        "the edit landed {placed:?} after the reference tick, too far for the deadline's ticks"
+    );
 
-    app.run_for(std::time::Duration::from_millis(1_100))
-        .expect("one ticker tick inside the idle window");
+    let idle_ticks = (IDLE_CHECKPOINT_DEADLINE.as_nanos() / interval.as_nanos()) as usize;
+    let last_tick_before = ticks + 1 + idle_ticks;
+    let first_tick_at_or_after = last_tick_before + 1;
+    run_to_tick(&mut app, last_tick_before);
     assert!(
         recovery_entries(&recovery)
             .difference(&baseline)
             .next()
             .is_none(),
-        "the idle window must pass before the first checkpoint"
+        "the last ticker tick before the idle deadline must not checkpoint the draft"
     );
 
-    app.run_for(std::time::Duration::from_millis(2_000))
-        .expect("the ticker tick at or after the idle deadline");
+    run_to_tick(&mut app, first_tick_at_or_after);
     assert!(
         recovery_entries(&recovery)
             .difference(&baseline)
@@ -109,6 +124,18 @@ fn a_new_draft_reaches_the_recovery_store_at_the_idle_deadline() {
         store
             .invalidate_and_delete(&record.record.key)
             .expect("cleanup recovery");
+    }
+}
+
+fn run_to_tick(app: &mut nsh_testing::Headless, tick: usize) {
+    let limit = app.clock().now() + mt_app::app::CHECKPOINT_TICK * 2;
+    while mt_app::test_vault::checkpoint_ticks() < tick {
+        assert!(
+            app.clock().now() < limit,
+            "the ticker never ran tick {tick}"
+        );
+        app.next_frame(nsh_core::time::FRAME)
+            .expect("a frame towards the ticker's next tick");
     }
 }
 

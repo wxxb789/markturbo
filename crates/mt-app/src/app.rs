@@ -20,6 +20,8 @@ use crate::{
     ui::{self, tokens::Layout},
 };
 
+pub const CHECKPOINT_TICK: Duration = Duration::from_secs(1);
+
 /// The application's root component.
 #[component]
 pub fn App() -> impl IntoElement {
@@ -49,7 +51,7 @@ pub fn App() -> impl IntoElement {
     let tick_state = state.clone();
     let ticker_alive = Rc::new(Cell::new(true));
     let ticker_flag = ticker_alive.clone();
-    let _ticker = stored(set_interval(Duration::from_secs(1), move || {
+    let _ticker = stored(set_interval(CHECKPOINT_TICK, move || {
         if ticker_flag.get() {
             tick_state.checkpoint_tick();
             // The watcher's debounced batches are drained here too: the drain
