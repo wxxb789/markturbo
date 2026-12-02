@@ -285,3 +285,33 @@
   GHSA-6hc8-66v8-xhf6 are fixed only in unreleased 3.0.4. Re-land on lol_html ≥ 3.0.4 with the PR #107 review input
   `<svg/><script>const tag = /<link>/;</script>` as a byte-equality test. See
   [goal-23-architecture-findings.md](design/goal-23-architecture-findings.md) A26.
+
+## Goal 23 open items (pending owner decision, 2026-12-02)
+
+A1–A48 are merged, except A26, which is held (see above). Goal 23 stays open, not archived, until the owner decides
+the first item.
+
+- [ ] **Done when 4, production lines −10%: fails.**
+  - Measured with `g23tmp/count.py` (tree-sitter; inline `cfg(test)` excluded) on `263dcf2`:
+    - against the `5939c2d` snapshot: Rust production lines went from 58,507 to 62,477 (+6.79%), so the target of
+      52,656 is not met;
+    - against `465a797`, the last commit before Goal 23 code: 60,600 to 62,477 (+3.10%).
+  - The owner chooses: restate the target as a coupling or size measure, rebaseline it, or fund a reduction wave.
+- [ ] **Done when 5: six `app.wait(duration)` calls do not run on a manual clock:**
+  - `ui/consent.rs:2204`, `:2241` and `:2498`;
+  - `ui/document.rs:978` (font registration);
+  - `ui/settings.rs:1833` (the Undo hold);
+  - `ui/shell.rs:1694`.
+
+  43 of the 49 remaining calls advance a manual clock. Each of the six needs either a marker wait or the manual
+  clock.
+- [ ] **A17 finish:** `model/transport.rs` `ExchangeError` still declares the six delivery failures that
+  `ModelCallError` now owns. Make `ExchangeError` wrap `ModelCallError` and keep only `MalformedResponse` as its own
+  variant (PR #108 review, P3).
+- [ ] **Loopback fake, two PR #109 P3 findings:**
+  - `settle()` returns success when the accept loop already finished without acknowledging the drain epoch;
+  - `Hold` reports any socket error other than a timeout as `ClientClosed`. Only EOF or a reset should count.
+- [ ] **Deleted-file Keep mine, two PR #107 P3 findings:**
+  - the process-global one-shot hook `test_vault::on_keep_mine_probe` could race if `state/tests/guard.rs` runs in a
+    single test process;
+  - the FIFO test does not cover the window between the check and the open.
