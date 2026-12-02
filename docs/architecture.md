@@ -14,12 +14,59 @@
 |---|---|
 |`app.rs`|Application root: startup, the checkpoint ticker and the disk-drain ticker, the main window's close request (routed to the unsaved-changes guard), and the shell, re-keyed on language or layout-breakpoint changes.|
 |`ui/`|The Afterglow UI: `shell` (title row, sidebar, two-screen stage, overlay layer), `titlebar` (file name, view control, Review, settings menu), `rail` (sidebar and palette), `welcome`, `document`/`preview`, `context`, `review`/`glow`, `revision`, `consent`, `notices`, `settings`, and the `tokens`/`fonts`/`prims`/`motion` foundation.|
-|`state.rs`|`AppState` signals and actions: file open/save/save-as, search, context resolution, Review/Revision, recovery checkpoints/restore.|
-|`state/disk.rs`|The `notify` watcher's lifecycle, the event drain, and what an external change does to a tab or the tree.|
-|`state/drop.rs`|What a hovered drag offers, what a drop opens, and what it counts as skipped.|
-|`state/revision_ledger.rs`|`RevisionLedger`: where each hunk of a live Approved Revision sits in its tab's text.|
+|`state.rs`|The `AppState` struct, its construction and the helpers several slices share. Slice-specific types live in their slice and are re-exported here; see the slice map below.|
+|`state/`|One module per feature slice; see the slice map below.|
 |`app_paths.rs`, `assets.rs`|Bundled sample materialization and embedded licenses/sample assets.|
 |`web.rs`, `links.rs`, `i18n.rs`, `logging.rs`|HTML/CSP construction, preview link openings, localized strings and disclosures, log setup.|
+
+### Slice map
+
+Goal 23 organized the app by feature slice. Each slice keeps its state, UI, copy and tests together.
+
+**Shape of a slice.** A slice owns its own state module under `state/`, its own UI module or modules under `ui/`, and its own tests in `state/tests/<slice>.rs` or the UI module's `#[cfg(test)]` block. The module headers own the details; this table is the index.
+
+**How slices reach each other.** A slice should use another slice only through that slice's `AppState` methods, never through its fields. `state` reaches into `ui` only for the `ui::motion` timing tokens.
+
+**Known exceptions.** Some code still reaches into the Context slice's fields directly:
+
+- `state/review.rs` writes `context_open`.
+- `state/layer.rs`, `view.rs` and `workspace.rs` read `context_open`.
+- `state/review.rs` and `manifest.rs` read `context_resolved` and `context_selected`.
+
+`docs/TODO.md` tracks this as a Goal 23 open item.
+
+| Slice | State | UI | What the slice owns |
+|---|---|---|---|
+| Request lifecycle | `state/request.rs` | — | `Ticket` (latest-wins work), `RequestSlot` and `TicketSlot` (in-flight requests), and the one `PendingConsent` that a model request waits behind |
+| Consent | `state/manifest.rs` | `ui/consent.rs`, `consent_hold.rs`, `consent_copy.rs` | The outbound manifest one card discloses, and the hold-to-send card with its charge and copy |
+| Review | `state/review.rs` | `ui/review.rs`, `review_session.rs`, `review_copy.rs`, `glow.rs` | Preparing, disclosing, sending and reopening a Review; the field, its session, focus and copy; finding decorations |
+| Revision | `state/revision.rs`, `revision_ledger.rs` | `ui/revision.rs` | The hunk decision stack, applying edits, and where every live hunk sits in the text |
+| Translation | `state/translation.rs` | — | One request in flight app-wide; results bound to their origin tab |
+| Effective Agent Context | `state/context.rs` | `ui/context.rs` | Resolving, refreshing and closing the context panel |
+| Notices | `state/notices.rs`, `copy.rs`, `flow_copy.rs` | `ui/notices.rs`, `notices_status.rs`, `notices_conflict.rs` | Status line, Undo holds, usage notices, the recovery banner and the external-change conflict; one classifier for every model-call failure |
+| Close and save guard | `state/guard.rs`, `guard_types.rs` | the guard card in `ui/notices.rs` | Conflict checks, reload, overwrite, Save As and quit |
+| Tabs | `state/tabs.rs` | `ui/rail.rs` (open tabs), `ui/shell.rs` | The tab list and the one per-tab session record the slices share |
+| Workspace | `state/workspace.rs`, `drop.rs` | `ui/rail.rs`, `welcome.rs`, `drop_screen.rs` | Opening folders and files, the tree, recents, search, and drops |
+| Live disk | `state/disk.rs` | — | The `notify` watcher, the event drain, and external changes to a tab or the tree |
+| Recovery | `state/recovery.rs` | the recovery banner in `ui/notices.rs` | Each tab's next checkpoint, restoring and discarding records |
+| View and layers | `state/view.rs`, `layer.rs`, `focus.rs` | `ui/shell.rs`, `room.rs`, `document.rs`, `preview.rs` | The view track, panes and sidebar layout; one Escape layer stack; focus hand-off |
+| Settings | `state/settings.rs` | `ui/settings.rs` | Settings, credentials, language and theme |
+
+**Shared modules.** These belong to no single slice:
+
+- `ui/tokens.rs`, `fonts.rs`, `prims.rs` and `motion.rs`: the design-system foundation. `prims::action` is the one action control.
+- `ui/test_support.rs`: the test-only Headless helpers.
+
+**mt-core.**
+
+- **Recovery** is split into the following parts:
+  - `recovery.rs`: the store, which keeps the lock order private;
+  - `recovery/codec.rs`: on-disk formats;
+  - `recovery/root.rs`: root acquisition and volume checks;
+  - `recovery/schedule.rs`: pure checkpoint timing;
+  - `recovery/waves.rs`: batch preparation waves.
+- **Model requests** use one transport: `model/transport.rs` provides `PreparedModel`, `exchange` and `ExchangeError`.
+- **Model-call errors** share one failure vocabulary, `model/call_error.rs` `ModelCallError`. Review, Revision and Translation each carry it in a single `Call` variant.
 
 ### Sidebar and document stage
 
@@ -226,7 +273,7 @@ useful only when removing it would spread a real rule back across its callers.
 | `agent_artifacts/package.rs`: frozen package and authenticated directory acquisition | `package.rs` keeps scope, omission disclosure and anchors; private `package/source.rs` owns origin-bound enumeration and byte reads | No caller can safely reconstruct a Skill root from a path. Deleting acquisition would spread no-follow/identity checks across package construction and navigation. |
 | `review/provider.rs`: shared provider preparation and both operations | `provider.rs` keeps shared endpoint/credential preparation and Review; private `provider/revision.rs` owns answer binding, Revision disclosure, schema, execution and strict coverage decoding | Revision has its own user-approved change contract; its provider rules change together while consuming the already validated Review, not a duplicate provider configuration. |
 | `model.rs`: endpoint and consent/scope policy | `model.rs` keeps public types, exact outbound scopes and one-use authorization; private `model/endpoint.rs` owns parsing and canonical endpoint/credential identity | Review and Translation reuse one endpoint interpretation. Splitting consent from its scope or duplicating endpoint checks would weaken the disclosure guarantee. |
-| `recovery.rs`: encrypted records, generations, scheduling and durable retirement | Retain one core store and timing contract | Checkpoint, eviction, marker retirement and crash reconciliation share capability/marker/mutation locks; separating them would expose lock order and the durable linearization point. The pure schedule already has a small core interface. |
+| `recovery.rs`: encrypted records, generations, scheduling and durable retirement | `recovery.rs` stays the one store and keeps the lock order. The parts that take no store lock moved into private modules: `recovery/codec.rs` (on-disk formats), `root.rs` (root acquisition), `schedule.rs` (pure timing) and `waves.rs` (batch preparation) — Goal 23 A12 | Checkpoint, eviction, marker retirement and crash reconciliation share the capability, marker and mutation locks. They stay in the store, so the lock order and the durable linearization point stay private. Only the parts that take none of those locks moved out. |
 | `review.rs`: immutable source and package requests, anchors, output validation | Retain one provider-independent Review contract | Request validation and grounded quote-to-anchor resolution share the frozen source/selection/package identity. A separate package validator would force both sides to coordinate the same error and scope rules. |
 | `i18n.rs`: typed interface strings | One cross-surface catalog, with each slice's own copy beside its slice | `i18n::Key`'s exhaustive per-language tables make a missing translation a compile error for the strings several surfaces share; a slice whose copy is its own keeps it beside the slice — the UI modules' exhaustive `S` tables and `state/flow_copy.rs`'s typed keys do the same, and `state/copy.rs` writes its few strings as bilingual functions. |
 | `bin/markturbo-goal07-evaluate.rs`: offline Review/Revision capture evaluation | Retain the single capture-to-content-free-receipt command | Input path safety, source/proposal binding and receipt creation are one evaluation contract, not reusable UI workflows. |

@@ -285,3 +285,60 @@
   GHSA-6hc8-66v8-xhf6 are fixed only in unreleased 3.0.4. Re-land on lol_html ≥ 3.0.4 with the PR #107 review input
   `<svg/><script>const tag = /<link>/;</script>` as a byte-equality test. See
   [goal-23-architecture-findings.md](design/goal-23-architecture-findings.md) A26.
+
+## Goal 23 open items (pending owner decision, 2026-12-02)
+
+Status of the A-items:
+
+- Merged: every item except A9, A26 and the A17 finish.
+- Deferred by owner decision: A9 (the atomic `settings.toml` write; see above) and A26 (held; see above).
+- Open: A17. The rest of it is listed below.
+
+**Archiving.** Goal 23 stays open and is not archived until both are true:
+
+- every item below is fixed, or the owner accepts it as a residual;
+- the owner decides on Done when 4.
+
+Natively, only goal-06 passed on the final build (`263dcf2`). goal-02, goal-03 and goal-07 were BLOCKED by RDP
+clipboard redirection, so their acceptance is still pending.
+
+- [ ] **Done when 4, production lines −10%: fails.**
+  - Counting rule: the physical lines of every `.rs` file under `crates/*/src`, minus items marked
+    `#[cfg(test)]` or `#[cfg(any(.., test, ..))]` and files under such a `mod`. Items are found with tree-sitter-rust.
+    The counting script is kept with the Goal 23 audit outside the repository, so the numbers cannot be
+    recomputed from a clean checkout yet. Checking in a counting command is part of this decision.
+  - Results on `263dcf2`:
+    - against the `5939c2d` snapshot, Rust production lines went from 58,507 to 62,477 (+6.79%), so the
+      52,656 target is not met;
+    - against `465a797`, the last commit before Goal 23 code, they went from 60,600 to 62,477 (+3.10%).
+  - The owner chooses one: restate the target as a coupling or size measure, rebaseline it, or fund a reduction
+    wave.
+- [ ] **Done when 5: two `app.wait(duration)` calls still sleep on the real clock.**
+  - The two calls:
+    - `ui/document.rs:978`, which waits for DirectWrite font registration;
+    - `ui/settings.rs:1833`, which waits out the Undo hold. That test starts `Headless::start` without a manual
+      clock.
+  - The other 47 of the 49 remaining calls run under a manual clock, where `wait()` advances it, so they are
+    deterministic.
+  - Fix:
+    - `document.rs:978`: the pinned nsh-engine registers root fonts before the first render, and the probe already
+      waits for that render. Check whether this wait can simply be deleted before giving it a replacement.
+    - `settings.rs:1833`: move it to a manual clock or a marker wait.
+- [ ] **Cross-slice access to the Context slice's fields.** Goal 23's failure control forbids one slice reaching into
+  another slice's fields. Current exceptions:
+  - `state/review.rs` writes `context_open` when a Review starts, without calling `close_context()`;
+  - `state/layer.rs`, `view.rs` and `workspace.rs` read `context_open`;
+  - `state/review.rs` and `state/manifest.rs` read `context_resolved` and `context_selected`.
+
+  Fix: route the write through `close_context()` and the reads through Context accessors. Then sweep every other
+  slice's fields with the same check.
+- [ ] **A17 finish:** `model/transport.rs` `ExchangeError` still declares the six delivery failures that
+  `ModelCallError` now owns. Make `ExchangeError` wrap `ModelCallError` and keep only `MalformedResponse` as its own
+  variant (PR #108 review, P3).
+- [ ] **Loopback fake, two PR #109 P3 findings:**
+  - `settle()` returns success when the accept loop already finished without acknowledging the drain epoch;
+  - `Hold` reports any socket error other than a timeout as `ClientClosed`. Only EOF or a reset should count.
+- [ ] **Deleted-file Keep mine, two PR #107 P3 findings:**
+  - the process-global one-shot hook `test_vault::on_keep_mine_probe` could race if `state/tests/guard.rs` runs in a
+    single test process;
+  - the FIFO test does not cover the window between the check and the open.
