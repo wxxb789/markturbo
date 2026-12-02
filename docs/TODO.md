@@ -299,8 +299,10 @@ Status of the A-items:
 - every item below is fixed, or the owner accepts it as a residual;
 - the owner decides on Done when 4.
 
-**Native acceptance.** `mt.py accept all` ran on the release build of `c6cf445`, exe sha256 `1eddd77b…57dc`, in an RDP
-session with `rdpclipcdv` paused for the run:
+**Native acceptance.** `mt.py accept all --keep-going` ran on the release build of `c6cf445`, with
+`--expect-exe-sha256 1eddd77b8bc92a9bca58ad600f01dbb7b0421211846a8e2d03db64d52c0157dc`. It ran in an RDP session with
+`rdpclipcdv` paused for the run. The goals ran in the order 06, 02, 07, 03. Without `--keep-going`, the goal-07
+failure would have skipped goal-03.
 
 | Goal | Result |
 |---|---|
