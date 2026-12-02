@@ -4,6 +4,13 @@ mod support;
 
 const IDLE_CHECKPOINT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The latest the first durable copy may land after an edit, whatever the
+/// ticker's tick is: the product contract's idle window (`PRODUCT.md`:
+/// "checkpoint after two seconds without an edit") plus at most one 1 s tick
+/// plus 100 ms of slack. Deliberately not derived from `CHECKPOINT_TICK`, so a
+/// slower production tick fails the deadline test instead of stretching it.
+const CHECKPOINT_UPPER_BOUND: std::time::Duration = std::time::Duration::from_millis(3_100);
+
 #[test]
 fn untitled_draft_is_checkpointed() {
     if !cfg!(windows) {
@@ -59,7 +66,9 @@ fn untitled_draft_is_checkpointed() {
 
 /// The first checkpoint waits out the two-second idle window and lands on the
 /// ticker tick at or after it: the window between the edit and the first
-/// durable copy is one idle window plus one tick, not one tick.
+/// durable copy is one idle window plus one tick, not one tick. The copy also
+/// has to land within the fixed `CHECKPOINT_UPPER_BOUND`, so the test fails if
+/// the production tick slows down instead of moving its bounds with it.
 #[test]
 fn a_new_draft_reaches_the_recovery_store_at_the_idle_deadline() {
     if !cfg!(windows) {
@@ -75,7 +84,13 @@ fn a_new_draft_reaches_the_recovery_store_at_the_idle_deadline() {
     app.wait_for("label:Markdown source").expect("draft editor");
     let baseline = recovery_entries(&recovery);
 
+    // The deadline math below reads the ticker's tick; a slower production
+    // tick must fail here rather than stretch the test's own bounds with it.
     let interval = mt_app::app::CHECKPOINT_TICK;
+    assert!(
+        interval <= std::time::Duration::from_secs(1),
+        "CHECKPOINT_TICK is {interval:?}; the deadline bound assumes at most 1 s"
+    );
     let ticks = mt_app::test_vault::checkpoint_ticks();
     run_to_tick(&mut app, ticks + 1);
     let reference = app.clock().now();
@@ -83,7 +98,8 @@ fn a_new_draft_reaches_the_recovery_store_at_the_idle_deadline() {
         .expect("the edit lands in the interval after the reference tick");
     app.type_text("label:Markdown source", "First tick recovery")
         .expect("edit draft");
-    let placed = app.clock().now().saturating_duration_since(reference);
+    let edited_at = app.clock().now();
+    let placed = edited_at.saturating_duration_since(reference);
     assert!(
         placed < interval / 4,
         "the edit landed {placed:?} after the reference tick, too far for the deadline's ticks"
@@ -108,6 +124,12 @@ fn a_new_draft_reaches_the_recovery_store_at_the_idle_deadline() {
             .next()
             .is_some(),
         "the first tick at or after the idle deadline must checkpoint the draft"
+    );
+    let first_record_at = app.clock().now().saturating_duration_since(edited_at);
+    assert!(
+        first_record_at <= CHECKPOINT_UPPER_BOUND,
+        "the first recovery record must exist by {CHECKPOINT_UPPER_BOUND:?} after \
+         the edit, but it landed {first_record_at:?} after"
     );
     drop(app);
 
