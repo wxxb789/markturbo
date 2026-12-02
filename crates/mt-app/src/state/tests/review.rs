@@ -258,3 +258,44 @@ fn a_failed_selection_prepare_does_not_park_another_tabs_session() {
     assert!(disclosed, "B's preparation did not reach its disclosure");
     assert!(kept, "cancelling B's Review restored A's empty snapshot");
 }
+
+static PREPARE_CLOSES_CONTEXT: std::sync::Mutex<Option<(bool, bool, bool)>> =
+    std::sync::Mutex::new(None);
+
+#[component]
+fn PrepareClosesTheContextFieldProbe() -> impl IntoElement {
+    let state = state_with_test_vault();
+    configure_endpoint(&state);
+    state
+        .store_session_credential("probe-key")
+        .expect("a session credential");
+    state.new_document();
+    let tab = state.active_tab().expect("the new document");
+    tab.text
+        .set(SharedString::from("# Notes\nA document to review.\n"));
+    state.toggle_context();
+    let opened_before = state.context_field_open();
+    state.prepare_review(false);
+    let disclosed = state.pending_consent_kind() == Some(RequestKind::Review);
+    *PREPARE_CLOSES_CONTEXT.lock().expect("the outcome") =
+        Some((opened_before, disclosed, !state.context_field_open()));
+    view()
+}
+
+#[test]
+fn preparing_a_review_closes_the_context_field() {
+    let mut app =
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            PrepareClosesTheContextFieldProbe,
+        >()))
+        .expect("start the probe");
+    app.first_render().expect("render the probe");
+    let (opened_before, disclosed, closed) = PREPARE_CLOSES_CONTEXT
+        .lock()
+        .expect("the outcome")
+        .take()
+        .expect("the probe ran");
+    assert!(opened_before, "the probe opened the Context field first");
+    assert!(disclosed, "the document prepared its Review");
+    assert!(closed, "a prepared Review closes the Context field");
+}

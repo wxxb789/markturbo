@@ -78,7 +78,7 @@ impl AppState {
             return;
         }
         let mut directories: HashSet<PathBuf> = HashSet::new();
-        for tab in self.tabs.get_untracked() {
+        for tab in self.open_tabs_untracked() {
             if tab.untitled {
                 continue;
             }
@@ -155,7 +155,7 @@ impl AppState {
             // The document-directory watch set changed: re-read each open tab
             // once its watch is live, so a write between the opening read and
             // the subscription still reaches it.
-            for tab in self.tabs.get_untracked() {
+            for tab in self.open_tabs_untracked() {
                 if !tab.untitled {
                     self.reload_after_subscribe(&tab);
                 }
@@ -177,12 +177,14 @@ impl AppState {
     /// Apply one change; true when the workspace tree's shape changed.
     fn apply_disk_change(&self, change: &Change) -> bool {
         let path = normalize_path(change.path());
-        let root = self.root.get_untracked().map(|root| normalize_path(&root));
+        let root = self
+            .workspace_root_untracked()
+            .map(|root| normalize_path(&root));
         let in_root = root
             .as_deref()
             .is_some_and(|root| mt_core::workspace::path_is_covered(&path, root));
         let affects_tree = in_root && change.affects_tree();
-        let tabs = self.tabs.get_untracked();
+        let tabs = self.open_tabs_untracked();
         let matched: Vec<Tab> = tabs
             .iter()
             .filter(|tab| tab.reads_key_exactly(&path))
@@ -281,13 +283,7 @@ impl AppState {
             if !tab.disk_generation.accepts(ticket) {
                 return;
             }
-            let Some(current) = state
-                .tabs
-                .get()
-                .iter()
-                .find(|current| current.id == tab.id)
-                .cloned()
-            else {
+            let Some(current) = state.tab(tab.id) else {
                 return;
             };
             let loaded = match answer {
@@ -357,16 +353,16 @@ impl AppState {
     /// entry created between the opening scan and the subscription still
     /// reaches the tree.
     pub(super) fn refresh_tree_from_disk(&self) {
-        let Some(root) = self.root.get_untracked() else {
+        let Some(root) = self.workspace_root_untracked() else {
             return;
         };
-        let request = self.tree_refresh.begin();
+        let request = self.begin_tree_refresh();
         let state = self.clone();
         self.spawn_task(async move {
             let scan_root = root.clone();
             let scanned = blocking(move || tree::read_dir_deep(&scan_root, 4)).await;
-            if !state.tree_refresh.accepts(request)
-                || state.root.get_untracked().as_deref() != Some(root.as_path())
+            if !state.tree_refresh_accepts(request)
+                || state.workspace_root_untracked().as_deref() != Some(root.as_path())
             {
                 return;
             }
@@ -375,7 +371,7 @@ impl AppState {
             };
             let mut entries = Vec::new();
             flatten(&nodes, 0, &mut entries);
-            state.entries.set(entries);
+            state.set_tree_entries(entries);
         });
     }
 }
@@ -510,12 +506,7 @@ mod tests {
         let id = state.add_tab(io::load(&path).unwrap());
         let editor_ref = component_ref::<Editor>();
         state.attach_source_editor(id, editor_ref);
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let readback = signal(SharedString::from("caret:?"));
         let press_state = state.clone();
         let press_readback = readback;
@@ -603,12 +594,7 @@ mod tests {
         let path = drafts.join("plan.md");
         std::fs::write(&path, "# Plan\n").unwrap();
         let id = state.add_tab(io::load(&path).unwrap());
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let press_state = state.clone();
         let press_drafts = drafts.clone();
         let keep = directory.clone();
@@ -664,12 +650,7 @@ mod tests {
         let id = state.add_tab(io::load(&path).unwrap());
         let editor_ref = component_ref::<Editor>();
         state.attach_source_editor(id, editor_ref);
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let readback = signal(SharedString::from("view:?"));
         let press_state = state.clone();
         let press_readback = readback;
@@ -787,12 +768,7 @@ mod tests {
         let id = state.add_tab(io::load(&path).unwrap());
         let editor_ref = component_ref::<Editor>();
         state.attach_source_editor(id, editor_ref);
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let readback = signal(SharedString::from("view:?"));
         let press_state = state.clone();
         let press_readback = readback;
@@ -905,12 +881,7 @@ mod tests {
         let id = state.add_tab(io::load(&path).unwrap());
         let editor_ref = component_ref::<Editor>();
         state.attach_source_editor(id, editor_ref);
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let readback = signal(SharedString::from("view:?"));
         let press_state = state.clone();
         let press_readback = readback;
@@ -1005,12 +976,7 @@ mod tests {
         let id = state.add_tab(io::load(&path).unwrap());
         let editor_ref = component_ref::<Editor>();
         state.attach_source_editor(id, editor_ref);
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let readback = signal(SharedString::from("caret-visible:?"));
         let press_state = state.clone();
         let press_readback = readback;
@@ -1105,12 +1071,7 @@ mod tests {
         let id = state.add_tab(io::load(&path).unwrap());
         let editor_ref = component_ref::<Editor>();
         state.attach_source_editor(id, editor_ref);
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let readback = signal(SharedString::from("caret:?"));
         let press_state = state.clone();
         let press_readback = readback;

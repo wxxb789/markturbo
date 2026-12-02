@@ -58,6 +58,46 @@ pub fn language_for_path(path: &Path) -> &'static str {
 }
 
 impl AppState {
+    /// The workspace root.
+    pub(super) fn workspace_root(&self) -> Option<PathBuf> {
+        self.root.get()
+    }
+
+    /// [`Self::workspace_root`] without subscribing: for work off the
+    /// render.
+    pub(super) fn workspace_root_untracked(&self) -> Option<PathBuf> {
+        self.root.get_untracked()
+    }
+
+    /// Run `f` over the workspace root without subscribing.
+    pub(super) fn with_workspace_root<R>(&self, f: impl FnOnce(Option<&Path>) -> R) -> R {
+        self.root.with_untracked(|root| f(root.as_deref()))
+    }
+
+    /// Replace the tree entries: a rescan committed.
+    pub(super) fn set_tree_entries(&self, entries: Vec<Entry>) {
+        self.entries.set(entries);
+    }
+
+    /// Whether the search palette is open: the layer stack's predicate.
+    pub(crate) fn palette_is_open(&self) -> bool {
+        self.palette_open.get()
+    }
+
+    /// Close the search palette and hand the keyboard back to the editor.
+    pub fn close_palette(&self) {
+        self.palette_open.set(false);
+        self.clear_search();
+        if self.active_id().is_some() {
+            self.focus_editor();
+        }
+    }
+
+    /// The latest search's request slot, as the request lifecycle drives it.
+    pub(super) fn search_request_slot(&self) -> &RequestSlot<()> {
+        &self.search_request
+    }
+
     /// The walk runs off the UI thread; each open carries a request token,
     /// and only the latest may commit.
     pub fn open_folder(&self, path: PathBuf) {
@@ -79,14 +119,14 @@ impl AppState {
         )));
         FolderOpenRequest {
             ticket,
-            status: self.status_generation.latest(),
+            status: self.latest_status_generation(),
         }
     }
 
     /// Clear the "Opening folder…" line when it is still the line this
     /// request wrote; a newer notice stays.
     fn clear_folder_open_notice(&self, request: FolderOpenRequest) {
-        if self.status_generation.accepts(request.status) {
+        if self.accepts_status_generation(request.status) {
             self.clear_status();
         }
     }
@@ -132,7 +172,7 @@ impl AppState {
                 state.root.set(Some(root.clone()));
                 state.entries.set(entries);
                 state.reset_context();
-                if state.context_open.get() {
+                if state.context_field_open() {
                     state.refresh_context();
                 }
                 state.record_recent(&root, RecentTargetKind::Workspace);
@@ -153,6 +193,18 @@ impl AppState {
                 false
             }
         }
+    }
+
+    /// Begin a workspace-tree scan: the watcher's re-scan and Save As share
+    /// the one counter, so an older scan of either kind never commits over a
+    /// newer one.
+    pub(super) fn begin_tree_refresh(&self) -> Ticket {
+        self.tree_refresh.begin()
+    }
+
+    /// Whether `ticket` is still the latest workspace-tree scan.
+    pub(super) fn tree_refresh_accepts(&self, ticket: Ticket) -> bool {
+        self.tree_refresh.accepts(ticket)
     }
 
     // The scan shares one request counter with the watcher's tree refresh:
@@ -178,9 +230,7 @@ impl AppState {
             // open (including one already in flight when Save As finished).
             if state.folder_request.accepts(workspace_request)
                 && state.tree_refresh.accepts(refresh)
-                && state
-                    .root
-                    .with_untracked(|current| current.as_ref() == Some(&root))
+                && state.with_workspace_root(|current| current == Some(root.as_path()))
                 && let Ok(Ok((_, entries))) = scanned
             {
                 state.entries.set(entries);
@@ -251,8 +301,7 @@ impl AppState {
     // stay two tabs.
     pub(super) fn tab_showing(&self, path: &Path) -> Option<Tab> {
         let key = mt_core::workspace::normalize_path(path);
-        self.tabs
-            .get_untracked()
+        self.open_tabs_untracked()
             .iter()
             .find(|tab| tab.reads_key_exactly(&key))
             .cloned()
@@ -315,8 +364,7 @@ impl AppState {
         exclude: Option<u64>,
     ) -> (u64, SharedString) {
         let used: HashSet<u64> = self
-            .tabs
-            .get()
+            .open_tabs()
             .iter()
             .filter(|tab| tab.untitled && Some(tab.id) != exclude)
             .filter_map(|tab| untitled_number(&tab.title))
@@ -355,27 +403,25 @@ impl AppState {
         let watch = WatchIdentity::of(&path, None);
         let (tickets_owner, (reload, disk_generation)) =
             create_root(|| (TicketSlot::new(), TicketSlot::new()));
-        self.tabs.update(|tabs| {
-            tabs.push(Tab {
-                id,
-                path,
-                title,
-                text,
-                dirty: signal(dirty),
-                revision: signal(0),
-                pane: signal(self.chosen_pane.get()),
-                web_preference: signal(self.chosen_web.get()),
-                conflict: signal(false),
-                disk_missing: signal(false),
-                untitled: true,
-                recovery_key,
-                loaded: Rc::new(RefCell::new(loaded)),
-                watch: Rc::new(RefCell::new(watch)),
-                reload,
-                disk_generation,
-                tickets_owner: Rc::new(tickets_owner),
-                detected_target: Rc::new(RefCell::new(None)),
-            });
+        self.push_tab(Tab {
+            id,
+            path,
+            title,
+            text,
+            dirty: signal(dirty),
+            revision: signal(0),
+            pane: signal(self.chosen_pane()),
+            web_preference: signal(self.chosen_web()),
+            conflict: signal(false),
+            disk_missing: signal(false),
+            untitled: true,
+            recovery_key,
+            loaded: Rc::new(RefCell::new(loaded)),
+            watch: Rc::new(RefCell::new(watch)),
+            reload,
+            disk_generation,
+            tickets_owner: Rc::new(tickets_owner),
+            detected_target: Rc::new(RefCell::new(None)),
         });
         if dirty {
             self.note_edit(id);
@@ -390,12 +436,7 @@ impl AppState {
         // opening read and this subscription (which leaves no event behind)
         // still reloads it or raises the conflict. A restored buffer was
         // never read from disk, and gets no re-check.
-        if let Some(tab) = self
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-        {
+        if let Some(tab) = self.tab_untracked(id) {
             self.reload_after_subscribe(&tab);
         }
         id
@@ -421,27 +462,25 @@ impl AppState {
         }
         let (tickets_owner, (reload, disk_generation)) =
             create_root(|| (TicketSlot::new(), TicketSlot::new()));
-        self.tabs.update(|tabs| {
-            tabs.push(Tab {
-                id,
-                path,
-                title: SharedString::from(title),
-                text,
-                dirty: signal(dirty),
-                revision: signal(0),
-                pane: signal(self.chosen_pane.get()),
-                web_preference: signal(self.chosen_web.get()),
-                conflict: signal(false),
-                disk_missing: signal(false),
-                untitled: false,
-                recovery_key,
-                loaded: Rc::new(RefCell::new(loaded)),
-                watch: Rc::new(RefCell::new(watch)),
-                reload,
-                disk_generation,
-                tickets_owner: Rc::new(tickets_owner),
-                detected_target: Rc::new(RefCell::new(None)),
-            });
+        self.push_tab(Tab {
+            id,
+            path,
+            title: SharedString::from(title),
+            text,
+            dirty: signal(dirty),
+            revision: signal(0),
+            pane: signal(self.chosen_pane()),
+            web_preference: signal(self.chosen_web()),
+            conflict: signal(false),
+            disk_missing: signal(false),
+            untitled: false,
+            recovery_key,
+            loaded: Rc::new(RefCell::new(loaded)),
+            watch: Rc::new(RefCell::new(watch)),
+            reload,
+            disk_generation,
+            tickets_owner: Rc::new(tickets_owner),
+            detected_target: Rc::new(RefCell::new(None)),
         });
         self.set_active(id);
         self.sync_document_watches();
@@ -470,11 +509,7 @@ impl AppState {
     }
 
     pub fn remove_recent_target(&self, path: &Path) {
-        let mut settings = self.settings.get();
-        if settings.remove_recent_target(path) {
-            self.settings.set(settings);
-            let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
-        }
+        let _ = self.forget_recent_target(path);
     }
 
     fn record_recent(&self, path: &Path, kind: RecentTargetKind) {
@@ -483,10 +518,7 @@ impl AppState {
             .and_then(|name| name.to_str())
             .map(str::to_owned)
             .unwrap_or_else(|| path.display().to_string());
-        self.settings.update(|settings| {
-            settings.record_recent_target(RecentTarget::new(path.to_path_buf(), kind, name));
-        });
-        let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
+        self.remember_recent_target(RecentTarget::new(path.to_path_buf(), kind, name));
     }
 
     /// Search the workspace's documents for `text`. Runs the walk and the
@@ -494,7 +526,7 @@ impl AppState {
     pub fn run_search(&self, text: &str) {
         let query = Query::new(text.to_owned());
         let ticket = self.search_request.begin((), None);
-        let Some(root) = self.root.get() else {
+        let Some(root) = self.workspace_root() else {
             // Nothing ran: the palette must not read as an empty result set.
             self.search_request.finish(ticket);
             self.notify_held(SharedString::from(copy::search_needs_folder(

@@ -331,18 +331,16 @@ impl ManifestSources<'_> {
 impl AppState {
     /// Run `f` over the borrowed values a manifest projection reads.
     pub(super) fn manifest_sources<R>(&self, f: impl FnOnce(&ManifestSources<'_>) -> R) -> R {
-        self.root.with_untracked(|root| {
-            self.context_resolved.with_untracked(|context| {
-                self.context_selected.with_untracked(|selected| {
-                    let home = dirs::home_dir();
-                    let sources = ManifestSources {
-                        root: root.as_deref(),
-                        home: home.as_deref(),
-                        context: context.as_ref(),
-                        selected,
-                    };
-                    f(&sources)
-                })
+        self.with_workspace_root(|root| {
+            self.with_resolved_context(|context, selected| {
+                let home = dirs::home_dir();
+                let sources = ManifestSources {
+                    root,
+                    home: home.as_deref(),
+                    context,
+                    selected,
+                };
+                f(&sources)
             })
         })
     }

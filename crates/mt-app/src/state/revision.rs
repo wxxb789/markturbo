@@ -57,7 +57,74 @@ pub(crate) struct RevisionSession {
     pub(crate) status_error: bool,
 }
 
+impl RevisionSession {
+    /// Whether every part of the session is its default.
+    pub(super) fn is_empty(&self) -> bool {
+        self.context.is_none()
+            && self.ledger.is_none()
+            && self.decisions == RevisionDecisions::default()
+            && self.questions.is_empty()
+            && self.hunks.is_empty()
+            && self.status.is_none()
+            && self.not_applied == 0
+    }
+}
+
 impl AppState {
+    /// The one Revision request in flight, as the slot the request lifecycle
+    /// drives.
+    pub(super) fn revision_request_slot(&self) -> &RequestSlot<u64> {
+        &self.revision_request
+    }
+
+    /// The Revision state the shown signals hold now, as a session.
+    pub(super) fn shown_revision_session(&self) -> RevisionSession {
+        RevisionSession {
+            context: self.revision_context.borrow().clone(),
+            ledger: self.revision_ledger.borrow().clone(),
+            decisions: self.revision_decisions.get_untracked(),
+            not_applied: self.revision_not_applied.get_untracked(),
+            questions: self.revision_questions.get_untracked(),
+            hunks: self.revision_hunks.get_untracked(),
+            status: self.revision_status.get_untracked(),
+            status_error: self.revision_status_error.get_untracked(),
+        }
+    }
+
+    /// Put `session` on screen: the signals the Revision field reads.
+    pub(super) fn show_revision_session(&self, session: &RevisionSession) {
+        *self.revision_context.borrow_mut() = session.context.clone();
+        *self.revision_ledger.borrow_mut() = session.ledger.clone();
+        self.revision_decisions.set(session.decisions.clone());
+        self.revision_not_applied.set(session.not_applied);
+        self.revision_questions.set(session.questions.clone());
+        self.revision_hunks.set(session.hunks.clone());
+        self.revision_status.set(session.status.clone());
+        self.revision_status_error.set(session.status_error);
+    }
+
+    /// Write `tab_id`'s Revision session. Shown only while that tab is
+    /// active, so a background tab's answer never replaces the screen's.
+    pub(super) fn write_revision_session(&self, tab_id: u64, revision: RevisionSession) {
+        self.update_tab_session(tab_id, |session| session.revision = revision.clone());
+        if self.active_id_untracked() == Some(tab_id) {
+            self.show_revision_session(&revision);
+        }
+    }
+
+    /// Save the shown Revision state under the tab it belongs to.
+    pub(super) fn store_shown_revision_session(&self, tab_id: u64) {
+        let revision = self.shown_revision_session();
+        self.update_tab_session(tab_id, |session| session.revision = revision);
+    }
+
+    /// Load `tab_id`'s Revision session onto the screen; an unknown tab shows
+    /// nothing of the previous tab's.
+    pub(super) fn load_revision_session(&self, tab_id: u64) {
+        let revision = self.tab_session(tab_id).revision;
+        self.show_revision_session(&revision);
+    }
+
     pub(super) fn set_revision_context(
         &self,
         origin: ReviewOrigin,
@@ -99,7 +166,7 @@ impl AppState {
             .borrow()
             .as_ref()
             .map(|context| context.tab_id)
-            .or_else(|| self.active.get_untracked())
+            .or_else(|| self.active_id_untracked())
         else {
             return;
         };
@@ -112,7 +179,7 @@ impl AppState {
         self.update_tab_session(tab_id, |session| {
             session.revision = RevisionSession::default();
         });
-        if self.active.get_untracked() == Some(tab_id) {
+        if self.active_id_untracked() == Some(tab_id) {
             self.show_revision_session(&RevisionSession::default());
         }
         self.cancel_revision_for(tab_id);
@@ -149,12 +216,7 @@ impl AppState {
             );
             return;
         };
-        let current = self
-            .tabs
-            .get()
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| tab.revision.get());
+        let current = self.tab(tab_id).map(|tab| tab.revision.get());
         if current != Some(reviewed) {
             return;
         }
@@ -186,8 +248,8 @@ impl AppState {
                 return;
             }
         };
-        let settings = self.settings.get();
-        let prepared = match PreparedReview::from_settings(&settings, &self.vault) {
+        let settings = self.settings_snapshot();
+        let prepared = match PreparedReview::from_settings(&settings, self.credential_vault()) {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.record_model_failure(&error);
@@ -215,9 +277,9 @@ impl AppState {
             bound.disclosure(),
         ));
         let manifest = self.revision_manifest_of(&bound, tab_id);
-        self.pending_consent.set(Some(PendingConsent::revision(
+        self.show_pending_consent(PendingConsent::revision(
             tab_id, bound, disclosure, manifest,
-        )));
+        ));
     }
 
     /// Withdraw the waiting Revision consent: the card is modal, one at a
@@ -230,7 +292,7 @@ impl AppState {
     /// stops and its late answer is discarded. Another tab's request is
     /// untouched.
     pub fn cancel_active_revision(&self) {
-        if let Some(tab_id) = self.active.get_untracked() {
+        if let Some(tab_id) = self.active_id_untracked() {
             self.cancel_revision_owned_by(tab_id);
         }
     }
@@ -251,7 +313,7 @@ impl AppState {
         }
         if let Some(cancelled) = self.revision_request.cancel() {
             cancelled.store(true, Ordering::Release);
-            if self.status_surface.get_untracked() == StatusSurface::Review {
+            if self.shown_status_surface() == StatusSurface::Review {
                 self.clear_status();
             }
         }
@@ -321,7 +383,7 @@ impl AppState {
     /// prepared the proposal: the unit tests' way in, with no provider.
     #[cfg(test)]
     pub(crate) fn present_revision(&self, proposal: RevisionProposal) {
-        if let Some(tab_id) = self.active.get() {
+        if let Some(tab_id) = self.active_id() {
             self.present_revision_for(tab_id, proposal);
         }
     }
@@ -378,7 +440,7 @@ impl AppState {
     /// Mirror a shown status change into the store; a no-op while another
     /// tab is on screen (the change was not the shown tab's).
     fn store_shown_revision_session_if_active(&self) {
-        if let Some(tab_id) = self.active.get_untracked() {
+        if let Some(tab_id) = self.active_id_untracked() {
             self.store_shown_revision_session(tab_id);
         }
     }
@@ -481,12 +543,7 @@ impl AppState {
         let Some(ledger) = ledger.as_ref() else {
             return true;
         };
-        let tab = self
-            .tabs
-            .get()
-            .iter()
-            .find(|tab| tab.id == ledger.tab_id())
-            .cloned();
+        let tab = self.tab(ledger.tab_id());
         tab.is_none_or(|tab| tab.text.with(|text| ledger.part_changed(index, text)))
     }
 
@@ -498,12 +555,7 @@ impl AppState {
     pub fn revision_hunk_range(&self, tab_id: u64, index: usize) -> Option<std::ops::Range<usize>> {
         let ledger = self.revision_ledger.borrow();
         let ledger = ledger.as_ref().filter(|ledger| ledger.tab_id() == tab_id)?;
-        let tab = self
-            .tabs
-            .get()
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .cloned()?;
+        let tab = self.tab(tab_id)?;
         tab.text.with(|text| ledger.current_range(index, text))
     }
 
@@ -512,10 +564,7 @@ impl AppState {
     /// nothing else of the proposal is. `None` when no proposal is live.
     pub fn revision_approved_text(&self) -> Option<SharedString> {
         let tab_id = self.revision_ledger.borrow().as_ref()?.tab_id();
-        self.tabs
-            .get_untracked()
-            .iter()
-            .find(|tab| tab.id == tab_id)
+        self.tab_untracked(tab_id)
             .map(|tab| tab.text.get_untracked())
     }
 
@@ -527,11 +576,11 @@ impl AppState {
             if ledger.tab_id() != id {
                 return;
             }
-            if let Some(tab) = self.tabs.get().iter().find(|tab| tab.id == id) {
+            if let Some(tab) = self.tab(id) {
                 tab.text.with(|text| ledger.observe(text));
             }
         };
-        if self.active.get_untracked() == Some(id) {
+        if self.active_id_untracked() == Some(id) {
             let mut slot = self.revision_ledger.borrow_mut();
             if let Some(ledger) = slot.as_mut() {
                 edit(ledger);
@@ -578,6 +627,21 @@ impl AppState {
         );
     }
 
+    /// Whether the Revision field is showing anything: a request in flight,
+    /// a proposal, or an outcome line.
+    pub fn revision_field_open(&self) -> bool {
+        self.revision_busy()
+            || self.revision_hunks.with(|hunks| !hunks.is_empty())
+            || self.revision_status.get().is_some()
+    }
+
+    /// [`Self::revision_field_open`] for the shown hunk and status signals,
+    /// without subscribing to either.
+    pub(super) fn revision_field_open_untracked(&self) -> bool {
+        !self.revision_hunks.with_untracked(|hunks| hunks.is_empty())
+            || self.revision_status.get_untracked().is_some()
+    }
+
     /// Whether the live proposal belongs to a tab other than the one on
     /// screen: its hunks are placed in that tab's text, so nothing can be
     /// decided into this one. An edit to the proposal's own tab does not
@@ -587,7 +651,7 @@ impl AppState {
         let ledger = self.revision_ledger.borrow();
         ledger
             .as_ref()
-            .is_some_and(|ledger| self.active.get() != Some(ledger.tab_id()))
+            .is_some_and(|ledger| self.active_id() != Some(ledger.tab_id()))
     }
 
     /// The decided hunk count and the hunk count on screen.

@@ -30,6 +30,12 @@ pub(crate) struct PendingTranslation {
 }
 
 impl AppState {
+    /// The one Translation request in flight, as the slot the request
+    /// lifecycle drives.
+    pub(super) fn translation_request_slot(&self) -> &RequestSlot<()> {
+        &self.translation_request
+    }
+
     /// Translate the active document through the consent-bound provider path.
     /// The editor text is replaced only if the originating tab and source
     /// revision still match after the response returns.
@@ -54,13 +60,14 @@ impl AppState {
             return;
         }
 
-        let settings = self.settings.get();
+        let settings = self.settings_snapshot();
         let target = if settings.translate_to.trim().is_empty() {
             "zh".to_owned()
         } else {
             settings.translate_to.trim().to_owned()
         };
-        let prepared = match PreparedTranslation::from_settings(&settings, &self.vault) {
+        let prepared = match PreparedTranslation::from_settings(&settings, self.credential_vault())
+        {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.record_model_failure(&error);
@@ -75,7 +82,7 @@ impl AppState {
         ));
         let manifest =
             self.manifest_sources(|sources| sources.translation_manifest(&prepared, &tab.path));
-        self.pending_consent.set(Some(PendingConsent::translation(
+        self.show_pending_consent(PendingConsent::translation(
             PendingTranslation {
                 prepared,
                 origin,
@@ -83,7 +90,7 @@ impl AppState {
             },
             disclosure,
             manifest,
-        )));
+        ));
     }
 
     pub fn send_translation(&self) {
@@ -156,13 +163,7 @@ impl AppState {
                         .iter()
                         .filter(|segment| segment.translatable)
                         .count();
-                    let Some(tab) = state
-                        .tabs
-                        .get()
-                        .iter()
-                        .find(|tab| tab.id == origin.tab_id)
-                        .cloned()
-                    else {
+                    let Some(tab) = state.tab(origin.tab_id) else {
                         state.record_usage(UsageEvent::StaleResultBlocked);
                         state.notify_held(SharedString::from(crate::i18n::t(
                             language,
