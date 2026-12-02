@@ -20,6 +20,7 @@ UTILITY_COMMANDS = {
     "release": "scripts.markturbo_tools.release",
     "revision-evaluation": "scripts.markturbo_tools.revision_evaluation",
     "visual": "scripts.markturbo_tools.native.visual",
+    "arch-metrics": "scripts.markturbo_tools.arch_metrics",
 }
 ACCEPTANCE_GOALS = {
     "goal-02": "scripts.markturbo_tools.native.goal02",
@@ -31,6 +32,9 @@ ACCEPTANCE_GOALS = {
 # result discards as little evidence as possible.
 ACCEPT_ALL_ORDER = ("goal-06", "goal-02", "goal-07", "goal-03")
 NATIVE_EXIT_CODES = frozenset({0, 1, 2})
+# These tools print one JSON document on stdout; the command echo must not
+# share it.
+JSON_STDOUT_COMMANDS = frozenset({"arch-metrics"})
 
 
 def parser() -> argparse.ArgumentParser:
@@ -62,9 +66,14 @@ def forwarded(args: Sequence[str]) -> list[str]:
     return list(args[1:] if args[:1] == ["--"] else args)
 
 
-def run_module(module: str, args: Sequence[str]) -> int:
+def run_module(module: str, args: Sequence[str], *, echo_stderr: bool = False) -> int:
     command = [sys.executable, "-m", module, *forwarded(args)]
-    print("+", subprocess.list2cmdline(command), flush=True)
+    print(
+        "+",
+        subprocess.list2cmdline(command),
+        flush=True,
+        file=sys.stderr if echo_stderr else sys.stdout,
+    )
     return subprocess.run(command, cwd=ROOT, check=False).returncode
 
 
@@ -141,4 +150,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if namespace.goal == "all":
             return native_exit_code(accept_all(namespace.args))
         return native_exit_code(run_module(ACCEPTANCE_GOALS[namespace.goal], namespace.args))
-    return run_module(UTILITY_COMMANDS[namespace.command], namespace.args)
+    return run_module(
+        UTILITY_COMMANDS[namespace.command],
+        namespace.args,
+        echo_stderr=namespace.command in JSON_STDOUT_COMMANDS,
+    )

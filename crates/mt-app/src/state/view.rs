@@ -127,51 +127,43 @@ pub(crate) enum FieldSurface {
 }
 
 impl AppState {
-    /// Whether the Revision field is showing anything: a request in flight,
-    /// a proposal, or an outcome line.
-    pub fn revision_field_open(&self) -> bool {
-        self.revision_busy()
-            || self.revision_hunks.with(|hunks| !hunks.is_empty())
-            || self.revision_status.get().is_some()
+    /// Whether the titlebar menu is open: the layer stack's first predicate.
+    pub(crate) fn title_menu_is_open(&self) -> bool {
+        self.title_menu_open.get()
     }
 
-    /// Whether the Review field is showing: its result belongs to the tab on
-    /// screen (or has no tab), or its preparation failed and the field
-    /// explains it.
-    pub(crate) fn review_field_open(&self) -> bool {
-        let belongs = self
-            .review_view
-            .get()
-            .is_none_or(|view| view.tab_id.is_none() || view.tab_id == self.active.get());
-        (self.review_open.get() && belongs) || self.review_unavailable.get().is_some()
+    /// Whether the sidebar's overlay layer is up.
+    pub(crate) fn sidebar_overlay_is_open(&self) -> bool {
+        self.sidebar_overlay.get()
     }
 
-    /// Whether the Effective Agent Context field is open.
-    pub(crate) fn context_field_open(&self) -> bool {
-        self.context_open.get()
+    /// Drop the sidebar's overlay layer (a page opening behind it).
+    pub(crate) fn close_sidebar_overlay(&self) {
+        self.sidebar_overlay.set(false);
+    }
+
+    /// The pane a new tab opens in: the last pane the user chose.
+    pub(crate) fn chosen_pane(&self) -> Pane {
+        self.chosen_pane.get()
+    }
+
+    /// The compatibility-renderer choice a new tab opens with.
+    pub(crate) fn chosen_web(&self) -> bool {
+        self.chosen_web.get()
+    }
+
+    /// Close the titlebar menu and hand the keyboard back to the editor.
+    pub fn close_title_menu(&self) {
+        self.title_menu_open.set(false);
+        if self.active_id().is_some() {
+            self.focus_editor();
+        }
     }
 
     /// Whether the active tab shows a reading pane.
     pub(crate) fn preview_open(&self) -> bool {
         self.active_tab()
             .is_some_and(|tab| tab.pane.get().view() != View::Edit)
-    }
-
-    /// Whether a conflict comparison is on screen: the comparison was asked
-    /// for *and* its disk text is there to show. The text is read when the
-    /// comparison opens and dropped when a new conflict is noticed, so an old
-    /// read can never reopen, or be shown as, this conflict's disk version.
-    pub(crate) fn compare_is_open(&self) -> bool {
-        let Some(tab) = self.active_tab() else {
-            return false;
-        };
-        if !tab.conflict.get() || self.conflict_compare.get() != Some(tab.id) {
-            return false;
-        }
-        self.conflict_disks
-            .get()
-            .into_iter()
-            .any(|(id, ..)| id == tab.id)
     }
 
     /// What the field shows for this state.
@@ -203,21 +195,11 @@ impl AppState {
         self.review_field_open() || self.revision_field_open() || self.compare_is_open()
     }
 
-    /// Close the conflict comparison and hand the keyboard back to the
-    /// editor.
-    pub(crate) fn close_compare(&self) {
-        self.conflict_compare.set(None);
-        self.focus_editor();
-    }
-
     pub fn set_pane(&self, id: u64, pane: Pane) {
-        if let Some(tab) = self
-            .tabs
-            .with(|tabs| tabs.iter().find(|tab| tab.id == id).cloned())
-        {
+        if let Some(tab) = self.tab(id) {
             if pane.view() == View::Preview
                 && pane.web() != tab.pane.get_untracked().web()
-                && self.active.get_untracked() == Some(id)
+                && self.active_id_untracked() == Some(id)
             {
                 // This renderer is about to be replaced; don't send focus
                 // to its still-mounted outgoing node in this commit.
@@ -235,22 +217,13 @@ impl AppState {
             // The lib-test binary shares one settings dir; a pane choice must
             // not follow the next test's state into a different pane.
             #[cfg(not(test))]
-            {
-                self.settings
-                    .update(|settings| settings.document_pane = pane.stored());
-                let _ =
-                    self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
-            }
+            self.remember_document_pane(pane);
         }
     }
 
     pub fn set_sidebar_open(&self, open: bool) {
         self.sidebar_open.set(open);
-        self.settings
-            .update(|settings| settings.sidebar_expanded = open);
-        // Tests observe the same setting without writing to the shared test directory.
-        #[cfg(not(test))]
-        let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
+        self.remember_sidebar_expanded(open);
     }
 
     pub(crate) fn toggle_sidebar(&self, field_overlays: bool) {

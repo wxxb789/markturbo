@@ -6,12 +6,7 @@ impl AppState {
     /// Ask before discarding unsaved text. Saving is attempted first; a failed
     /// save or a still-dirty buffer keeps the tab open.
     pub fn request_close_tab(&self, id: u64) {
-        let dirty = self
-            .tabs
-            .get()
-            .iter()
-            .find(|tab| tab.id == id)
-            .is_some_and(|tab| tab.dirty.get());
+        let dirty = self.tab(id).is_some_and(|tab| tab.dirty.get());
         if !dirty {
             self.close_tab_now(id);
             return;
@@ -39,6 +34,11 @@ impl AppState {
             notice,
             overwrite,
         }));
+    }
+
+    /// Whether the close or quit guard is up.
+    pub(super) fn guard_is_open(&self) -> bool {
+        self.guard.get().is_some()
     }
 
     /// A failed read reports why and leaves the comparison closed, so
@@ -106,6 +106,30 @@ impl AppState {
         self.close_compare();
     }
 
+    /// Whether a conflict comparison is on screen: the comparison was asked
+    /// for *and* its disk text is there to show. The text is read when the
+    /// comparison opens and dropped when a new conflict is noticed, so an old
+    /// read can never reopen, or be shown as, this conflict's disk version.
+    pub(crate) fn compare_is_open(&self) -> bool {
+        let Some(tab) = self.active_tab() else {
+            return false;
+        };
+        if !tab.conflict.get() || self.conflict_compare.get() != Some(tab.id) {
+            return false;
+        }
+        self.conflict_disks
+            .get()
+            .into_iter()
+            .any(|(id, ..)| id == tab.id)
+    }
+
+    /// Close the conflict comparison and hand the keyboard back to the
+    /// editor.
+    pub(crate) fn close_compare(&self) {
+        self.conflict_compare.set(None);
+        self.focus_editor();
+    }
+
     pub fn guard_move(&self, delta: isize) {
         let Some(request) = self.guard.get() else {
             return;
@@ -149,24 +173,18 @@ impl AppState {
         match request.kind {
             GuardKind::CloseTab(id) => {
                 self.set_active(id);
-                let untitled = self
-                    .tabs
-                    .get()
-                    .iter()
-                    .find(|tab| tab.id == id)
-                    .is_some_and(|tab| tab.untitled);
+                let untitled = self.tab(id).is_some_and(|tab| tab.untitled);
                 if untitled {
                     request.busy.set(true);
                     request.notice.set(None);
                     let state = self.clone();
                     self.spawn_task(async move {
-                        let outcome =
-                            match state.tabs.get().iter().find(|tab| tab.id == id).cloned() {
-                                Some(tab) => state.save_as_tab(tab).await,
-                                None => SaveAsOutcome::Failed(SharedString::from(
-                                    copy::guard_save_failed(language),
-                                )),
-                            };
+                        let outcome = match state.tab(id) {
+                            Some(tab) => state.save_as_tab(tab).await,
+                            None => SaveAsOutcome::Failed(SharedString::from(
+                                copy::guard_save_failed(language),
+                            )),
+                        };
                         let Some(request) = state.guard.get() else {
                             return;
                         };
@@ -212,8 +230,7 @@ impl AppState {
                         if state.guard.get().is_none() {
                             return;
                         }
-                        let Some(tab) =
-                            state.tabs.get().iter().find(|tab| tab.dirty.get()).cloned()
+                        let Some(tab) = state.open_tabs().into_iter().find(|tab| tab.dirty.get())
                         else {
                             state.guard.set(None);
                             state.close_main_window();
@@ -265,19 +282,13 @@ impl AppState {
                 self.focus_editor();
             }
             GuardKind::QuitApp => {
-                self.quit_discarded.set(true);
+                self.mark_quit_discarded();
                 // The same rule as Save, and the card lists the same
                 // documents: whatever is dirty when the decision is made.
-                let dirty: Vec<u64> = self
-                    .tabs
-                    .get()
-                    .iter()
-                    .filter(|tab| tab.dirty.get())
-                    .map(|tab| tab.id)
-                    .collect();
+                let dirty: Vec<u64> = self.dirty_tabs().iter().map(|tab| tab.id).collect();
                 for id in dirty {
-                    if let Some(tab) = self.tabs.get().iter().find(|tab| tab.id == id) {
-                        self.retire_tab_recovery(tab);
+                    if let Some(tab) = self.tab(id) {
+                        self.retire_tab_recovery(&tab);
                     }
                 }
                 self.close_main_window();
@@ -290,14 +301,14 @@ impl AppState {
         if self.guard.get().is_some() {
             self.guard.set(None);
         }
-        if self.active.get().is_some() {
+        if self.active_id().is_some() {
             self.focus_editor();
         }
     }
 
     pub(crate) fn guard_reload(&self, id: u64) {
         self.guard.set(None);
-        let Some(tab) = self.tabs.get().iter().find(|tab| tab.id == id).cloned() else {
+        let Some(tab) = self.tab(id) else {
             return;
         };
         // The confirmation was for this revision and for the disk event it
@@ -357,13 +368,7 @@ impl AppState {
                     return;
                 }
             };
-            let Some(current) = state
-                .tabs
-                .get()
-                .iter()
-                .find(|current| current.id == id)
-                .cloned()
-            else {
+            let Some(current) = state.tab(id) else {
                 #[cfg(any(test, feature = "test-vault"))]
                 crate::test_vault::note_manual_reload_answer(
                     &path,
@@ -411,7 +416,7 @@ impl AppState {
             .filter(|request| request.kind == GuardKind::OverwriteDisk(id))
             .and_then(|request| request.overwrite);
         self.guard.set(None);
-        let Some(tab) = self.tabs.get().iter().find(|tab| tab.id == id).cloned() else {
+        let Some(tab) = self.tab(id) else {
             return;
         };
         let Some(authorization) = authorization else {
@@ -437,7 +442,7 @@ impl AppState {
                     tab.conflict.set(false);
                     tab.disk_missing.set(false);
                     state.retire_tab_recovery(&tab);
-                    state.recovery_tracks.borrow_mut().remove(&tab.id);
+                    state.forget_recovery_track(tab.id);
                     state.record_usage(UsageEvent::ArtifactSaved);
                     state.notify_named(crate::i18n::Key::Saved, &tab.path);
                 }
@@ -455,25 +460,23 @@ impl AppState {
     }
 
     pub(super) fn close_tab_now(&self, id: u64) {
-        if self.pending_editor_focus.get() == Some(id) {
-            self.pending_editor_focus.set(None);
-        }
+        self.drop_pending_editor_focus(id);
         // The tab's live model work goes with it: the cancel frees the
         // app-wide Review and Revision slots for the remaining tabs.
         self.cancel_review_owned_by(id);
         self.cancel_revision_owned_by(id);
         self.remove_tab_session(id);
-        let closed = self.tabs.get().iter().find(|tab| tab.id == id).cloned();
+        let closed = self.tab(id);
         if let Some(tab) = &closed {
             self.retire_tab_recovery(tab);
         }
-        self.recovery_tracks.borrow_mut().remove(&id);
+        self.forget_recovery_track(id);
         self.conflict_disks
             .update(|disks| disks.retain(|(entry, ..)| *entry != id));
         if self.conflict_compare.get_untracked() == Some(id) {
             self.conflict_compare.set(None);
         }
-        self.tabs.update(|tabs| tabs.retain(|tab| tab.id != id));
+        self.remove_tab(id);
         // The tab is out of the graph: its ticket signals go with it, so
         // opening and closing tabs does not accumulate nodes.
         if let Some(tab) = closed {
@@ -482,16 +485,15 @@ impl AppState {
         // The closed tab's directories lose their watches when no other tab
         // reads them.
         self.sync_document_watches();
-        if self.active.get() == Some(id) {
+        if self.active_id() == Some(id) {
             // The closed tab's failure is not this screen's any more.
-            self.review_unavailable.set(None);
-            let next = self.tabs.get().last().map(|tab| tab.id);
+            self.clear_shown_review_unavailable();
+            let next = self.last_tab_id();
             match next {
                 Some(id) => self.set_active(id),
                 None => {
-                    self.active.set(None);
-                    self.review_view.set(None);
-                    *self.review_binding.borrow_mut() = None;
+                    self.clear_active();
+                    self.clear_shown_review_result();
                     self.show_revision_session(&RevisionSession::default());
                     self.reset_context();
                 }
@@ -566,7 +568,7 @@ impl AppState {
         let ticket = self.slip_generation.begin();
         self.reload_slip.set(Some((tab.id, ticket)));
         self.retire_tab_recovery(tab);
-        self.recovery_tracks.borrow_mut().remove(&tab.id);
+        self.forget_recovery_track(tab.id);
         // A retargeted symbolic link reads from a directory the old identity
         // never named: the watch list has to follow the new target.
         if identity_changed {
@@ -580,7 +582,7 @@ impl AppState {
     /// The mounted source editor's caret, selection and scroll offset, when
     /// it edits `tab`.
     pub(super) fn mounted_editor_anchor(&self, tab: &Tab) -> Option<EditorAnchor> {
-        let (id, editor) = self.source_editor.get()?;
+        let (id, editor) = self.mounted_source_editor()?;
         if id != tab.id {
             return None;
         }
@@ -687,7 +689,7 @@ impl AppState {
                     tab.conflict.set(false);
                     tab.disk_missing.set(false);
                     state.retire_tab_recovery(&tab);
-                    state.recovery_tracks.borrow_mut().remove(&tab.id);
+                    state.forget_recovery_track(tab.id);
                     state.record_usage(UsageEvent::ArtifactSaved);
                     state.notify_named(crate::i18n::Key::Saved, &tab.path);
                 }
@@ -764,8 +766,7 @@ impl AppState {
                     };
                 }
                 if self
-                    .tabs
-                    .get()
+                    .open_tabs()
                     .iter()
                     .any(|other| other.id != tab.id && other.path == path)
                 {
@@ -829,7 +830,7 @@ impl AppState {
     }
 
     fn save_tab(&self, id: u64) -> bool {
-        let Some(tab) = self.tabs.get().iter().find(|tab| tab.id == id).cloned() else {
+        let Some(tab) = self.tab(id) else {
             return false;
         };
         if tab.untitled {
@@ -849,7 +850,7 @@ impl AppState {
                 tab.conflict.set(false);
                 Self::advance_disk_baseline(&tab);
                 self.retire_tab_recovery(&tab);
-                self.recovery_tracks.borrow_mut().remove(&tab.id);
+                self.forget_recovery_track(tab.id);
                 self.record_usage(UsageEvent::ArtifactSaved);
                 self.notify_named(crate::i18n::Key::Saved, &tab.path);
                 true
@@ -876,13 +877,7 @@ impl AppState {
     /// buffer is checkpointed before the guard as a best-effort extra guard
     /// against a failed save.
     pub fn request_quit(&self) {
-        let dirty: Vec<u64> = self
-            .tabs
-            .get()
-            .iter()
-            .filter(|tab| tab.dirty.get())
-            .map(|tab| tab.id)
-            .collect();
+        let dirty: Vec<u64> = self.dirty_tabs().iter().map(|tab| tab.id).collect();
         if dirty.is_empty() {
             self.close_main_window();
             return;

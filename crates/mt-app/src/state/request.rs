@@ -358,6 +358,11 @@ impl AppState {
         self.pending_consent.set(Some(pending));
     }
 
+    /// Show a prepared consent card: the one request waiting for its hold.
+    pub(super) fn show_pending_consent(&self, pending: PendingConsent) {
+        self.pending_consent.set(Some(pending));
+    }
+
     /// Take the waiting Review request and the tab it was prepared for,
     /// when a Review is what waits. A card a test showed without a prepared
     /// request is left waiting: a send that cannot go out must not take the
@@ -469,52 +474,52 @@ impl AppState {
     /// A Review is in flight on the active tab: the field is the loading
     /// state, and Escape cancels it.
     pub fn review_busy(&self) -> bool {
-        self.review_request
+        self.review_request_slot()
             .owner_tracked()
-            .is_some_and(|origin| self.active.get() == Some(origin.tab_id))
+            .is_some_and(|origin| self.active_id() == Some(origin.tab_id))
     }
 
     /// A Review is in flight on a tab other than the active one: the room's
     /// Review entry points wait for it and say why.
     pub fn review_busy_elsewhere(&self) -> bool {
-        self.review_request
+        self.review_request_slot()
             .owner_tracked()
-            .is_some_and(|origin| self.active.get() != Some(origin.tab_id))
+            .is_some_and(|origin| self.active_id() != Some(origin.tab_id))
     }
 
     /// A Revision is in flight on the active tab.
     pub fn revision_busy(&self) -> bool {
-        self.revision_request
+        self.revision_request_slot()
             .owner_tracked()
-            .is_some_and(|owner| self.active.get() == Some(owner))
+            .is_some_and(|owner| self.active_id() == Some(owner))
     }
 
     /// A Revision is in flight on a tab other than the active one: another
     /// tab's `Prepare revision` waits for it and says why.
     pub fn revision_busy_elsewhere(&self) -> bool {
-        self.revision_request
+        self.revision_request_slot()
             .owner_tracked()
-            .is_some_and(|owner| self.active.get() != Some(owner))
+            .is_some_and(|owner| self.active_id() != Some(owner))
     }
 
     /// A Translation request is out, wherever its origin tab is.
     pub fn translation_busy(&self) -> bool {
-        self.translation_request.in_flight()
+        self.translation_request_slot().in_flight()
     }
 
     /// The local Effective Agent Context scan is running.
     pub fn context_busy(&self) -> bool {
-        self.context_request.in_flight()
+        self.context_request_slot().in_flight()
     }
 
     /// A workspace search is walking.
     pub fn search_busy(&self) -> bool {
-        self.search_request.in_flight()
+        self.search_request_slot().in_flight()
     }
 
     /// The Review slot freed: clear the wait notice that belongs to it.
     pub(super) fn review_slot_idle(&self) {
-        if !self.review_request.in_flight() {
+        if !self.review_request_slot().in_flight() {
             self.clear_review_wait_notice();
         }
     }
@@ -526,7 +531,7 @@ impl AppState {
     pub(crate) fn arm_request_for_test(&self, kind: RequestKind, tab_id: u64) {
         match kind {
             RequestKind::Review => {
-                self.review_request.begin(
+                self.review_request_slot().begin(
                     ReviewOrigin {
                         tab_id,
                         snapshot: SourceSnapshot::new(0, 0),
@@ -535,11 +540,11 @@ impl AppState {
                 );
             }
             RequestKind::Revision => {
-                self.revision_request
+                self.revision_request_slot()
                     .begin(tab_id, Some(Arc::new(AtomicBool::new(false))));
             }
             RequestKind::Translation => {
-                self.translation_request.begin((), None);
+                self.translation_request_slot().begin((), None);
             }
         }
     }
@@ -550,16 +555,16 @@ impl AppState {
     pub(crate) fn finish_request_for_test(&self, kind: RequestKind, tab_id: u64) {
         match kind {
             RequestKind::Review => {
-                self.review_request.finish_any();
+                self.review_request_slot().finish_any();
                 self.review_slot_idle();
             }
             RequestKind::Revision => {
-                if self.revision_request.owner() == Some(tab_id) {
-                    self.revision_request.finish_any();
+                if self.revision_request_slot().owner() == Some(tab_id) {
+                    self.revision_request_slot().finish_any();
                 }
             }
             RequestKind::Translation => {
-                self.translation_request.finish_any();
+                self.translation_request_slot().finish_any();
             }
         }
     }
@@ -573,9 +578,9 @@ impl AppState {
             return RequestPhase::AwaitingConsent;
         }
         let in_flight = match kind {
-            RequestKind::Review => self.review_request.in_flight(),
-            RequestKind::Revision => self.revision_request.in_flight(),
-            RequestKind::Translation => self.translation_request.in_flight(),
+            RequestKind::Review => self.review_request_slot().in_flight(),
+            RequestKind::Revision => self.revision_request_slot().in_flight(),
+            RequestKind::Translation => self.translation_request_slot().in_flight(),
         };
         if in_flight {
             RequestPhase::InFlight
@@ -588,9 +593,9 @@ impl AppState {
     #[cfg(test)]
     pub(crate) fn request_ticket_for_test(&self, kind: RequestKind) -> u64 {
         match kind {
-            RequestKind::Review => self.review_request.ticket(),
-            RequestKind::Revision => self.revision_request.ticket(),
-            RequestKind::Translation => self.translation_request.ticket(),
+            RequestKind::Review => self.review_request_slot().ticket(),
+            RequestKind::Revision => self.revision_request_slot().ticket(),
+            RequestKind::Translation => self.translation_request_slot().ticket(),
         }
     }
 
@@ -599,9 +604,9 @@ impl AppState {
     #[cfg(test)]
     pub(crate) fn request_refused_for_test(&self, kind: RequestKind, ticket: u64) -> bool {
         match kind {
-            RequestKind::Review => !self.review_request.owns(Ticket(ticket)),
-            RequestKind::Revision => !self.revision_request.owns(Ticket(ticket)),
-            RequestKind::Translation => !self.translation_request.owns(Ticket(ticket)),
+            RequestKind::Review => !self.review_request_slot().owns(Ticket(ticket)),
+            RequestKind::Revision => !self.revision_request_slot().owns(Ticket(ticket)),
+            RequestKind::Translation => !self.translation_request_slot().owns(Ticket(ticket)),
         }
     }
 }

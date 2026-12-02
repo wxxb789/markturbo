@@ -120,7 +120,7 @@ impl AppState {
         if self.shows_full_preview() {
             return None;
         }
-        let (owner, editor) = self.source_editor.get()?;
+        let (owner, editor) = self.mounted_source_editor()?;
         let api = editor.api::<EditorApi>().filter(|_| owner == tab.id)?;
         // The editor holds the text with its line breaks as `\n`.
         if api.value() != text.replace("\r\n", "\n").replace('\r', "\n") {
@@ -140,7 +140,7 @@ impl AppState {
         // One Review is in flight app-wide. This tab's own request is
         // replaced, so its generation goes first; another document's request
         // is not this tab's to touch (the entry points wait and say why).
-        let active = self.active.get_untracked();
+        let active = self.active_id_untracked();
         let owner = self.review_request.owner().map(|origin| origin.tab_id);
         if let Some(owner) = owner {
             if Some(owner) == active {
@@ -157,12 +157,12 @@ impl AppState {
             tab_id: tab.id,
             snapshot: SourceSnapshot::new(tab.revision.get(), 0),
         };
-        let settings = self.settings.get();
+        let settings = self.settings_snapshot();
         let review_language = match settings.language {
             Language::Chinese => ReviewLanguage::SimplifiedChinese,
             Language::English => ReviewLanguage::English,
         };
-        let prepared = match PreparedReview::from_settings(&settings, &self.vault) {
+        let prepared = match PreparedReview::from_settings(&settings, self.credential_vault()) {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.record_model_failure(&error);
@@ -228,8 +228,8 @@ impl AppState {
         };
         // A selection leaves alone: Effective Agent Context belongs to the
         // whole artifact.
-        if let Some(context) = self.context_resolved.get().filter(|_| !selection) {
-            let selected = self.context_selected.get();
+        if let Some(context) = self.resolved_context().filter(|_| !selection) {
+            let selected = self.selected_context();
             if !selected.is_empty() && context.input.target == tab.path {
                 let selected = match context.select_sources(&selected) {
                     Ok(selected) => selected,
@@ -276,15 +276,15 @@ impl AppState {
         // Nothing past the validation can fail: park the session this
         // preparation replaces, then commit it.
         self.park_review_session();
-        self.context_open.set(false);
+        self.close_context();
         *self.review_binding.borrow_mut() = None;
         self.review_selection.set(captured.filter(|_| selectable));
-        self.pending_consent.set(Some(PendingConsent::review(
+        self.show_pending_consent(PendingConsent::review(
             bound,
             origin,
             SharedString::from(disclosure),
             manifest,
-        )));
+        ));
         self.review_open.set(true);
         self.sync_undo_surface();
     }
@@ -306,24 +306,20 @@ impl AppState {
     /// still open.
     fn review_consent_target(&self) -> Option<PathBuf> {
         let origin = self.with_pending_review(|_, origin| origin)?;
-        self.tabs
-            .get()
-            .iter()
-            .find(|tab| tab.id == origin.tab_id)
-            .map(|tab| tab.path.clone())
+        self.tab(origin.tab_id).map(|tab| tab.path.clone())
     }
 
     /// The selected Effective Agent Context a binding for `target` may carry,
     /// when one is resolved and selected for that exact file. `Err` is the
     /// selection the request boundary rejects: the caller says so.
     fn context_selection(&self, target: &Path) -> Result<Option<SelectedContext>, String> {
-        let Some(context) = self.context_resolved.get() else {
+        let Some(context) = self.resolved_context() else {
             return Ok(None);
         };
         if context.input.target != target {
             return Ok(None);
         }
-        let selected = self.context_selected.get();
+        let selected = self.selected_context();
         if selected.is_empty() {
             return Ok(None);
         }
@@ -422,8 +418,8 @@ impl AppState {
                 }
             };
         }
-        let settings = self.settings.get();
-        let prepared = match PreparedReview::from_settings(&settings, &self.vault) {
+        let settings = self.settings_snapshot();
+        let prepared = match PreparedReview::from_settings(&settings, self.credential_vault()) {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.record_model_failure(&error);
@@ -452,12 +448,12 @@ impl AppState {
         let disclosure =
             crate::i18n::model_request_disclosure(settings.language, bound.disclosure());
         let manifest = self.review_manifest_of(&bound, &target, context_included);
-        self.pending_consent.set(Some(PendingConsent::review(
+        self.show_pending_consent(PendingConsent::review(
             bound,
             origin,
             SharedString::from(disclosure),
             manifest,
-        )));
+        ));
     }
 
     /// The manifest one bound Review discloses: the document and its named
@@ -481,12 +477,7 @@ impl AppState {
         bound: &PreparedRevisionRequest,
         tab_id: u64,
     ) -> OutboundConsent {
-        let path = self
-            .tabs
-            .get()
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| tab.path.clone());
+        let path = self.tab(tab_id).map(|tab| tab.path.clone());
         self.manifest_sources(|sources| sources.revision_manifest(bound, path.as_deref()))
     }
 
@@ -535,10 +526,7 @@ impl AppState {
         let started = Instant::now();
         let state = self.clone();
         let revision = self
-            .tabs
-            .get()
-            .iter()
-            .find(|tab| tab.id == origin.tab_id)
+            .tab(origin.tab_id)
             .map(|tab| tab.revision)
             .unwrap_or_else(|| signal(0));
         self.spawn_task(async move {
@@ -662,7 +650,7 @@ impl AppState {
         // before reading the store, so the newest decisions and reading
         // position come back with the proposal. A proposal that arrived
         // while the card waited is the store's newest and comes back too.
-        if let Some(tab_id) = self.active.get_untracked() {
+        if let Some(tab_id) = self.active_id_untracked() {
             self.store_shown_revision_session(tab_id);
             self.load_revision_session(tab_id);
         }
@@ -697,10 +685,7 @@ impl AppState {
         let changed = binding.is_some_and(|binding| {
             binding.tab_id == id
                 && self
-                    .tabs
-                    .get()
-                    .iter()
-                    .find(|tab| tab.id == id)
+                    .tab(id)
                     .is_none_or(|tab| tab.revision.get() != binding.snapshot.revision)
         });
         if !changed {
@@ -714,7 +699,7 @@ impl AppState {
             view.stale = true;
             Some(view.clone())
         });
-        if self.active.get() == Some(id)
+        if self.active_id() == Some(id)
             && let Some(stale) = stale
         {
             self.review_view.set(Some(stale));
@@ -729,7 +714,7 @@ impl AppState {
         let Some(tab_id) = self
             .review_request
             .owner()
-            .filter(|origin| self.active.get_untracked() == Some(origin.tab_id))
+            .filter(|origin| self.active_id_untracked() == Some(origin.tab_id))
             .map(|origin| origin.tab_id)
         else {
             return;
@@ -749,10 +734,7 @@ impl AppState {
     pub fn close_review(&self) {
         self.review_open.set(false);
         self.clear_review_unavailable();
-        if self.revision_busy()
-            || !self.revision_hunks.get_untracked().is_empty()
-            || self.revision_status.get_untracked().is_some()
-        {
+        if self.revision_busy() || self.revision_field_open_untracked() {
             self.reset_revision();
         }
         self.sync_undo_surface();
@@ -766,7 +748,7 @@ impl AppState {
             && self
                 .review_view
                 .get()
-                .is_some_and(|view| view.tab_id.is_none_or(|tab| self.active.get() == Some(tab)))
+                .is_some_and(|view| view.tab_id.is_none_or(|tab| self.active_id() == Some(tab)))
     }
 
     /// Reopen the hidden Review result for the active tab, if there is one.
@@ -797,6 +779,156 @@ impl AppState {
             flow_copy::S::ReviewWaitingElsewhere.text(self.settings.get().language),
         );
         self.review_wait_notice.set(true);
+    }
+
+    /// Whether the Review field is showing: its result belongs to the tab on
+    /// screen (or has no tab), or its preparation failed and the field
+    /// explains it.
+    pub(crate) fn review_field_open(&self) -> bool {
+        let belongs = self
+            .review_view
+            .get()
+            .is_none_or(|view| view.tab_id.is_none() || view.tab_id == self.active_id());
+        (self.review_open.get() && belongs) || self.review_unavailable.get().is_some()
+    }
+
+    /// Whether the Review surface owns the status line: its field is open or
+    /// its failure explains itself.
+    pub(super) fn review_surface_untracked(&self) -> bool {
+        self.review_open.get_untracked() || self.review_unavailable.get_untracked().is_some()
+    }
+
+    /// Whether the Review wait notice is up.
+    pub(super) fn review_wait_notice_up(&self) -> bool {
+        self.review_wait_notice.get()
+    }
+
+    /// A newer status line supersedes the Review wait notice.
+    pub(super) fn supersede_review_wait_notice(&self) {
+        self.review_wait_notice.set(false);
+    }
+
+    /// Clear the Review wait notice: the slot it belongs to is idle.
+    pub(super) fn clear_review_wait_notice(&self) {
+        if !self.review_wait_notice.replace(false) {
+            return;
+        }
+        self.clear_status_text();
+    }
+
+    /// Clear the shown Review-unavailable state without touching any tab's
+    /// record: the tab it belonged to is gone.
+    pub(super) fn clear_shown_review_unavailable(&self) {
+        self.review_unavailable.set(None);
+    }
+
+    /// Drop the shown Review result and its binding: the tab they belonged
+    /// to is gone.
+    pub(super) fn clear_shown_review_result(&self) {
+        self.review_view.set(None);
+        *self.review_binding.borrow_mut() = None;
+    }
+
+    /// The one Review request in flight, as the slot the request lifecycle
+    /// drives.
+    pub(super) fn review_request_slot(&self) -> &RequestSlot<ReviewOrigin> {
+        &self.review_request
+    }
+
+    /// Copy the shown Review state into `tab_id`'s record: only that tab's
+    /// own result and binding join it, so a probe's tab-less view or a
+    /// binding cleared for a waiting consent is never stored.
+    pub(super) fn store_shown_review(&self, tab_id: u64, session: &mut tabs::TabSession) {
+        if let Some(view) = self
+            .review_view
+            .get_untracked()
+            .filter(|view| view.tab_id == Some(tab_id))
+        {
+            session.view = Some(view);
+        }
+        if let Some(binding) = (*self.review_binding.borrow()).filter(|b| b.tab_id == tab_id) {
+            session.binding = Some(binding);
+        }
+        session.review_open = self.review_open.get_untracked();
+        session.unavailable = self.review_unavailable.get_untracked();
+    }
+
+    /// Put `session`'s Review state on screen (a tab switch).
+    pub(super) fn show_review(&self, session: &tabs::TabSession) {
+        self.review_view.set(session.view.clone());
+        *self.review_binding.borrow_mut() = session.binding;
+        self.review_unavailable.set(session.unavailable);
+    }
+
+    /// Load `tab_id`'s recorded Review result onto the screen. A shown result
+    /// the record does not hold — no tab (a probe's) or one already this
+    /// tab's — stays.
+    pub(super) fn load_review_result(&self, tab_id: u64, session: &tabs::TabSession) {
+        let shown = self
+            .review_view
+            .get_untracked()
+            .filter(|view| view.tab_id.is_none_or(|tab| tab == tab_id));
+        self.show_review(session);
+        if session.view.is_none()
+            && let Some(view) = shown
+        {
+            self.review_view.set(Some(view));
+        }
+    }
+
+    /// Show `tab_id`'s stored Review-field open state (a tab switch; the
+    /// first activation keeps what is on screen).
+    pub(super) fn load_review_open(&self, tab_id: u64) {
+        self.review_open.set(self.tab_session(tab_id).review_open);
+    }
+
+    /// Record why the active tab's Review could not be prepared.
+    pub(super) fn set_review_unavailable(&self, reason: ReviewUnavailable) {
+        self.review_unavailable.set(Some(reason));
+        if let Some(tab_id) = self.active_id_untracked() {
+            self.update_tab_session(tab_id, |session| session.unavailable = Some(reason));
+        }
+    }
+
+    /// Clear the active tab's Review-unavailable state (what cancel and close
+    /// do).
+    pub(super) fn clear_review_unavailable(&self) {
+        if let Some(tab_id) = self.active_id_untracked() {
+            self.clear_review_unavailable_for(tab_id);
+        } else {
+            self.review_unavailable.set(None);
+        }
+    }
+
+    /// Clear `tab_id`'s Review-unavailable state; the shown signal only when
+    /// that tab is the one on screen.
+    pub(super) fn clear_review_unavailable_for(&self, tab_id: u64) {
+        self.update_tab_session(tab_id, |session| session.unavailable = None);
+        if self.active_id_untracked() == Some(tab_id) {
+            self.review_unavailable.set(None);
+        }
+    }
+
+    /// Put a finished Review result where it belongs: into the tab it was
+    /// answered for, and on screen when that tab is the active one. A result
+    /// with no tab (a probe's) only replaces what is on screen; a background
+    /// tab's answer never touches this tab's display.
+    pub(super) fn set_review_result(&self, view: ReviewView, binding: Option<ReviewOrigin>) {
+        if let Some(tab_id) = view.tab_id {
+            self.update_tab_session(tab_id, |session| {
+                session.view = Some(view.clone());
+                session.binding = binding;
+            });
+        }
+        if view
+            .tab_id
+            .is_none_or(|tab_id| self.active_id() == Some(tab_id))
+        {
+            self.review_view.set(Some(view));
+            if binding.is_some() {
+                *self.review_binding.borrow_mut() = binding;
+            }
+        }
     }
 }
 

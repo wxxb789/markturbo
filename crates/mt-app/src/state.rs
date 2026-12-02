@@ -848,27 +848,27 @@ impl AppState {
     }
 
     pub fn set_active(&self, id: u64) {
-        let previous = self.active.get();
+        let previous = self.active_id();
         let changed = previous != Some(id);
         if changed {
-            self.pending_editor_focus.set(None);
+            self.clear_pending_editor_focus();
             self.reset_context();
         }
         if changed && let Some(previous) = previous {
             // A tab still open keeps its session; one that is gone already
             // had its record dropped.
-            if self.tabs.get().iter().any(|tab| tab.id == previous) {
+            if self.tab(previous).is_some() {
                 self.store_shown_tab_session(previous);
             }
             // The destination's own open state; a first activation keeps
             // what is on screen (a probe may have opened the field).
             self.load_review_open(id);
         }
-        self.active.set(Some(id));
+        self.set_active_id(id);
         if changed {
             self.load_tab_session(id);
         }
-        if changed && self.context_open.get() {
+        if changed && self.context_field_open() {
             self.refresh_context();
         }
         self.sync_undo_surface();
