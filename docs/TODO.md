@@ -299,8 +299,26 @@ Status of the A-items:
 - every item below is fixed, or the owner accepts it as a residual;
 - the owner decides on Done when 4.
 
-Natively, only goal-06 passed on the final build (`263dcf2`). goal-02, goal-03 and goal-07 were BLOCKED by RDP
-clipboard redirection, so their acceptance is still pending.
+**Native acceptance.** `mt.py accept all` ran on the release build of `c6cf445`, exe sha256 `1eddd77b…57dc`, in an RDP
+session with `rdpclipcdv` paused for the run:
+
+| Goal | Result |
+|---|---|
+| goal-06 | PASS |
+| goal-02 | PASS |
+| goal-03 | PASS |
+| goal-07 | FAIL `WEB_SECURITY_APP_WINDOW_COUNT_UNEXPECTED`: an unowned `msedgewebview2` popup |
+
+The goal-07 failure is the WebView2 popup that predates Goal 23. It is out of Goal 23's scope and tracked in
+`docs/goal-15-acceptance.md`.
+
+An earlier run on `263dcf2` failed goal-02 with `RECOVERY_RECORD_EXCEEDED_10_SECONDS`. The cause was a Goal 23
+regression from #104: continuous edits postponed the oldest-edit checkpoint deadline, and #104 also replaced the test
+that guarded it with a weaker one. #111 restored the rule and the test.
+
+- [ ] **Recovery deadline app test (PR #111 P3).** `tests/untitled_recovery.rs` checks at about 1.1 s and about
+  3.1 s, not at the last tick before the idle deadline and the first tick after it. The schedule tests already pin
+  the exact deadline. Check those two ticks as well.
 
 - [ ] **Done when 4, production lines −10%: fails.**
   - Counting rule: the physical lines of every `.rs` file under `crates/*/src`, minus items marked
