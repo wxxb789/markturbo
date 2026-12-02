@@ -20,6 +20,51 @@ def write(root: Path, relative: str, text: str) -> Path:
     return path
 
 
+_CFG_PREDICATE_CASES = (
+    ("#[cfg(test)]", True),
+    ("#[cfg(all(test, windows))]", True),
+    ("#[cfg(any(test, windows))]", False),
+    ('#[cfg(any(test, feature = "test-vault"))]', False),
+    ("#[cfg(not(test))]", False),
+    ("#[cfg(all(not(test), unix))]", False),
+)
+
+
+class CfgPredicateTests(unittest.TestCase):
+    def test_items_are_test_only_exactly_where_their_predicate_cannot_be_true(self) -> None:
+        for predicate, test_only in _CFG_PREDICATE_CASES:
+            with self.subTest(predicate=predicate):
+                with tempfile.TemporaryDirectory() as temporary:
+                    source = write(
+                        Path(temporary),
+                        "crates/mt-app/src/state/slice.rs",
+                        f"{predicate}\n"
+                        "fn fixture() {\n"
+                        "    row();\n"
+                        "}\n"
+                        "pub fn kept() {}\n",
+                    )
+
+                    self.assertEqual(
+                        arch_metrics.production_lines(source), 1 if test_only else 5
+                    )
+
+    def test_module_files_are_test_only_exactly_where_their_predicate_cannot_be_true(
+        self,
+    ) -> None:
+        for predicate, test_only in _CFG_PREDICATE_CASES:
+            with self.subTest(predicate=predicate):
+                with tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    write(root, "crates/mt-app/src/state.rs", f"{predicate}\nmod owned;\n")
+                    write(root, "crates/mt-app/src/state/owned.rs", "fn row() {}\n")
+
+                    self.assertEqual(
+                        arch_metrics.excluded_sources(root, arch_metrics.rust_sources(root)),
+                        {"crates/mt-app/src/state/owned.rs"} if test_only else set(),
+                    )
+
+
 class ProductionLineTests(unittest.TestCase):
     def test_cfg_gated_items_are_not_production_lines(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -31,7 +76,7 @@ class ProductionLineTests(unittest.TestCase):
                 "mod tests {\n"
                 "    fn one() {}\n"
                 "}\n"
-                '#[cfg(any(test, feature = "test-vault"))]\n'
+                '#[cfg(all(test, feature = "test-vault"))]\n'
                 "fn fixture() {\n"
                 "    row();\n"
                 "}\n"
@@ -65,7 +110,7 @@ class ExcludedSourceTests(unittest.TestCase):
             write(
                 root,
                 "crates/mt-app/src/lib.rs",
-                '#[cfg(any(test, feature = "test-vault"))]\nmod test_vault;\n',
+                '#[cfg(all(test, feature = "test-vault"))]\nmod test_vault;\n',
             )
             write(root, "crates/mt-app/src/test_vault.rs", "pub fn fixture() {}\n")
 
@@ -130,6 +175,114 @@ class StateToUiReferenceTests(unittest.TestCase):
                         "file": "crates/mt-app/src/state/view.rs",
                         "line": 4,
                         "path": "crate::ui::shell::show",
+                    },
+                ],
+            )
+
+    def test_grouped_glob_and_relative_imports_resolve_against_the_importing_module(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write(root, "crates/mt-app/src/state.rs", "pub fn kept() {}\n")
+            write(
+                root,
+                "crates/mt-app/src/state/view.rs",
+                "use crate::{ui::shell};\n"
+                "use crate::{a, ui::{x, y}};\n"
+                "use crate::ui::*;\n"
+                "use crate::{ui::{self, motion::X}};\n"
+                "use super::super::ui::above;\n"
+                "use super::ui::own;\n"
+                "use ui::bare;\n"
+                "use crate::ui::alias::U as U2;\n"
+                "use crate::ui;\n"
+                "fn open() {\n"
+                "    crate::ui::shell::show();\n"
+                "}\n",
+            )
+
+            self.assertEqual(
+                arch_metrics.metrics(root)["state_to_ui_refs"],
+                [
+                    {
+                        "file": "crates/mt-app/src/state/view.rs",
+                        "line": 1,
+                        "path": "crate::ui::shell",
+                    },
+                    {
+                        "file": "crates/mt-app/src/state/view.rs",
+                        "line": 2,
+                        "path": "crate::ui::x",
+                    },
+                    {
+                        "file": "crates/mt-app/src/state/view.rs",
+                        "line": 2,
+                        "path": "crate::ui::y",
+                    },
+                    {
+                        "file": "crates/mt-app/src/state/view.rs",
+                        "line": 3,
+                        "path": "crate::ui::*",
+                    },
+                    {
+                        "file": "crates/mt-app/src/state/view.rs",
+                        "line": 4,
+                        "path": "crate::ui",
+                    },
+                    {
+                        "file": "crates/mt-app/src/state/view.rs",
+                        "line": 5,
+                        "path": "crate::ui::above",
+                    },
+                    {
+                        "file": "crates/mt-app/src/state/view.rs",
+                        "line": 8,
+                        "path": "crate::ui::alias::U",
+                    },
+                    {
+                        "file": "crates/mt-app/src/state/view.rs",
+                        "line": 9,
+                        "path": "crate::ui",
+                    },
+                    {
+                        "file": "crates/mt-app/src/state/view.rs",
+                        "line": 11,
+                        "path": "crate::ui::shell::show",
+                    },
+                ],
+            )
+
+    def test_the_importing_module_decides_what_self_and_super_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write(
+                root,
+                "crates/mt-app/src/state.rs",
+                "use super::ui::shell;\n"
+                "use self::ui::inner;\n"
+                "pub fn kept() {}\n",
+            )
+            write(
+                root,
+                "crates/mt-app/src/state/nested/mod.rs",
+                "use super::super::ui::deep;\n"
+                "use super::ui::sibling;\n"
+                "pub fn kept() {}\n",
+            )
+
+            self.assertEqual(
+                arch_metrics.metrics(root)["state_to_ui_refs"],
+                [
+                    {
+                        "file": "crates/mt-app/src/state.rs",
+                        "line": 1,
+                        "path": "crate::ui::shell",
+                    },
+                    {
+                        "file": "crates/mt-app/src/state/nested/mod.rs",
+                        "line": 1,
+                        "path": "crate::ui::deep",
                     },
                 ],
             )

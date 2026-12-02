@@ -17,8 +17,9 @@ UI_PATH_PREFIX = "crate::ui::"
 ALLOWED_UI_SEGMENT = "motion"
 _STATE_FILES = ("crates/mt-app/src/state.rs",)
 _TOKEN_GROUPS = frozenset({"(", ")", "[", "]", "{", "}"})
-_PATH_NODES = frozenset({"scoped_identifier", "scoped_type_identifier", "scoped_use_list"})
+_PATH_NODES = frozenset({"scoped_identifier", "scoped_type_identifier"})
 _CFG_SIBLINGS = frozenset({"attribute_item", "line_comment", "block_comment"})
+_USE_SEGMENT_NODES = frozenset({"identifier", "crate", "self", "super"})
 
 _PARSER = Parser(Language(tree_sitter_rust.language()))
 
@@ -75,45 +76,65 @@ def token_tree_arguments(token_tree: Node) -> list[list[Node]]:
     return arguments
 
 
-def cfg_test_kind(attribute_item: Node) -> str | None:
-    """The test predicate one attribute carries: `test`, `any`, or None."""
-    attribute = attribute_item.named_children[0] if attribute_item.named_children else None
-    if attribute is None or attribute.type != "attribute":
+def cfg_predicate_value(tokens: list[Node]) -> bool | None:
+    """One `cfg` predicate's value in every non-test build, or None when unknown.
+
+    `test` is False outside a test build and every other atom is unknown, so
+    `all(..)` is False when any branch is False, `any(..)` is False only when
+    every branch is False, and `not(x)` negates a known branch.
+    """
+    if not tokens:
         return None
-    path = attribute.named_children[0] if attribute.named_children else None
-    if path is None or path.type != "identifier" or node_text(path) != "cfg":
-        return None
-    arguments = attribute.child_by_field_name("arguments")
-    if arguments is None or arguments.type != "token_tree":
-        return None
-    groups = token_tree_arguments(arguments)
-    if len(groups) != 1:
-        return None
-    head = groups[0]
-    if not head:
-        return None
-    if node_text(head[0]) == "test" and len(head) == 1:
-        return "test"
-    if node_text(head[0]) != "any" or len(head) < 2 or head[1].type != "token_tree":
-        return None
-    inner = token_tree_arguments(head[1])
-    if any([node_text(token) for token in group] == ["test"] for group in inner):
-        return "any"
+    head = node_text(tokens[0])
+    rest = tokens[1:]
+    if head == "test" and not rest:
+        return False
+    if head == "not" and len(rest) == 1 and rest[0].type == "token_tree":
+        branches = token_tree_arguments(rest[0])
+        if len(branches) != 1:
+            return None
+        value = cfg_predicate_value(branches[0])
+        return None if value is None else not value
+    if head in ("all", "any") and len(rest) == 1 and rest[0].type == "token_tree":
+        values = [cfg_predicate_value(branch) for branch in token_tree_arguments(rest[0])]
+        if head == "all":
+            if any(value is False for value in values):
+                return False
+            return True if values and all(value is True for value in values) else None
+        if values and all(value is False for value in values):
+            return False
+        return True if any(value is True for value in values) else None
     return None
 
 
-def excluded_items(root_node: Node) -> tuple[list[tuple[int, int]], list[tuple[str, str]]]:
-    """Rows of test-gated items and the external mod files those items name."""
+def cfg_disables_in_non_test_builds(attribute_item: Node) -> bool:
+    """Whether one attribute's `cfg` predicate cannot be true in a non-test build."""
+    attribute = attribute_item.named_children[0] if attribute_item.named_children else None
+    if attribute is None or attribute.type != "attribute":
+        return False
+    path = attribute.named_children[0] if attribute.named_children else None
+    if path is None or path.type != "identifier" or node_text(path) != "cfg":
+        return False
+    arguments = attribute.child_by_field_name("arguments")
+    if arguments is None or arguments.type != "token_tree":
+        return False
+    groups = token_tree_arguments(arguments)
+    if len(groups) != 1:
+        return False
+    return cfg_predicate_value(groups[0]) is False
+
+
+def excluded_items(root_node: Node) -> tuple[list[tuple[int, int]], list[str]]:
+    """Rows of test-only items and the external mod files those items name."""
     rows: list[tuple[int, int]] = []
-    external: list[tuple[str, str]] = []
+    external: list[str] = []
 
     def visit(container: Node) -> None:
         children = container.children
         index = 0
         while index < len(children):
             child = children[index]
-            kind = cfg_test_kind(child) if child.type == "attribute_item" else None
-            if kind is not None:
+            if child.type == "attribute_item" and cfg_disables_in_non_test_builds(child):
                 following = index
                 while following < len(children) and children[following].type in _CFG_SIBLINGS:
                     following += 1
@@ -121,7 +142,7 @@ def excluded_items(root_node: Node) -> tuple[list[tuple[int, int]], list[tuple[s
                     item = children[following]
                     rows.append((child.start_point[0], item.end_point[0]))
                     if item.type == "mod_item" and item.child_by_field_name("body") is None:
-                        external.append((kind, node_text(item.child_by_field_name("name"))))
+                        external.append(node_text(item.child_by_field_name("name")))
                     index = following + 1
                     continue
             if child.type in ("declaration_list", "mod_item"):
@@ -162,7 +183,7 @@ def excluded_sources(root: Path, sources: list[Path]) -> set[str]:
         if relatives[path] in excluded:
             continue
         _rows, external = excluded_items(source_tree(path))
-        for _kind, name in external:
+        for name in external:
             owned = external_mod_file(path, name)
             if owned is None:
                 continue
@@ -182,24 +203,122 @@ def ui_segment(text: str) -> str:
     return text[len(UI_PATH_PREFIX) :].split("::", 1)[0].split("{", 1)[0]
 
 
-def ui_references(root_node: Node) -> list[tuple[int, str]]:
+def source_module(path: Path) -> tuple[str, ...]:
+    """The crate-relative module path one source file owns."""
+    parts = path.parts
+    index = len(parts) - 1 - parts[::-1].index("src")
+    tail = parts[index + 1 :]
+    name = tail[-1]
+    if name in ("lib.rs", "main.rs") and len(tail) == 1:
+        return ("crate",)
+    segments = () if name == "mod.rs" else (name.removesuffix(".rs"),)
+    return ("crate", *tail[:-1], *segments)
+
+
+def use_paths(node: Node) -> list[tuple[tuple[str, ...], Node]]:
+    """Every path one `use` tree names, with `crate`, `self` and `super` kept."""
+    kind = node.type
+    if kind in _USE_SEGMENT_NODES:
+        return [((node_text(node),), node)]
+    if kind == "scoped_identifier":
+        path = node.child_by_field_name("path")
+        name = node.child_by_field_name("name")
+        if path is None or name is None:
+            return []
+        return [((*segments, node_text(name)), node) for segments, _entry in use_paths(path)]
+    if kind == "use_as_clause":
+        path = node.child_by_field_name("path")
+        return [] if path is None else use_paths(path)
+    if kind == "use_wildcard":
+        entries = [
+            (segments, node)
+            for child in node.named_children
+            for segments, _entry in use_paths(child)
+        ]
+        return [((*segments, "*"), entry) for segments, entry in entries]
+    if kind == "use_list":
+        return [entry for child in node.named_children for entry in use_paths(child)]
+    if kind == "scoped_use_list":
+        path = node.child_by_field_name("path")
+        listing = node.child_by_field_name("list")
+        if path is None or listing is None:
+            return []
+        return [
+            (
+                prefix if segments == ("self",) else (*prefix, *segments),
+                entry_node,
+            )
+            for prefix, _prefix_node in use_paths(path)
+            for entry in listing.named_children
+            for segments, entry_node in use_paths(entry)
+        ]
+    return []
+
+
+def resolved_use_path(segments: tuple[str, ...], module: tuple[str, ...]) -> tuple[str, ...] | None:
+    """One `use` path resolved against its importing module, or None escaping the crate."""
+    head = segments[0] if segments else ""
+    if head == "crate":
+        return ("crate", *segments[1:])
+    if head == "self":
+        return (*module, *segments[1:])
+    if head == "super":
+        steps = 0
+        while steps < len(segments) and segments[steps] == "super":
+            steps += 1
+        parent = module
+        for _ in range(steps):
+            if len(parent) <= 1:
+                return None
+            parent = parent[:-1]
+        return (*parent, *segments[steps:])
+    return (*module, *segments)
+
+
+def ui_reference(segments: tuple[str, ...]) -> str | None:
+    """The `crate::ui::…` text one resolved path names, or None when it stays allowed."""
+    if segments[:2] != ("crate", "ui"):
+        return None
+    if len(segments) > 2 and segments[2] == ALLOWED_UI_SEGMENT:
+        return None
+    return "::".join(segments)
+
+
+def inside_use_declaration(node: Node) -> bool:
+    """Whether a node sits inside a `use` tree, resolved by `use_paths`."""
+    parent = node.parent
+    while parent is not None:
+        if parent.type == "use_declaration":
+            return True
+        parent = parent.parent
+    return False
+
+
+def ui_references(path: Path) -> list[tuple[int, str]]:
     """Row and path of every parsed `crate::ui::…` reference outside `ui::motion`."""
+    root_node = source_tree(path)
+    module = source_module(path)
     references: list[tuple[int, str]] = []
     for node in rust_nodes(root_node):
+        if node.type == "use_declaration":
+            argument = node.child_by_field_name("argument")
+            if argument is None:
+                continue
+            for segments, entry in use_paths(argument):
+                resolved = resolved_use_path(segments, module)
+                text = None if resolved is None else ui_reference(resolved)
+                if text is not None:
+                    references.append((entry.start_point[0] + 1, text))
+            continue
         if node.type not in _PATH_NODES:
+            continue
+        if inside_use_declaration(node):
             continue
         text = node_text(node)
         if not text.startswith(UI_PATH_PREFIX):
             continue
         parent = node.parent
         if parent is not None and parent.type in _PATH_NODES and node_text(parent).startswith(UI_PATH_PREFIX):
-            continue
-        if node.type == "scoped_use_list":
-            for entry in node.named_children[-1].named_children:
-                entry_text = node_text(entry)
-                if ui_segment(f"{UI_PATH_PREFIX}{entry_text}") == ALLOWED_UI_SEGMENT:
-                    continue
-                references.append((entry.start_point[0] + 1, f"{UI_PATH_PREFIX}{entry_text}"))
             continue
         if ui_segment(text) == ALLOWED_UI_SEGMENT:
             continue
@@ -237,7 +356,7 @@ def metrics(root: Path) -> dict[str, object]:
         relative = path.relative_to(root).as_posix()
         references.extend(
             {"file": relative, "line": line, "path": text}
-            for line, text in ui_references(source_tree(path))
+            for line, text in ui_references(path)
         )
     references.sort(key=lambda entry: (entry["file"], entry["line"], entry["path"]))
     total = sum(production_lines(path) for path, _relative in measured)

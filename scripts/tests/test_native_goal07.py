@@ -119,6 +119,27 @@ _REQUIRED_PROBE_CLASS_TOKENS: dict[str, tuple[str, ...]] = {
     "goal07-user-form": ("goal07-hidden",),
 }
 
+# The fixture script's navigation targets, colour markers and submit-event
+# flags as the parsed checks bind each operation to its exact value, so an
+# operation that swaps or changes its target fails instead of staying put.
+_NAVIGATION_TARGETS: tuple[tuple[str, ...], ...] = (
+    ("window.open", "${tcpLoopback}/popup", "_blank"),
+    ("top.location", "https://${probeHost}/top"),
+    ("frame.src", "https://127.0.0.1:${tcpPort}/subframe"),
+    ("submitForm", "${tcpLoopback}/form"),
+    ("submitForm", "${tcpHostname}/form"),
+    ("location.href", '"https://127.0.0.1:" + tcpPort + "/"'),
+)
+_COLOUR_ASSIGNMENTS = {
+    "cell.style.backgroundColor": "pendingCellColor",
+    "scriptCell.style.backgroundColor": "scriptCellColor",
+    "attemptCells[index].style.backgroundColor": "attemptCellColor",
+    "attemptCells[finalIndex].style.backgroundColor": "attemptCellColor",
+    "aboutToNavigateCell.style.backgroundColor": "completeCellColor",
+    "assignedCell.style.backgroundColor": "assignedCellColor",
+}
+_SUBMIT_EVENT_PROPERTIES = {"bubbles": True, "cancelable": True}
+
 
 def required_attributes(
     element: dict[str, str | None], required: dict[str, str]
@@ -354,7 +375,8 @@ def declared_literals(root_node: Node) -> dict[str, str]:
 
 
 def object_properties(node: Node) -> dict[str, Node]:
-    """The plain `key: value` pairs of one object literal."""
+    """The plain `key: value` pairs of one object literal, a repeated key
+    holding the last value JavaScript would keep."""
 
     properties: dict[str, Node] = {}
     if node.type != "object":
@@ -366,7 +388,7 @@ def object_properties(node: Node) -> dict[str, Node]:
         value = pair.child_by_field_name("value")
         if key is None or value is None or key.type != "property_identifier":
             continue
-        properties.setdefault(node_text(key), value)
+        properties[node_text(key)] = value
     return properties
 
 
@@ -378,6 +400,52 @@ def boolean_properties(node: Node) -> dict[str, bool]:
         for name, value in object_properties(node).items()
         if value.type in ("true", "false")
     }
+
+
+def colour_assignments(root_node: Node) -> dict[str, str]:
+    """Every `*.style.backgroundColor` assignment, as its left and right text."""
+
+    assignments: dict[str, str] = {}
+    for node in script_nodes(root_node):
+        if node.type != "assignment_expression":
+            continue
+        left = node.child_by_field_name("left")
+        right = node.child_by_field_name("right")
+        if left is None or right is None:
+            continue
+        if not node_text(left).endswith(".style.backgroundColor"):
+            continue
+        assignments[node_text(left)] = node_text(right)
+    return assignments
+
+
+def rendered_target(node: Node) -> str:
+    """One navigation target: a template's parts, a string's value, or the
+    expression's source text."""
+
+    rendered = template_text(node)
+    if rendered is not None:
+        return rendered
+    value = string_value(node)
+    return node_text(node) if value is None else value
+
+
+def navigation_targets(root_node: Node) -> list[tuple[str, ...]]:
+    """Every scripted navigation operation with the exact targets it uses: each
+    call's argument nodes in order, each assignment's right-hand side."""
+
+    targets: list[tuple[str, ...]] = []
+    for node in script_nodes(root_node):
+        if node.type == "call_expression":
+            path = member_path(node.child_by_field_name("function"))
+            if path in ("window.open", "submitForm"):
+                targets.append((path, *(rendered_target(arg) for arg in call_arguments(node))))
+        elif node.type == "assignment_expression":
+            path = member_path(node.child_by_field_name("left"))
+            right = node.child_by_field_name("right")
+            if right is not None and path in ("top.location", "frame.src", "location.href"):
+                targets.append((path, rendered_target(right)))
+    return targets
 
 
 def negated_member_path(condition: Node | None) -> str | None:
@@ -1941,23 +2009,17 @@ class PhaseTests(unittest.TestCase):
             self.assertEqual(string_value(submit_events[0]), "submit")
             self.assertEqual(
                 boolean_properties(submit_events[1]),
-                {"bubbles": True, "cancelable": True},
+                _SUBMIT_EVENT_PROPERTIES,
             )
             self.assertEqual(
                 node_field(prevented_guard(tree), "consequence").type, "throw_statement"
             )
             self.assertEqual(len(calls(tree, "link.click")), 1)
             self.assertEqual(len(calls(tree, "form.requestSubmit")), 1)
-            self.assertEqual(
-                template_text(assignment_value(tree, "frame.src")),
-                "https://127.0.0.1:${tcpPort}/subframe",
-            )
             self.assertEqual(assignments(tree, "location"), [])
             navigation = assignment(tree, "location.href")
-            self.assertEqual(
-                node_text(node_field(navigation, "right")),
-                '"https://127.0.0.1:" + tcpPort + "/"',
-            )
+            self.assertEqual(navigation_targets(tree), list(_NAVIGATION_TARGETS))
+            self.assertEqual(colour_assignments(tree), _COLOUR_ASSIGNMENTS)
             marker = assignment(tree, "assignedCell.style.backgroundColor")
             frames = calls(tree, "requestAnimationFrame")
             self.assertGreaterEqual(len(frames), 2)
@@ -1974,7 +2036,6 @@ class PhaseTests(unittest.TestCase):
                 ),
                 2,
             )
-            self.assertEqual(len(calls(tree, "submitForm")), 2)
             for attempt in (
                 only(calls(tree, "window.open")),
                 assignment(tree, "top.location"),
@@ -1985,6 +2046,82 @@ class PhaseTests(unittest.TestCase):
                     script_navigation_before_self_location=node_text(attempt).splitlines()[0]
                 ):
                     self.assertLess(attempt.start_byte, navigation.start_byte)
+
+    def mutated_fixture(self, *replacements: tuple[str, str]) -> str:
+        """The fixture with each exact script replacement applied once."""
+
+        with HARNESS.NetworkProbeListeners() as probes:
+            source = HARNESS.fixture_source(probes)
+        for old, new in replacements:
+            self.assertIn(old, source)
+            source = source.replace(old, new, 1)
+        return source
+
+    def test_swapping_the_popup_and_top_level_targets_fails_the_target_check(self) -> None:
+        mutated = self.mutated_fixture(
+            ("window.open(`${tcpLoopback}/popup`", "window.open(`https://${probeHost}/top`"),
+            (
+                "top.location = `https://${probeHost}/top`",
+                "top.location = `${tcpLoopback}/popup`",
+            ),
+        )
+
+        with self.assertRaises(AssertionError):
+            self.assertEqual(
+                navigation_targets(script_tree(mutated)), list(_NAVIGATION_TARGETS)
+            )
+
+    def test_painting_the_assigned_marker_another_colour_fails_the_marker_check(self) -> None:
+        mutated = self.mutated_fixture(
+            (
+                "assignedCell.style.backgroundColor = assignedCellColor;",
+                "assignedCell.style.backgroundColor = completeCellColor;",
+            )
+        )
+
+        with self.assertRaises(AssertionError):
+            self.assertEqual(colour_assignments(script_tree(mutated)), _COLOUR_ASSIGNMENTS)
+
+    def test_a_duplicate_submit_event_key_fails_the_flag_check(self) -> None:
+        mutated = self.mutated_fixture(
+            (
+                'new SubmitEvent("submit", { bubbles: true, cancelable: true })',
+                'new SubmitEvent("submit", { bubbles: true, cancelable: true, cancelable: false })',
+            )
+        )
+        submit_events = call_arguments(only(new_expressions(script_tree(mutated), "SubmitEvent")))
+
+        with self.assertRaises(AssertionError):
+            self.assertEqual(boolean_properties(submit_events[1]), _SUBMIT_EVENT_PROPERTIES)
+
+    def test_each_other_navigation_target_change_fails_the_target_check(self) -> None:
+        for replacements in (
+            (
+                (
+                    'location.href = "https://127.0.0.1:" + tcpPort + "/";',
+                    'location.href = "https://127.0.0.1:" + tcpPort + "/top";',
+                ),
+            ),
+            (("submitForm(`${tcpLoopback}/form`)", "submitForm(`${tcpLoopback}/elsewhere`)"),),
+            (
+                (
+                    "frame.src = `https://127.0.0.1:${tcpPort}/subframe`",
+                    "frame.src = `https://127.0.0.1:${tcpPort}/frame`",
+                ),
+            ),
+            (
+                (
+                    'window.open(`${tcpLoopback}/popup`, "_blank")',
+                    'window.open(`${tcpLoopback}/popup`, "_self")',
+                ),
+            ),
+        ):
+            with self.subTest(replacements=replacements):
+                mutated = self.mutated_fixture(*replacements)
+                with self.assertRaises(AssertionError):
+                    self.assertEqual(
+                        navigation_targets(script_tree(mutated)), list(_NAVIGATION_TARGETS)
+                    )
 
     def test_fixture_script_requests_only_the_counted_targets(self) -> None:
         with HARNESS.NetworkProbeListeners() as probes:

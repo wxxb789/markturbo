@@ -150,3 +150,23 @@ class ToolingCliTests(unittest.TestCase):
 
         self.assertEqual(result, 1)
         self.assertIn("unexpectedly with 17", stderr.getvalue())
+
+    def test_arch_metrics_stdout_is_one_json_document(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "scripts/mt.py", "arch-metrics"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(
+            set(payload),
+            {"oversized_files", "state_to_ui_refs", "total_production_rust_lines"},
+        )
+        # The command echo still reports the run, on stderr only.
+        echo = [line for line in result.stderr.splitlines() if line.startswith("+ ")]
+        self.assertEqual(len(echo), 1, result.stderr)
+        self.assertIn("arch_metrics", echo[0])
