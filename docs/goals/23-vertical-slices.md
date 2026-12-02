@@ -86,8 +86,13 @@ Ordering: this goal starts after Goal 22 lane 22-B merges, and Goal 21 starts af
      - Command: `mt.py arch-metrics`, field `state_to_ui_refs`.
    - No slice module under `state/` reads or writes another slice's fields directly. Two kinds of field are exempt:
      - fields that `state.rs` shares, such as `language`;
-     - the per-tab `TabSession` record that Tabs owns, where each slice writes only its own part through
-       `update_tab_session`.
+     - the per-tab `TabSession` record that Tabs owns. A slice may write only its own part of it, in one of two ways:
+       - through `update_tab_session`;
+       - by filling in a copy of the record that Tabs hands it, for example Review's `store_shown_review` on a tab
+         switch.
+
+   The file-size check names `mt.py arch-metrics`. That command skips files named `test_support*` by name, so a
+   production file with such a name must be checked by hand.
    - Every duplicate listed in A9, A10, A11, A16, A17, A19, A21 and A23 has one owner.
 
    Owner decision A1 (2026-12-02) replaced the earlier target of "production Rust lines fall by at least 10% against
