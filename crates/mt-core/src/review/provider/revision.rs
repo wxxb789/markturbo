@@ -1285,20 +1285,7 @@ struct RecordedRevisionTransport {
 #[cfg(feature = "model-transport")]
 fn revision_exchange_error(error: ExchangeError) -> RevisionError {
     match error {
-        ExchangeError::Cancelled => RevisionError::Call(ModelCallError::Cancelled),
-        ExchangeError::Timeout => RevisionError::Call(ModelCallError::Timeout),
-        ExchangeError::TransportUnavailable => {
-            RevisionError::Call(ModelCallError::TransportUnavailable)
-        }
-        ExchangeError::RequestFailed { hint } => {
-            RevisionError::Call(ModelCallError::RequestFailed { hint })
-        }
-        ExchangeError::MissingResponseText => {
-            RevisionError::Call(ModelCallError::MissingResponseText)
-        }
-        ExchangeError::ResponseTooLarge { byte_size, limit } => {
-            RevisionError::Call(ModelCallError::ResponseTooLarge { byte_size, limit })
-        }
+        ExchangeError::Call(error) => RevisionError::Call(error),
         ExchangeError::MalformedResponse => RevisionError::MalformedResponse,
     }
 }
@@ -2552,9 +2539,24 @@ mod tests {
                 "Revision provider response exceeded its bound",
             ),
         ] {
-            let error = RevisionError::Call(error);
-            assert_eq!(error.to_string(), expected);
-            assert_eq!(error.code(), code);
+            let direct = RevisionError::Call(error);
+            assert_eq!(direct.to_string(), expected);
+            assert_eq!(direct.code(), code);
+            #[cfg(feature = "model-transport")]
+            {
+                let mapped = revision_exchange_error(error.into());
+                assert_eq!(mapped.to_string(), expected);
+                assert_eq!(mapped.code(), code);
+            }
+        }
+        #[cfg(feature = "model-transport")]
+        {
+            let mapped = revision_exchange_error(ExchangeError::MalformedResponse);
+            assert_eq!(mapped.code(), "malformed_response");
+            assert_eq!(
+                mapped.to_string(),
+                "Revision provider response did not match revision-v1"
+            );
         }
         assert_eq!(RevisionError::RequestTooLarge.code(), "request_too_large");
         assert_eq!(
