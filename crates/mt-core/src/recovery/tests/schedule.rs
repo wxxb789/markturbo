@@ -1,12 +1,13 @@
 use super::*;
 
 #[test]
-fn a_first_checkpoint_is_due_at_once() {
+fn checkpoints_after_two_seconds_without_an_edit() {
     let now = Instant::now();
     let mut schedule = CheckpointSchedule::default();
     schedule.mark_dirty(now);
 
-    assert!(schedule.is_due(now));
+    assert!(!schedule.is_due(now + Duration::from_secs(1)));
+    assert!(schedule.is_due(now + Duration::from_secs(2)));
 }
 
 #[test]
@@ -97,17 +98,21 @@ fn periodic_attempt_does_not_restore_an_already_durable_edit() {
 }
 
 #[test]
-fn continuous_edits_cannot_postpone_the_periodic_deadline() {
+fn continuous_edits_cannot_postpone_the_uncovered_idle_deadline() {
     let now = Instant::now();
     let mut schedule = CheckpointSchedule::default();
     schedule.mark_dirty(now);
     let first = schedule.checkpoint_dispatched(now).unwrap();
     schedule.checkpoint_written(first);
-    for second in 1..=9 {
-        schedule.mark_dirty(now + Duration::from_secs(second));
+    let edit_at = now + Duration::from_secs(1);
+    for step in 0..=16 {
+        schedule.mark_dirty(edit_at + Duration::from_millis(500) * step);
     }
 
-    assert_eq!(schedule.next_deadline(), Some(now + MAX_LOSS_WINDOW));
+    assert_eq!(
+        schedule.next_deadline(),
+        Some(edit_at + IDLE_CHECKPOINT_DELAY)
+    );
 }
 
 #[test]
@@ -252,7 +257,7 @@ fn checkpoints_at_least_every_ten_seconds_while_dirty() {
 }
 
 #[test]
-fn continuous_edits_do_not_postpone_the_first_checkpoint() {
+fn continuous_edits_cannot_postpone_the_first_checkpoint_past_two_seconds() {
     let now = Instant::now();
     let mut schedule = CheckpointSchedule::default();
     schedule.mark_dirty(now);
@@ -260,8 +265,7 @@ fn continuous_edits_do_not_postpone_the_first_checkpoint() {
         schedule.mark_dirty(now + Duration::from_secs(second));
     }
 
-    // The tick after any edit finds a checkpoint-less dirty buffer due.
-    assert!(schedule.is_due(now + Duration::from_secs(10)));
+    assert!(schedule.is_due(now + Duration::from_secs(2)));
 }
 
 #[test]
