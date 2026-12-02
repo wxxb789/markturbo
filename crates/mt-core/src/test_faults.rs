@@ -76,6 +76,10 @@ thread_local! {
     /// After the second content read and before the path check that follows
     /// it, so a test can replace the path inside that window.
     pub(crate) static READ_REREAD: FaultSlot<()> = const { FaultSlot::new() };
+    /// Before one snapshot read opens its path, so a test can replace the
+    /// entry between the check that preceded the read and this open.
+    #[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
+    pub(crate) static SNAPSHOT_BEFORE_OPEN: FaultSlot<()> = const { FaultSlot::new() };
     /// After the loaded source was matched against its stamp and identity.
     #[cfg(windows)]
     pub(crate) static RECOVERY_SOURCE_MATCH: FaultSlot<()> = const { FaultSlot::new() };

@@ -2234,22 +2234,17 @@ fn review_exchange_error(
         endpoint: endpoint.clone(),
         error,
     };
-    if cancelled.load(Ordering::Acquire)
-        && matches!(
-            error,
-            ExchangeError::MissingResponseText | ExchangeError::ResponseTooLarge { .. }
-        )
-    {
-        return call(ModelCallError::Cancelled);
-    }
     match error {
-        ExchangeError::Cancelled => call(ModelCallError::Cancelled),
-        ExchangeError::Timeout => call(ModelCallError::Timeout),
-        ExchangeError::TransportUnavailable => call(ModelCallError::TransportUnavailable),
-        ExchangeError::RequestFailed { hint } => call(ModelCallError::RequestFailed { hint }),
-        ExchangeError::MissingResponseText => call(ModelCallError::MissingResponseText),
-        ExchangeError::ResponseTooLarge { byte_size, limit } => {
-            call(ModelCallError::ResponseTooLarge { byte_size, limit })
+        ExchangeError::Call(error) => {
+            if cancelled.load(Ordering::Acquire)
+                && matches!(
+                    error,
+                    ModelCallError::MissingResponseText | ModelCallError::ResponseTooLarge { .. }
+                )
+            {
+                return call(ModelCallError::Cancelled);
+            }
+            call(error)
         }
         ExchangeError::MalformedResponse => ReviewError::MalformedResponse {
             provider,
@@ -3576,11 +3571,11 @@ mod tests {
             EndpointIdentity::parse(Provider::OpenAiChat, Some("http://127.0.0.1:1/v1/")).unwrap();
         let cancelled = AtomicBool::new(true);
         for error in [
-            ExchangeError::MissingResponseText,
-            ExchangeError::ResponseTooLarge {
+            ExchangeError::Call(ModelCallError::MissingResponseText),
+            ExchangeError::Call(ModelCallError::ResponseTooLarge {
                 byte_size: 10,
                 limit: 4,
-            },
+            }),
         ] {
             assert!(matches!(
                 review_exchange_error(Provider::OpenAiChat, &endpoint, &cancelled, error),
@@ -3596,7 +3591,7 @@ mod tests {
                 Provider::OpenAiChat,
                 &endpoint,
                 &active,
-                ExchangeError::MissingResponseText
+                ExchangeError::Call(ModelCallError::MissingResponseText)
             ),
             ReviewError::Call {
                 error: ModelCallError::MissingResponseText,
@@ -3608,10 +3603,10 @@ mod tests {
                 Provider::OpenAiChat,
                 &endpoint,
                 &active,
-                ExchangeError::ResponseTooLarge {
+                ExchangeError::Call(ModelCallError::ResponseTooLarge {
                     byte_size: 10,
                     limit: 4,
-                }
+                })
             ),
             ReviewError::Call {
                 error: ModelCallError::ResponseTooLarge { .. },
@@ -4530,6 +4525,33 @@ mod tests {
         ] {
             assert_eq!(call(error).to_string(), expected);
             assert_eq!(call(error).code(), code);
+            #[cfg(feature = "model-transport")]
+            {
+                let mapped = review_exchange_error(
+                    provider,
+                    &endpoint,
+                    &AtomicBool::new(false),
+                    error.into(),
+                );
+                assert_eq!(mapped.to_string(), expected);
+                assert_eq!(mapped.code(), code);
+            }
+        }
+        #[cfg(feature = "model-transport")]
+        {
+            let malformed = review_exchange_error(
+                provider,
+                &endpoint,
+                &AtomicBool::new(false),
+                ExchangeError::MalformedResponse,
+            );
+            assert_eq!(malformed.code(), "malformed_response");
+            assert_eq!(
+                malformed.to_string(),
+                format!(
+                    "{provider} at {identity} returned a malformed Review response: response did not match the Review schema or limits."
+                )
+            );
         }
     }
 }
