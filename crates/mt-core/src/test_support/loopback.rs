@@ -156,35 +156,15 @@ impl LoopbackEndpoint {
     /// of its backlog, on a pass that started after this call: a connection
     /// made before the call is accepted and counted by the time it returns.
     /// Panics when the loop does not report the drain within
-    /// [`SETTLE_DEADLINE`], or when it has already stopped.
+    /// [`SETTLE_DEADLINE`], or when it stopped before it reported the drain.
     pub fn settle(&self) {
         let epoch = self.request_settle();
-        self.await_settle(epoch);
+        await_settle(&self.settle, epoch);
     }
 
     /// Ask the accept loop for a drain, before waiting for its report.
     fn request_settle(&self) -> usize {
         self.settle.requested.fetch_add(1, Ordering::SeqCst) + 1
-    }
-
-    /// Wait until the accept loop reports the drain of `epoch`, or has
-    /// stopped for good.
-    fn await_settle(&self, epoch: usize) {
-        let deadline = Instant::now() + SETTLE_DEADLINE;
-        loop {
-            if self.settle.reported.load(Ordering::SeqCst) >= epoch {
-                return;
-            }
-            assert!(
-                !self.settle.finished.load(Ordering::SeqCst),
-                "the accept loop stopped before it reported the requested drain"
-            );
-            assert!(
-                Instant::now() < deadline,
-                "the accept loop did not settle within {SETTLE_DEADLINE:?}"
-            );
-            std::thread::sleep(POLL_INTERVAL);
-        }
     }
 
     /// The base URL, the request channel and the guard that keeps the accept
@@ -256,6 +236,33 @@ impl Settle {
     /// Record that the accept loop is gone: no further report can come.
     fn finish(&self) {
         self.finished.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Wait until `settle` reports the drain of `epoch`, or its accept loop has
+/// stopped for good.
+///
+/// `finished` is loaded before `reported`: the loop publishes a report
+/// before the stop that can follow it (both `SeqCst`), so a stop observed
+/// here can never hide a report published first. In the opposite order, a
+/// waiter that read `reported` just before the report and `finished` just
+/// after the stop would fail a drain that did happen.
+fn await_settle(settle: &Settle, epoch: usize) {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let finished = settle.finished.load(Ordering::SeqCst);
+        if settle.reported.load(Ordering::SeqCst) >= epoch {
+            return;
+        }
+        assert!(
+            !finished,
+            "the accept loop stopped before it reported the requested drain"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the accept loop did not settle within {SETTLE_DEADLINE:?}"
+        );
+        std::thread::sleep(POLL_INTERVAL);
     }
 }
 
@@ -759,7 +766,7 @@ mod tests {
         let awaiting = std::thread::spawn(move || {
             let epoch = endpoint.request_settle();
             requested.send(epoch).expect("the settle is signalled");
-            endpoint.await_settle(epoch);
+            await_settle(&endpoint.settle, epoch);
             endpoint
         });
         signal
@@ -778,6 +785,21 @@ mod tests {
             .expect("the drained connections end the accept loop");
     }
 
+    /// The direct-state twin of the drain above: the report is already
+    /// published and the loop then stopped, which is the ordering the real
+    /// test hits only when its last drain lands between two loads. The wait
+    /// must return that reported drain, never read it as a stop before the
+    /// report.
+    #[test]
+    fn a_reported_drain_is_not_mistaken_for_a_stopped_loop() {
+        let settle = Settle {
+            requested: AtomicUsize::new(1),
+            reported: AtomicUsize::new(1),
+            finished: AtomicBool::new(true),
+        };
+        await_settle(&settle, 1);
+    }
+
     #[test]
     #[should_panic(expected = "the accept loop stopped before it reported the requested drain")]
     fn settling_an_endpoint_whose_accept_loop_already_stopped_fails() {
@@ -791,6 +813,20 @@ mod tests {
             .join()
             .expect("the accept loop ends on its own deadline");
         endpoint.settle();
+    }
+
+    /// The direct-state twin of the stop above: a stop with a report older
+    /// than the requested epoch is still a failure, so the strict check
+    /// stays.
+    #[test]
+    #[should_panic(expected = "the accept loop stopped before it reported the requested drain")]
+    fn a_stop_behind_the_requested_epoch_still_fails() {
+        let settle = Settle {
+            requested: AtomicUsize::new(2),
+            reported: AtomicUsize::new(1),
+            finished: AtomicBool::new(true),
+        };
+        await_settle(&settle, 2);
     }
 
     #[test]
