@@ -960,8 +960,7 @@ mod tests {
 
     /// A probe app on the platform's own DirectWrite engine — the one the app
     /// draws with — with the embedded faces travelling with the root, as
-    /// `main.rs` hands them to the app's, and the registration given its 200ms
-    /// to land.
+    /// `main.rs` hands them to the app's.
     #[cfg(windows)]
     fn font_app(root: Root, ready: &str) -> Headless {
         use nsh_platform_windows::DWriteTextEngine;
@@ -974,9 +973,6 @@ mod tests {
             Headless::start_with_text_engine(EngineConfig::new(root), DWriteTextEngine::default)
                 .expect("start the probe");
         app.wait_for(ready).expect("the probe renders");
-        app.settle();
-        app.wait(Duration::from_millis(200))
-            .expect("the faces' registration lands");
         app.settle();
         app
     }

@@ -79,7 +79,7 @@ fn KeepMineAfterTheProbeLosesTheFileProbe() -> impl IntoElement {
     let id = state.add_tab_with(io::load(&path).expect("load the file"), true);
     let tab = tab_of(&state, id);
     tab.disk_missing.set(true);
-    crate::test_vault::on_keep_mine_probe(|path| {
+    crate::test_vault::on_keep_mine_probe(path.clone(), |path| {
         std::fs::remove_file(path).expect("remove the reappeared file");
         std::fs::create_dir(path).expect("put a directory at the path");
     });
@@ -118,7 +118,7 @@ fn KeepMineAfterTheProbeKeepsAReadablePathProbe() -> impl IntoElement {
     tab.disk_missing.set(true);
     let entrypoint = path.clone();
     let moved = directory.path().join("moved-away");
-    crate::test_vault::on_keep_mine_probe(move |_| {
+    crate::test_vault::on_keep_mine_probe(path.clone(), move |_| {
         std::fs::rename(&root, &moved).expect("replace the skill root");
         std::fs::create_dir(&root).expect("a new directory at the root");
         std::fs::write(&entrypoint, "# Another tool\n").expect("an entrypoint under the new root");

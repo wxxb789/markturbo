@@ -1653,10 +1653,10 @@ mod tests {
         // The store fails until the probe has seen the failure: a contended
         // store must show up and must not be remembered.
         PROBE_STORE.set_fail_read(true);
-        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
-            nsh_testing::windowed_root::<SettingsProbe>(),
-        ))
-        .expect("start the app");
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsProbe>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
+        let mut app = nsh_testing::Headless::start(config).expect("start the app");
         app.set_viewport(nsh_core::Size::new(
             nsh_core::Points(1440.0),
             nsh_core::Points(900.0),
@@ -1830,7 +1830,7 @@ mod tests {
             .expect("forget the stored key for good");
         app.wait_for("text:No credential stored")
             .expect("status after the second removal");
-        app.wait(std::time::Duration::from_millis(
+        app.run_for(std::time::Duration::from_millis(
             crate::ui::motion::UNDO_HOLD_MS + 500,
         ))
         .expect("the hold elapses");
