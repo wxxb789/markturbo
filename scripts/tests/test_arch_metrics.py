@@ -21,19 +21,22 @@ def write(root: Path, relative: str, text: str) -> Path:
 
 
 _CFG_PREDICATE_CASES = (
-    ("#[cfg(test)]", True),
-    ("#[cfg(all(test, windows))]", True),
-    ("#[cfg(any(test, windows))]", False),
-    ('#[cfg(any(test, feature = "test-vault"))]', False),
-    ("#[cfg(not(test))]", False),
-    ("#[cfg(all(not(test), unix))]", False),
+    ("#[cfg(test)]", frozenset(), True),
+    ("#[cfg(all(test, windows))]", frozenset(), True),
+    ("#[cfg(any(test, windows))]", frozenset(), False),
+    ('#[cfg(any(test, feature = "test-vault"))]', frozenset(), False),
+    ('#[cfg(any(test, feature = "test-vault"))]', frozenset({"test-vault"}), True),
+    ('#[cfg(feature = "test-vault")]', frozenset({"test-vault"}), True),
+    ('#[cfg(feature = "shipped")]', frozenset({"test-vault"}), False),
+    ("#[cfg(not(test))]", frozenset(), False),
+    ("#[cfg(all(not(test), unix))]", frozenset(), False),
 )
 
 
 class CfgPredicateTests(unittest.TestCase):
     def test_items_are_test_only_exactly_where_their_predicate_cannot_be_true(self) -> None:
-        for predicate, test_only in _CFG_PREDICATE_CASES:
-            with self.subTest(predicate=predicate):
+        for predicate, features, test_only in _CFG_PREDICATE_CASES:
+            with self.subTest(predicate=predicate, features=sorted(features)):
                 with tempfile.TemporaryDirectory() as temporary:
                     source = write(
                         Path(temporary),
@@ -46,21 +49,24 @@ class CfgPredicateTests(unittest.TestCase):
                     )
 
                     self.assertEqual(
-                        arch_metrics.production_lines(source), 1 if test_only else 5
+                        arch_metrics.production_lines(source, features),
+                        1 if test_only else 5,
                     )
 
     def test_module_files_are_test_only_exactly_where_their_predicate_cannot_be_true(
         self,
     ) -> None:
-        for predicate, test_only in _CFG_PREDICATE_CASES:
-            with self.subTest(predicate=predicate):
+        for predicate, features, test_only in _CFG_PREDICATE_CASES:
+            with self.subTest(predicate=predicate, features=sorted(features)):
                 with tempfile.TemporaryDirectory() as temporary:
                     root = Path(temporary)
                     write(root, "crates/mt-app/src/state.rs", f"{predicate}\nmod owned;\n")
                     write(root, "crates/mt-app/src/state/owned.rs", "fn row() {}\n")
 
                     self.assertEqual(
-                        arch_metrics.excluded_sources(root, arch_metrics.rust_sources(root)),
+                        arch_metrics.excluded_sources(
+                            root, arch_metrics.rust_sources(root), features
+                        ),
                         {"crates/mt-app/src/state/owned.rs"} if test_only else set(),
                     )
 
@@ -83,7 +89,95 @@ class ProductionLineTests(unittest.TestCase):
                 "pub fn tail() {}\n",
             )
 
-            self.assertEqual(arch_metrics.production_lines(source), 2)
+            self.assertEqual(arch_metrics.production_lines(source, frozenset()), 2)
+
+    def test_cfg_gated_items_are_not_production_lines_at_every_depth(self) -> None:
+        cases = {
+            "impl method": (
+                "pub fn kept() {}\n"
+                "impl S {\n"
+                "    #[cfg(test)]\n"
+                "    fn fixture() {\n"
+                "        row();\n"
+                "    }\n"
+                "}\n",
+                3,
+            ),
+            "impl const": (
+                "pub fn kept() {}\n"
+                "impl S {\n"
+                "    #[cfg(test)]\n"
+                "    const FIXTURE: usize = 1;\n"
+                "}\n",
+                3,
+            ),
+            "trait impl associated type": (
+                "pub fn kept() {}\n"
+                "impl T for S {\n"
+                "    #[cfg(test)]\n"
+                "    type Fixture = usize;\n"
+                "}\n",
+                3,
+            ),
+            "function body item": (
+                "pub fn kept() {\n"
+                "    #[cfg(test)]\n"
+                "    fn fixture() {\n"
+                "        row();\n"
+                "    }\n"
+                "    tail();\n"
+                "}\n",
+                3,
+            ),
+            "impl item inside a function body": (
+                "pub fn kept() {\n"
+                "    struct S;\n"
+                "    impl S {\n"
+                "        #[cfg(test)]\n"
+                "        fn fixture() {}\n"
+                "    }\n"
+                "}\n",
+                5,
+            ),
+            "function body macro_rules": (
+                "pub fn kept() {\n"
+                "    #[cfg(test)]\n"
+                "    macro_rules! fixture {\n"
+                "        () => {\n"
+                "            fn row() {}\n"
+                "        };\n"
+                "    }\n"
+                "    tail();\n"
+                "}\n",
+                3,
+            ),
+            "module macro_rules": (
+                "pub fn kept() {}\n"
+                "#[cfg(test)]\n"
+                "macro_rules! fixture {\n"
+                "    () => {\n"
+                "        fn row() {}\n"
+                "    };\n"
+                "}\n",
+                1,
+            ),
+            "function body statement": (
+                "pub fn kept() {\n"
+                "    #[cfg(test)]\n"
+                "    let fixture = 1;\n"
+                "    tail();\n"
+                "}\n",
+                3,
+            ),
+        }
+        for label, (text, expected) in cases.items():
+            with self.subTest(position=label):
+                with tempfile.TemporaryDirectory() as temporary:
+                    source = write(Path(temporary), "crates/mt-app/src/state/slice.rs", text)
+
+                    self.assertEqual(
+                        arch_metrics.production_lines(source, frozenset()), expected
+                    )
 
     def test_cfg_predicates_without_test_stay_production_lines(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -96,7 +190,72 @@ class ProductionLineTests(unittest.TestCase):
                 "}\n",
             )
 
-            self.assertEqual(arch_metrics.production_lines(source), 4)
+            self.assertEqual(arch_metrics.production_lines(source, frozenset()), 4)
+
+
+class TestFeatureSetTests(unittest.TestCase):
+    def test_only_unreachable_test_prefixed_features_are_test_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write(
+                root,
+                "crates/mt-app/Cargo.toml",
+                "[package]\n"
+                'name = "mt-app"\n'
+                "[features]\n"
+                'default = ["shipped"]\n'
+                'shipped = ["dep:genai", "test-indirect", "mt-core/test-cross"]\n'
+                'test-vault = ["mt-core/test-support"]\n'
+                "test-indirect = []\n"
+                "extra = []\n",
+            )
+            write(
+                root,
+                "crates/mt-core/Cargo.toml",
+                "[package]\n"
+                'name = "mt-core"\n'
+                "[features]\n"
+                "default = []\n"
+                "test-support = []\n"
+                "test-cross = []\n",
+            )
+
+            self.assertEqual(
+                arch_metrics.derived_test_only_features(root),
+                frozenset({"test-support", "test-vault"}),
+            )
+
+    def test_a_test_only_feature_gates_its_mod_out_of_production(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write(
+                root,
+                "crates/mt-app/Cargo.toml",
+                '[package]\nname = "mt-app"\n[features]\ntest-vault = []\n',
+            )
+            write(
+                root,
+                "crates/mt-core/Cargo.toml",
+                '[package]\nname = "mt-core"\n[features]\ndefault = []\n',
+            )
+            source = write(
+                root,
+                "crates/mt-app/src/lib.rs",
+                '#[cfg(any(test, feature = "test-vault"))]\n'
+                "pub mod test_env;\n"
+                "pub fn kept() {}\n",
+            )
+            write(root, "crates/mt-app/src/test_env.rs", "pub fn fixture() {}\n")
+            features = arch_metrics.derived_test_only_features(root)
+
+            self.assertEqual(features, frozenset({"test-vault"}))
+            self.assertEqual(arch_metrics.production_lines(source, features), 1)
+            self.assertEqual(
+                arch_metrics.excluded_sources(
+                    root, arch_metrics.rust_sources(root), features
+                ),
+                {"crates/mt-app/src/test_env.rs"},
+            )
 
 
 class ExcludedSourceTests(unittest.TestCase):
@@ -115,7 +274,7 @@ class ExcludedSourceTests(unittest.TestCase):
             write(root, "crates/mt-app/src/test_vault.rs", "pub fn fixture() {}\n")
 
             self.assertEqual(
-                arch_metrics.excluded_sources(root, arch_metrics.rust_sources(root)),
+                arch_metrics.excluded_sources(root, arch_metrics.rust_sources(root), frozenset()),
                 {
                     "crates/mt-app/src/state/tests/mod.rs",
                     "crates/mt-app/src/state/tests/row.rs",
@@ -287,12 +446,40 @@ class StateToUiReferenceTests(unittest.TestCase):
                 ],
             )
 
+    def test_relative_imports_resolve_against_the_inline_module_that_holds_them(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write(
+                root,
+                "crates/mt-app/src/state.rs",
+                "mod nested {\n"
+                "    use super::super::ui::shell;\n"
+                "    use super::ui as own;\n"
+                "}\n"
+                "mod ui {}\n"
+                "pub fn kept() {}\n",
+            )
+
+            self.assertEqual(
+                arch_metrics.metrics(root)["state_to_ui_refs"],
+                [
+                    {
+                        "file": "crates/mt-app/src/state.rs",
+                        "line": 2,
+                        "path": "crate::ui::shell",
+                    },
+                ],
+            )
+
 
 class EntryPointTests(unittest.TestCase):
     def test_main_prints_json_and_fails_only_while_a_measure_is_exceeded(self) -> None:
         passing = {
             "oversized_files": [],
             "state_to_ui_refs": [],
+            "test_only_features": [],
             "total_production_rust_lines": 1,
         }
         output = StringIO()
@@ -306,6 +493,7 @@ class EntryPointTests(unittest.TestCase):
         failing = {
             "oversized_files": [{"path": "crates/mt-app/src/ui/big.rs", "production_lines": 1501}],
             "state_to_ui_refs": [],
+            "test_only_features": [],
             "total_production_rust_lines": 1,
         }
         with (

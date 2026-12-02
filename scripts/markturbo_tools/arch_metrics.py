@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -62,6 +63,63 @@ def excluded_by_path(relative: str) -> bool:
     )
 
 
+def crate_features(root: Path) -> dict[str, dict[str, list[str]]]:
+    """Each crate under `crates/` its feature table, keyed by package name."""
+    features: dict[str, dict[str, list[str]]] = {}
+    for manifest in sorted((root / "crates").glob("*/Cargo.toml")):
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        package = data.get("package", {})
+        name = package.get("name") or manifest.parent.name
+        features[name] = {
+            feature: [str(entry) for entry in entries]
+            for feature, entries in data.get("features", {}).items()
+        }
+    return features
+
+
+def enabled_feature(crate: str, entry: str, packages: set[str]) -> tuple[str, str] | None:
+    """The feature one manifest feature entry turns on: the crate's own, or a
+    workspace crate named by `pkg/feature`; a `dep:` entry names no feature."""
+    if entry.startswith("dep:"):
+        return None
+    if "/" in entry:
+        package, _, feature = entry.partition("/")
+        package = package.removesuffix("?")
+        if package not in packages or not feature:
+            return None
+        return package, feature
+    return (crate, entry) if entry else None
+
+
+def derived_test_only_features(root: Path) -> frozenset[str]:
+    """The `test-` features no crate's `default` list can reach, directly or
+    transitively: a shipped build can never turn one on."""
+    features = crate_features(root)
+    packages = set(features)
+    reachable: set[tuple[str, str]] = set()
+    pending = [
+        (crate, entry)
+        for crate, table in features.items()
+        for entry in table.get("default", [])
+    ]
+    while pending:
+        crate, entry = pending.pop()
+        target = enabled_feature(crate, entry, packages)
+        if target is None or target in reachable:
+            continue
+        reachable.add(target)
+        pending.extend(
+            (target[0], entry) for entry in features[target[0]].get(target[1], [])
+        )
+    reachable_names = {name for _crate, name in reachable}
+    return frozenset(
+        name
+        for table in features.values()
+        for name in table
+        if name.startswith("test-") and name not in reachable_names
+    )
+
+
 def token_tree_arguments(token_tree: Node) -> list[list[Node]]:
     """The top-level comma-separated argument token groups of a Rust token tree."""
     arguments: list[list[Node]] = []
@@ -76,12 +134,14 @@ def token_tree_arguments(token_tree: Node) -> list[list[Node]]:
     return arguments
 
 
-def cfg_predicate_value(tokens: list[Node]) -> bool | None:
-    """One `cfg` predicate's value in every non-test build, or None when unknown.
+def cfg_predicate_value(tokens: list[Node], test_only_features: frozenset[str]) -> bool | None:
+    """One `cfg` predicate's value in every shipped build, or None when unknown.
 
-    `test` is False outside a test build and every other atom is unknown, so
-    `all(..)` is False when any branch is False, `any(..)` is False only when
-    every branch is False, and `not(x)` negates a known branch.
+    `test` is False outside a test build, and a `feature = "…"` atom named by
+    `test_only_features` is False because no shipped build can enable it.
+    Every other atom is unknown, so `all(..)` is False when any branch is
+    False, `any(..)` is False only when every branch is False, and `not(x)`
+    negates a known branch.
     """
     if not tokens:
         return None
@@ -89,14 +149,25 @@ def cfg_predicate_value(tokens: list[Node]) -> bool | None:
     rest = tokens[1:]
     if head == "test" and not rest:
         return False
+    if (
+        head == "feature"
+        and len(rest) == 2
+        and rest[0].type == "="
+        and rest[1].type == "string_literal"
+        and node_text(rest[1])[1:-1] in test_only_features
+    ):
+        return False
     if head == "not" and len(rest) == 1 and rest[0].type == "token_tree":
         branches = token_tree_arguments(rest[0])
         if len(branches) != 1:
             return None
-        value = cfg_predicate_value(branches[0])
+        value = cfg_predicate_value(branches[0], test_only_features)
         return None if value is None else not value
     if head in ("all", "any") and len(rest) == 1 and rest[0].type == "token_tree":
-        values = [cfg_predicate_value(branch) for branch in token_tree_arguments(rest[0])]
+        values = [
+            cfg_predicate_value(branch, test_only_features)
+            for branch in token_tree_arguments(rest[0])
+        ]
         if head == "all":
             if any(value is False for value in values):
                 return False
@@ -107,8 +178,10 @@ def cfg_predicate_value(tokens: list[Node]) -> bool | None:
     return None
 
 
-def cfg_disables_in_non_test_builds(attribute_item: Node) -> bool:
-    """Whether one attribute's `cfg` predicate cannot be true in a non-test build."""
+def cfg_disables_in_non_test_builds(
+    attribute_item: Node, test_only_features: frozenset[str]
+) -> bool:
+    """Whether one attribute's `cfg` predicate cannot be true in a shipped build."""
     attribute = attribute_item.named_children[0] if attribute_item.named_children else None
     if attribute is None or attribute.type != "attribute":
         return False
@@ -121,35 +194,34 @@ def cfg_disables_in_non_test_builds(attribute_item: Node) -> bool:
     groups = token_tree_arguments(arguments)
     if len(groups) != 1:
         return False
-    return cfg_predicate_value(groups[0]) is False
+    return cfg_predicate_value(groups[0], test_only_features) is False
 
 
-def excluded_items(root_node: Node) -> tuple[list[tuple[int, int]], list[str]]:
-    """Rows of test-only items and the external mod files those items name."""
+def excluded_items(
+    root_node: Node, test_only_features: frozenset[str]
+) -> tuple[list[tuple[int, int]], list[str]]:
+    """Rows of test-only items at any depth, and the external mod files they name.
+
+    An attributed item is a test-only item wherever it sits: in a module, an
+    `impl` block, or a function body, including associated items, statements
+    and `macro_rules!` definitions.
+    """
     rows: list[tuple[int, int]] = []
     external: list[str] = []
 
-    def visit(container: Node) -> None:
-        children = container.children
-        index = 0
-        while index < len(children):
-            child = children[index]
-            if child.type == "attribute_item" and cfg_disables_in_non_test_builds(child):
-                following = index
-                while following < len(children) and children[following].type in _CFG_SIBLINGS:
-                    following += 1
-                if following < len(children):
-                    item = children[following]
-                    rows.append((child.start_point[0], item.end_point[0]))
-                    if item.type == "mod_item" and item.child_by_field_name("body") is None:
-                        external.append(node_text(item.child_by_field_name("name")))
-                    index = following + 1
-                    continue
-            if child.type in ("declaration_list", "mod_item"):
-                visit(child)
-            index += 1
-
-    visit(root_node)
+    for node in rust_nodes(root_node):
+        if node.type != "attribute_item" or not cfg_disables_in_non_test_builds(
+            node, test_only_features
+        ):
+            continue
+        item = node.next_sibling
+        while item is not None and item.type in _CFG_SIBLINGS:
+            item = item.next_sibling
+        if item is None:
+            continue
+        rows.append((node.start_point[0], item.end_point[0]))
+        if item.type == "mod_item" and item.child_by_field_name("body") is None:
+            external.append(node_text(item.child_by_field_name("name")))
     return rows, external
 
 
@@ -162,17 +234,19 @@ def external_mod_file(path: Path, name: str) -> Path | None:
     return None
 
 
-def production_lines(path: Path) -> int:
+def production_lines(path: Path, test_only_features: frozenset[str]) -> int:
     """Physical rows of one source outside every test-gated item."""
     lines = path.read_bytes().decode("utf-8", "replace").split("\n")
     if lines and lines[-1] == "":
         lines = lines[:-1]
-    rows, _external = excluded_items(source_tree(path))
+    rows, _external = excluded_items(source_tree(path), test_only_features)
     excluded = {row for start, end in rows for row in range(start, end + 1)}
     return sum(1 for row in range(len(lines)) if row not in excluded)
 
 
-def excluded_sources(root: Path, sources: list[Path]) -> set[str]:
+def excluded_sources(
+    root: Path, sources: list[Path], test_only_features: frozenset[str]
+) -> set[str]:
     """Relative test-only sources: named by path or under a test-gated mod."""
     excluded: set[str] = set()
     relatives = {path: path.relative_to(root).as_posix() for path in sources}
@@ -182,7 +256,7 @@ def excluded_sources(root: Path, sources: list[Path]) -> set[str]:
     for path in sources:
         if relatives[path] in excluded:
             continue
-        _rows, external = excluded_items(source_tree(path))
+        _rows, external = excluded_items(source_tree(path), test_only_features)
         for name in external:
             owned = external_mod_file(path, name)
             if owned is None:
@@ -294,12 +368,28 @@ def inside_use_declaration(node: Node) -> bool:
     return False
 
 
+def module_nodes(node: Node, module: tuple[str, ...]) -> Iterator[tuple[Node, tuple[str, ...]]]:
+    """Every node of one parsed source with the module path that owns it.
+
+    An inline `mod name { … }` extends the path for everything it contains, so
+    `self` and `super` resolve against the module the `use` actually sits in.
+    """
+    yield node, module
+    for child in node.children:
+        child_module = module
+        if child.type == "mod_item":
+            body = child.child_by_field_name("body")
+            name = child.child_by_field_name("name")
+            if body is not None and name is not None:
+                child_module = (*module, node_text(name))
+        yield from module_nodes(child, child_module)
+
+
 def ui_references(path: Path) -> list[tuple[int, str]]:
     """Row and path of every parsed `crate::ui::…` reference outside `ui::motion`."""
     root_node = source_tree(path)
-    module = source_module(path)
     references: list[tuple[int, str]] = []
-    for node in rust_nodes(root_node):
+    for node, module in module_nodes(root_node, source_module(path)):
         if node.type == "use_declaration":
             argument = node.child_by_field_name("argument")
             if argument is None:
@@ -335,9 +425,10 @@ def state_sources(root: Path) -> list[Path]:
 
 
 def metrics(root: Path) -> dict[str, object]:
-    """The three Goal 23 measures for one checkout."""
+    """The Goal 23 measures for one checkout, against its test-only features."""
     sources = rust_sources(root)
-    excluded = excluded_sources(root, sources)
+    test_only_features = derived_test_only_features(root)
+    excluded = excluded_sources(root, sources, test_only_features)
     measured = [
         (path, path.relative_to(root).as_posix())
         for path in sources
@@ -347,7 +438,7 @@ def metrics(root: Path) -> dict[str, object]:
     for path, relative in measured:
         if not relative.startswith(SLICE_PREFIXES):
             continue
-        lines = production_lines(path)
+        lines = production_lines(path, test_only_features)
         if lines > OVERSIZED_PRODUCTION_LINES:
             oversized.append({"path": relative, "production_lines": lines})
     oversized.sort(key=lambda entry: (-entry["production_lines"], entry["path"]))
@@ -359,10 +450,11 @@ def metrics(root: Path) -> dict[str, object]:
             for line, text in ui_references(path)
         )
     references.sort(key=lambda entry: (entry["file"], entry["line"], entry["path"]))
-    total = sum(production_lines(path) for path, _relative in measured)
+    total = sum(production_lines(path, test_only_features) for path, _relative in measured)
     return {
         "oversized_files": oversized,
         "state_to_ui_refs": references,
+        "test_only_features": sorted(test_only_features),
         "total_production_rust_lines": total,
     }
 

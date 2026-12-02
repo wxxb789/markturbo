@@ -164,7 +164,12 @@ class ToolingCliTests(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertEqual(
             set(payload),
-            {"oversized_files", "state_to_ui_refs", "total_production_rust_lines"},
+            {
+                "oversized_files",
+                "state_to_ui_refs",
+                "test_only_features",
+                "total_production_rust_lines",
+            },
         )
         # The command echo still reports the run, on stderr only.
         echo = [line for line in result.stderr.splitlines() if line.startswith("+ ")]

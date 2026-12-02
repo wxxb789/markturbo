@@ -156,10 +156,12 @@ def required_attributes(
     }
 
 
+# Each pattern with whether the string it matches interpolates: backticks are
+# template literals, quotes are plain strings that stay literal.
 _URL_CANDIDATES = (
-    re.compile(r"`((?:\\.|[^`\\])*)`"),
-    re.compile(r'"((?:\\.|[^"\\\r\n])*)"'),
-    re.compile(r"'((?:\\.|[^'\\\r\n])*)'"),
+    (re.compile(r"`((?:\\.|[^`\\])*)`"), True),
+    (re.compile(r'"((?:\\.|[^"\\\r\n])*)"'), False),
+    (re.compile(r"'((?:\\.|[^'\\\r\n])*)'"), False),
 )
 _DECLARATION = re.compile(
     r"(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;\r\n]+);"
@@ -374,9 +376,31 @@ def declared_literals(root_node: Node) -> dict[str, str]:
     return declared
 
 
+def object_key_text(key: Node) -> str | None:
+    """One object-literal key as JavaScript names it: a string's decoded value,
+    an identifier's text, or a number's canonical decimal form, so `1`, `1.0`
+    and `0x1` are the one key JavaScript makes them."""
+
+    if key.type == "property_identifier":
+        return node_text(key)
+    if key.type == "string":
+        return string_value(key)
+    if key.type != "number":
+        return None
+    text = node_text(key)
+    try:
+        value = float(text) if any(marker in text.lower() for marker in ".e") else int(text, 0)
+    except ValueError:
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return repr(value).replace("e-0", "e-").replace("e+0", "e+")
+    return str(int(value))
+
+
 def object_properties(node: Node) -> dict[str, Node]:
     """The plain `key: value` pairs of one object literal, a repeated key
-    holding the last value JavaScript would keep."""
+    holding the last value JavaScript would keep, its keys normalized as
+    JavaScript names them."""
 
     properties: dict[str, Node] = {}
     if node.type != "object":
@@ -386,9 +410,12 @@ def object_properties(node: Node) -> dict[str, Node]:
             continue
         key = pair.child_by_field_name("key")
         value = pair.child_by_field_name("value")
-        if key is None or value is None or key.type != "property_identifier":
+        if key is None or value is None:
             continue
-        properties[node_text(key)] = value
+        name = object_key_text(key)
+        if name is None:
+            continue
+        properties[name] = value
     return properties
 
 
@@ -420,14 +447,15 @@ def colour_assignments(root_node: Node) -> dict[str, str]:
 
 
 def rendered_target(node: Node) -> str:
-    """One navigation target: a template's parts, a string's value, or the
+    """One navigation target: a template's parts, a plain string's literal
+    value (its `${…}` escaped, since only a template interpolates), or the
     expression's source text."""
 
     rendered = template_text(node)
     if rendered is not None:
         return rendered
     value = string_value(node)
-    return node_text(node) if value is None else value
+    return node_text(node) if value is None else value.replace("${", "\\${")
 
 
 def navigation_targets(root_node: Node) -> list[tuple[str, ...]]:
@@ -475,37 +503,73 @@ def prevented_guard(root_node: Node) -> Node:
     )
 
 
-def fixture_url_candidates(source: str) -> set[str]:
-    """Every string a URL could be written as: quoted strings, template
-    literals, `const name = <candidate>` declarations, and
-    `"https://…" + var` concatenations."""
+def fixture_url_candidates(source: str) -> set[tuple[str, bool]]:
+    """Every string a URL could be written as, with whether it interpolates:
+    template literals do, plain strings stay literal, and
+    `"https://…" + var` concatenations interpolate at the concatenation."""
 
     script = fixture_script(source).partition(_NODE_HARNESS_MARKER)[0]
-    candidates: set[str] = set()
-    for pattern in _URL_CANDIDATES:
-        candidates.update(match.group(1) for match in pattern.finditer(script))
+    candidates: set[tuple[str, bool]] = set()
+    for pattern, interpolates in _URL_CANDIDATES:
+        candidates.update(
+            (match.group(1), interpolates) for match in pattern.finditer(script)
+        )
     for _name, value in _DECLARATION.findall(script):
         value = value.strip()
         if value[:1] in {'"', "'", "`"} and value[-1:] == value[:1]:
-            candidates.add(value[1:-1])
+            candidates.add((value[1:-1], value[:1] == "`"))
     for match in _CONCATENATION.finditer(script):
-        candidates.add(f"{match.group(1)}${{{match.group(2)}}}{match.group(3)}")
+        candidates.add((f"{match.group(1)}${{{match.group(2)}}}{match.group(3)}", True))
     return candidates
 
 
-def fixture_declarations(source: str) -> dict[str, str]:
-    """The script's simple `const name = <quoted value>` declarations."""
+def fixture_declarations(source: str) -> dict[str, tuple[str, bool]]:
+    """The script's simple `const name = <quoted value>` declarations, each
+    with whether its value interpolates: backticks do, quotes stay literal."""
 
-    declarations: dict[str, str] = {}
+    declarations: dict[str, tuple[str, bool]] = {}
     for name, value in _DECLARATION.findall(fixture_script(source)):
         value = value.strip()
-        if value[:1] in {'"', "'", "`"} and value[-1:] == value[:1]:
-            declarations[name] = value[1:-1]
+        first = value[:1]
+        if first in {'"', "'", "`"} and value[-1:] == first:
+            declarations[name] = (value[1:-1], first == "`")
     return declarations
 
 
-def _substitute(text: str, values: dict[str, str]) -> str:
+def _interpolate(text: str, values: dict[str, str]) -> str:
+    """One template's text with each `${name}` replaced by its value, inserted
+    verbatim: an interpolated value is never interpolated again."""
+
     return _TEMPLATE_REFERENCE.sub(lambda match: values.get(match.group(1), match.group(0)), text)
+
+
+def resolved_declarations(
+    declarations: dict[str, tuple[str, bool]], variables: dict[str, str]
+) -> dict[str, str]:
+    """Every declaration's text with its template references resolved.
+
+    A plain string is literal: it is inserted as written, its own `${…}` kept,
+    and never interpolated.
+    """
+
+    resolved = dict(variables)
+
+    def value(name: str, seen: frozenset[str]) -> str:
+        if name in resolved:
+            return resolved[name]
+        if name not in declarations:
+            return f"${{{name}}}"
+        text, interpolates = declarations[name]
+        if not interpolates or name in seen:
+            return text
+        return _TEMPLATE_REFERENCE.sub(
+            lambda match: value(match.group(1), seen | {name}), text
+        )
+
+    for name in declarations:
+        if name not in resolved:
+            resolved[name] = value(name, frozenset())
+    return resolved
 
 
 def observed_fixture_urls(source: str, variables: dict[str, str]) -> list[str]:
@@ -518,18 +582,15 @@ def observed_fixture_urls(source: str, variables: dict[str, str]) -> list[str]:
 
     declarations = fixture_declarations(source)
     for name, value in variables.items():
-        assert declarations.get(name) == value, (name, declarations.get(name), value)
-    env = {**variables, **declarations}
-    for _ in range(len(env) + 2):
-        expanded = {name: _substitute(value, env) for name, value in env.items()}
-        if expanded == env:
-            break
-        env = expanded
+        assert declarations.get(name) == (value, False), (
+            name,
+            declarations.get(name),
+            value,
+        )
+    values = resolved_declarations(declarations, variables)
     contacts: set[str] = set()
-    for candidate in fixture_url_candidates(source):
-        resolved = _substitute(candidate, env)
-        for _ in range(len(env) + 1):
-            resolved = _substitute(resolved, env)
+    for candidate, interpolates in fixture_url_candidates(source):
+        resolved = _interpolate(candidate, values) if interpolates else candidate
         if "${" in resolved or not _NETWORK_SCHEME.match(resolved):
             continue
         scheme, _, rest = resolved.partition(":")
@@ -2094,6 +2155,18 @@ class PhaseTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.assertEqual(boolean_properties(submit_events[1]), _SUBMIT_EVENT_PROPERTIES)
 
+    def test_a_quoted_duplicate_submit_event_key_fails_the_flag_check(self) -> None:
+        mutated = self.mutated_fixture(
+            (
+                'new SubmitEvent("submit", { bubbles: true, cancelable: true })',
+                'new SubmitEvent("submit", { bubbles: true, cancelable: true, "cancelable": false })',
+            )
+        )
+        submit_events = call_arguments(only(new_expressions(script_tree(mutated), "SubmitEvent")))
+
+        with self.assertRaises(AssertionError):
+            self.assertEqual(boolean_properties(submit_events[1]), _SUBMIT_EVENT_PROPERTIES)
+
     def test_each_other_navigation_target_change_fails_the_target_check(self) -> None:
         for replacements in (
             (
@@ -2122,6 +2195,97 @@ class PhaseTests(unittest.TestCase):
                     self.assertEqual(
                         navigation_targets(script_tree(mutated)), list(_NAVIGATION_TARGETS)
                     )
+
+    def test_a_plain_string_navigation_target_fails_the_target_check(self) -> None:
+        mutated = self.mutated_fixture(
+            (
+                "top.location = `https://${probeHost}/top`",
+                'top.location = "https://${probeHost}/top"',
+            ),
+            (
+                "window.open(`${tcpLoopback}/popup`",
+                'window.open("${tcpLoopback}/popup"',
+            ),
+        )
+
+        with self.assertRaises(AssertionError):
+            self.assertEqual(
+                navigation_targets(script_tree(mutated)), list(_NAVIGATION_TARGETS)
+            )
+
+    def test_url_observation_does_not_interpolate_plain_strings(self) -> None:
+        for replacement, lost_templates in (
+            (
+                (
+                    "top.location = `https://${probeHost}/top`",
+                    'top.location = "https://${probeHost}/top"',
+                ),
+                ("https://{PROBE_HOST}:{port}/top",),
+            ),
+            (
+                (
+                    "window.open(`${tcpLoopback}/popup`",
+                    'window.open("${tcpLoopback}/popup"',
+                ),
+                ("http://127.0.0.1:{port}/popup",),
+            ),
+            (
+                (
+                    "const tcpLoopback = `http://127.0.0.1:${tcpPort}`;",
+                    'const tcpLoopback = "http://127.0.0.1:${tcpPort}";',
+                ),
+                (
+                    "http://127.0.0.1:{port}",
+                    "http://127.0.0.1:{port}/beacon",
+                    "http://127.0.0.1:{port}/fetch",
+                    "http://127.0.0.1:{port}/image",
+                    "http://127.0.0.1:{port}/popup",
+                    "http://127.0.0.1:{port}/form",
+                    "http://127.0.0.1:{port}/user-form",
+                ),
+            ),
+        ):
+            with self.subTest(replacement=replacement):
+                with HARNESS.NetworkProbeListeners() as probes:
+                    source = HARNESS.fixture_source(probes)
+                    self.assertIn(replacement[0], source)
+                    mutated = source.replace(*replacement, 1)
+                    observed = set(
+                        observed_fixture_urls(
+                            mutated, probe_variables(probes.tcp_port, probes.udp_port)
+                        )
+                    )
+                    tcp_port, udp_port = probes.tcp_port, probes.udp_port
+
+                # The whole set still resolves, minus exactly what the plain
+                # string can no longer interpolate.
+                expected = (
+                    probe_urls(tcp_port, udp_port)
+                    | {f"https://{PROBE_HOST}:{tcp_port}/top"}
+                ) - {
+                    template.format(PROBE_HOST=PROBE_HOST, port=tcp_port)
+                    for template in lost_templates
+                }
+                self.assertEqual(observed, expected)
+
+    def test_object_keys_normalize_strings_and_numbers_like_javascript(self) -> None:
+        literal = only(
+            [
+                node
+                for node in script_nodes(
+                    _JS_PARSER.parse(b'({ 1: "a", 1.0: "b", "1": "c", 0x10: "d" })').root_node
+                )
+                if node.type == "object"
+            ]
+        )
+
+        self.assertEqual(
+            {
+                name: node_text(value)
+                for name, value in object_properties(literal).items()
+            },
+            {"1": '"c"', "16": '"d"'},
+        )
 
     def test_fixture_script_requests_only_the_counted_targets(self) -> None:
         with HARNESS.NetworkProbeListeners() as probes:
