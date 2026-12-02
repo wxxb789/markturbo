@@ -491,20 +491,12 @@ fn translation_exchange_error(
     provider: Provider,
     endpoint: EndpointIdentity,
 ) -> TranslationError {
-    let call = |error| TranslationError::Call {
-        provider,
-        endpoint: endpoint.clone(),
-        error,
-    };
     match error {
-        ExchangeError::Cancelled => call(ModelCallError::Cancelled),
-        ExchangeError::Timeout => call(ModelCallError::Timeout),
-        ExchangeError::TransportUnavailable => call(ModelCallError::TransportUnavailable),
-        ExchangeError::RequestFailed { hint } => call(ModelCallError::RequestFailed { hint }),
-        ExchangeError::MissingResponseText => call(ModelCallError::MissingResponseText),
-        ExchangeError::ResponseTooLarge { byte_size, limit } => {
-            call(ModelCallError::ResponseTooLarge { byte_size, limit })
-        }
+        ExchangeError::Call(error) => TranslationError::Call {
+            provider,
+            endpoint,
+            error,
+        },
         ExchangeError::MalformedResponse => {
             TranslationError::InvalidTranslationResponse { provider, endpoint }
         }
@@ -1378,7 +1370,20 @@ mod tests {
             ),
         ] {
             assert_eq!(call(error).to_string(), expected);
+            let mapped = translation_exchange_error(error.into(), provider, endpoint.clone());
+            assert_eq!(mapped.to_string(), expected);
         }
+        assert_eq!(
+            translation_exchange_error(
+                ExchangeError::MalformedResponse,
+                provider,
+                endpoint.clone()
+            )
+            .to_string(),
+            format!(
+                "{provider} at {identity} returned an invalid translation response; verify the model and wire format."
+            )
+        );
     }
 }
 

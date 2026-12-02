@@ -5,7 +5,9 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use mt_core::test_support::loopback::{CannedResponse, HoldOutcome, serve};
+use mt_core::test_support::loopback::{
+    CannedResponse, HoldOutcome, serve, serve_without_idle_limit,
+};
 use nsh_testing::Headless;
 
 mod support;
@@ -261,7 +263,7 @@ fn a_second_escape_while_cancellation_pends_closes_context() {
 #[test]
 fn a_translation_cancelled_before_it_starts_never_reaches_the_wire() {
     let fixture = support::AppFixture::new();
-    let provider = serve(1, |_, _| {
+    let provider = serve_without_idle_limit(1, |_, _| {
         CannedResponse::json(translation_body("[\"你好\"]"))
     });
     let dir = tempfile::tempdir().expect("temp dir");
