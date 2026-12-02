@@ -6,6 +6,9 @@ requires-python = ">=3.11"
 dependencies = [
     "pillow==12.3.0",
     "pywinauto==0.6.9; sys_platform == 'win32'",
+    "tree-sitter==0.27.0",
+    "tree-sitter-javascript==0.25.0",
+    "tree-sitter-rust==0.24.2",
 ]
 
 [tool.uv]
