@@ -216,12 +216,7 @@ impl AppState {
             );
             return;
         };
-        let current = self
-            .tabs
-            .get()
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| tab.revision.get());
+        let current = self.tab(tab_id).map(|tab| tab.revision.get());
         if current != Some(reviewed) {
             return;
         }
@@ -548,12 +543,7 @@ impl AppState {
         let Some(ledger) = ledger.as_ref() else {
             return true;
         };
-        let tab = self
-            .tabs
-            .get()
-            .iter()
-            .find(|tab| tab.id == ledger.tab_id())
-            .cloned();
+        let tab = self.tab(ledger.tab_id());
         tab.is_none_or(|tab| tab.text.with(|text| ledger.part_changed(index, text)))
     }
 

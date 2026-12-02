@@ -195,6 +195,18 @@ impl AppState {
         }
     }
 
+    /// Begin a workspace-tree scan: the watcher's re-scan and Save As share
+    /// the one counter, so an older scan of either kind never commits over a
+    /// newer one.
+    pub(super) fn begin_tree_refresh(&self) -> Ticket {
+        self.tree_refresh.begin()
+    }
+
+    /// Whether `ticket` is still the latest workspace-tree scan.
+    pub(super) fn tree_refresh_accepts(&self, ticket: Ticket) -> bool {
+        self.tree_refresh.accepts(ticket)
+    }
+
     // The scan shares one request counter with the watcher's tree refresh:
     // an older scan of either kind never commits over a newer one.
     pub(super) fn refresh_workspace_entries(&self, saved: &Path) {
@@ -352,8 +364,7 @@ impl AppState {
         exclude: Option<u64>,
     ) -> (u64, SharedString) {
         let used: HashSet<u64> = self
-            .tabs
-            .get()
+            .open_tabs()
             .iter()
             .filter(|tab| tab.untitled && Some(tab.id) != exclude)
             .filter_map(|tab| untitled_number(&tab.title))

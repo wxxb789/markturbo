@@ -196,10 +196,7 @@ impl AppState {
     }
 
     pub fn set_pane(&self, id: u64, pane: Pane) {
-        if let Some(tab) = self
-            .tabs
-            .with(|tabs| tabs.iter().find(|tab| tab.id == id).cloned())
-        {
+        if let Some(tab) = self.tab(id) {
             if pane.view() == View::Preview
                 && pane.web() != tab.pane.get_untracked().web()
                 && self.active_id_untracked() == Some(id)

@@ -283,13 +283,7 @@ impl AppState {
             if !tab.disk_generation.accepts(ticket) {
                 return;
             }
-            let Some(current) = state
-                .tabs
-                .get()
-                .iter()
-                .find(|current| current.id == tab.id)
-                .cloned()
-            else {
+            let Some(current) = state.tab(tab.id) else {
                 return;
             };
             let loaded = match answer {
@@ -362,12 +356,12 @@ impl AppState {
         let Some(root) = self.workspace_root_untracked() else {
             return;
         };
-        let request = self.tree_refresh.begin();
+        let request = self.begin_tree_refresh();
         let state = self.clone();
         self.spawn_task(async move {
             let scan_root = root.clone();
             let scanned = blocking(move || tree::read_dir_deep(&scan_root, 4)).await;
-            if !state.tree_refresh.accepts(request)
+            if !state.tree_refresh_accepts(request)
                 || state.workspace_root_untracked().as_deref() != Some(root.as_path())
             {
                 return;
@@ -512,12 +506,7 @@ mod tests {
         let id = state.add_tab(io::load(&path).unwrap());
         let editor_ref = component_ref::<Editor>();
         state.attach_source_editor(id, editor_ref);
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let readback = signal(SharedString::from("caret:?"));
         let press_state = state.clone();
         let press_readback = readback;
@@ -605,12 +594,7 @@ mod tests {
         let path = drafts.join("plan.md");
         std::fs::write(&path, "# Plan\n").unwrap();
         let id = state.add_tab(io::load(&path).unwrap());
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let press_state = state.clone();
         let press_drafts = drafts.clone();
         let keep = directory.clone();
@@ -666,12 +650,7 @@ mod tests {
         let id = state.add_tab(io::load(&path).unwrap());
         let editor_ref = component_ref::<Editor>();
         state.attach_source_editor(id, editor_ref);
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let readback = signal(SharedString::from("view:?"));
         let press_state = state.clone();
         let press_readback = readback;
@@ -789,12 +768,7 @@ mod tests {
         let id = state.add_tab(io::load(&path).unwrap());
         let editor_ref = component_ref::<Editor>();
         state.attach_source_editor(id, editor_ref);
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let readback = signal(SharedString::from("view:?"));
         let press_state = state.clone();
         let press_readback = readback;
@@ -907,12 +881,7 @@ mod tests {
         let id = state.add_tab(io::load(&path).unwrap());
         let editor_ref = component_ref::<Editor>();
         state.attach_source_editor(id, editor_ref);
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let readback = signal(SharedString::from("view:?"));
         let press_state = state.clone();
         let press_readback = readback;
@@ -1007,12 +976,7 @@ mod tests {
         let id = state.add_tab(io::load(&path).unwrap());
         let editor_ref = component_ref::<Editor>();
         state.attach_source_editor(id, editor_ref);
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let readback = signal(SharedString::from("caret-visible:?"));
         let press_state = state.clone();
         let press_readback = readback;
@@ -1107,12 +1071,7 @@ mod tests {
         let id = state.add_tab(io::load(&path).unwrap());
         let editor_ref = component_ref::<Editor>();
         state.attach_source_editor(id, editor_ref);
-        let tab = state
-            .tabs
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.id == id)
-            .expect("the tab");
+        let tab = state.tab_untracked(id).expect("the tab");
         let readback = signal(SharedString::from("caret:?"));
         let press_state = state.clone();
         let press_readback = readback;

@@ -67,6 +67,15 @@ impl AppState {
         true
     }
 
+    /// Drop one recent target in memory only: the caller persists the removal
+    /// when it must survive. Restoring an untitled draft drops the stale
+    /// `recovered.md` row without writing `settings.toml`.
+    pub(super) fn forget_recent_target_in_memory(&self, path: &Path) {
+        self.settings.update(|settings| {
+            settings.remove_recent_target(path);
+        });
+    }
+
     pub fn open_settings(&self) {
         self.settings_scroll_offset.set(0.0);
         self.refresh_usage_counts();

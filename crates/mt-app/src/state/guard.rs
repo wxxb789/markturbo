@@ -6,12 +6,7 @@ impl AppState {
     /// Ask before discarding unsaved text. Saving is attempted first; a failed
     /// save or a still-dirty buffer keeps the tab open.
     pub fn request_close_tab(&self, id: u64) {
-        let dirty = self
-            .tabs
-            .get()
-            .iter()
-            .find(|tab| tab.id == id)
-            .is_some_and(|tab| tab.dirty.get());
+        let dirty = self.tab(id).is_some_and(|tab| tab.dirty.get());
         if !dirty {
             self.close_tab_now(id);
             return;
@@ -178,12 +173,7 @@ impl AppState {
         match request.kind {
             GuardKind::CloseTab(id) => {
                 self.set_active(id);
-                let untitled = self
-                    .tabs
-                    .get()
-                    .iter()
-                    .find(|tab| tab.id == id)
-                    .is_some_and(|tab| tab.untitled);
+                let untitled = self.tab(id).is_some_and(|tab| tab.untitled);
                 if untitled {
                     request.busy.set(true);
                     request.notice.set(None);
@@ -295,13 +285,7 @@ impl AppState {
                 self.mark_quit_discarded();
                 // The same rule as Save, and the card lists the same
                 // documents: whatever is dirty when the decision is made.
-                let dirty: Vec<u64> = self
-                    .tabs
-                    .get()
-                    .iter()
-                    .filter(|tab| tab.dirty.get())
-                    .map(|tab| tab.id)
-                    .collect();
+                let dirty: Vec<u64> = self.dirty_tabs().iter().map(|tab| tab.id).collect();
                 for id in dirty {
                     if let Some(tab) = self.tab(id) {
                         self.retire_tab_recovery(&tab);
@@ -384,13 +368,7 @@ impl AppState {
                     return;
                 }
             };
-            let Some(current) = state
-                .tabs
-                .get()
-                .iter()
-                .find(|current| current.id == id)
-                .cloned()
-            else {
+            let Some(current) = state.tab(id) else {
                 #[cfg(any(test, feature = "test-vault"))]
                 crate::test_vault::note_manual_reload_answer(
                     &path,
@@ -788,8 +766,7 @@ impl AppState {
                     };
                 }
                 if self
-                    .tabs
-                    .get()
+                    .open_tabs()
                     .iter()
                     .any(|other| other.id != tab.id && other.path == path)
                 {
@@ -900,13 +877,7 @@ impl AppState {
     /// buffer is checkpointed before the guard as a best-effort extra guard
     /// against a failed save.
     pub fn request_quit(&self) {
-        let dirty: Vec<u64> = self
-            .tabs
-            .get()
-            .iter()
-            .filter(|tab| tab.dirty.get())
-            .map(|tab| tab.id)
-            .collect();
+        let dirty: Vec<u64> = self.dirty_tabs().iter().map(|tab| tab.id).collect();
         if dirty.is_empty() {
             self.close_main_window();
             return;

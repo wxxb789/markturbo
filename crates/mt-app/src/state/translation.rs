@@ -163,13 +163,7 @@ impl AppState {
                         .iter()
                         .filter(|segment| segment.translatable)
                         .count();
-                    let Some(tab) = state
-                        .tabs
-                        .get()
-                        .iter()
-                        .find(|tab| tab.id == origin.tab_id)
-                        .cloned()
-                    else {
+                    let Some(tab) = state.tab(origin.tab_id) else {
                         state.record_usage(UsageEvent::StaleResultBlocked);
                         state.notify_held(SharedString::from(crate::i18n::t(
                             language,

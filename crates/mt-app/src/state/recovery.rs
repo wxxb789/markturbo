@@ -42,12 +42,7 @@ impl AppState {
         let Some(store) = self.recovery.as_ref() else {
             return;
         };
-        let tabs: Vec<Tab> = self
-            .open_tabs()
-            .iter()
-            .filter(|tab| tab.dirty.get())
-            .cloned()
-            .collect();
+        let tabs = self.dirty_tabs();
         if tabs.is_empty() {
             return;
         }
@@ -99,12 +94,7 @@ impl AppState {
         let Some(store) = self.recovery.as_ref() else {
             return;
         };
-        let tabs: Vec<Tab> = self
-            .open_tabs()
-            .iter()
-            .filter(|tab| tab.dirty.get())
-            .cloned()
-            .collect();
+        let tabs = self.dirty_tabs();
         if tabs.is_empty() {
             return;
         }
@@ -151,7 +141,7 @@ impl AppState {
                 let (_, title) = self.next_untitled(self.settings.get().language, Some(id));
                 self.make_tab_untitled(id, title, key.clone());
             }
-            self.forget_recent_target(&recovered_path);
+            self.forget_recent_target_in_memory(&recovered_path);
         }
         if record.source_conflicted {
             if let Some(tab) = self.active_tab() {

@@ -73,6 +73,15 @@ impl AppState {
         self.tabs.get_untracked()
     }
 
+    /// Every dirty tab: the documents a guarded close, quit or checkpoint
+    /// covers.
+    pub(super) fn dirty_tabs(&self) -> Vec<Tab> {
+        self.open_tabs()
+            .into_iter()
+            .filter(|tab| tab.dirty.get())
+            .collect()
+    }
+
     /// Append `tab` to the tab list.
     pub(super) fn push_tab(&self, tab: Tab) {
         self.tabs.update(|tabs| tabs.push(tab));

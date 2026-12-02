@@ -477,12 +477,7 @@ impl AppState {
         bound: &PreparedRevisionRequest,
         tab_id: u64,
     ) -> OutboundConsent {
-        let path = self
-            .tabs
-            .get()
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| tab.path.clone());
+        let path = self.tab(tab_id).map(|tab| tab.path.clone());
         self.manifest_sources(|sources| sources.revision_manifest(bound, path.as_deref()))
     }
 
@@ -531,10 +526,7 @@ impl AppState {
         let started = Instant::now();
         let state = self.clone();
         let revision = self
-            .tabs
-            .get()
-            .iter()
-            .find(|tab| tab.id == origin.tab_id)
+            .tab(origin.tab_id)
             .map(|tab| tab.revision)
             .unwrap_or_else(|| signal(0));
         self.spawn_task(async move {
@@ -693,10 +685,7 @@ impl AppState {
         let changed = binding.is_some_and(|binding| {
             binding.tab_id == id
                 && self
-                    .tabs
-                    .get()
-                    .iter()
-                    .find(|tab| tab.id == id)
+                    .tab(id)
                     .is_none_or(|tab| tab.revision.get() != binding.snapshot.revision)
         });
         if !changed {
