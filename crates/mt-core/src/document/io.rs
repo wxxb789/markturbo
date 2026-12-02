@@ -237,6 +237,8 @@ fn open_snapshot_file(path: &Path) -> std::io::Result<File> {
     // once instead of waiting for a writer. Its handle's own metadata refuses
     // anything that is not a regular file, and the flag is cleared before the
     // read.
+    #[cfg(test)]
+    crate::test_faults::fire(&crate::test_faults::SNAPSHOT_BEFORE_OPEN, ());
     // SAFETY: `path` is a NUL-terminated path string.
     let descriptor = unsafe { open(path.as_ptr(), UNIX_O_RDONLY | O_NONBLOCK | O_CLOEXEC) };
     if descriptor < 0 {
@@ -1919,6 +1921,42 @@ mod tests {
             start.elapsed() < std::time::Duration::from_secs(5),
             "the open must not wait for a writer"
         );
+    }
+
+    /// A regular document replaced by a FIFO between the check and the open:
+    /// the open must refuse from its handle without waiting for a writer, and
+    /// the wait must be bounded from outside the call.
+    #[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
+    #[test]
+    fn a_fifo_replaced_between_the_check_and_the_open_is_refused_without_waiting() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = write_file(directory.path(), "notes.md", b"plan\n");
+        assert!(
+            readable_regular_file(&path).is_ok(),
+            "the probe must see a readable regular file"
+        );
+        let fifo = directory.path().join("replacement.md");
+        let status = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(
+            status.is_ok_and(|status| status.success()),
+            "mkfifo must create {fifo:?}"
+        );
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let opener_path = path.clone();
+        let opener = std::thread::spawn(move || {
+            let swapped = opener_path.clone();
+            faults::install(&faults::SNAPSHOT_BEFORE_OPEN, move |()| {
+                std::fs::rename(&fifo, &swapped).unwrap();
+            });
+            let outcome = load(&opener_path).map(|_| ()).map_err(|error| error.kind());
+            let _ = sender.send(outcome);
+        });
+        let outcome = receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the open must refuse the FIFO instead of waiting for a writer");
+        assert_eq!(outcome, Err(std::io::ErrorKind::InvalidInput));
+        opener.join().expect("the open ends");
     }
 
     /// Write `bytes` into `path` in place (the same object) and put its

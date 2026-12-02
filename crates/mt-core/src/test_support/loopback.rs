@@ -171,9 +171,14 @@ impl LoopbackEndpoint {
     /// stopped for good.
     fn await_settle(&self, epoch: usize) {
         let deadline = Instant::now() + SETTLE_DEADLINE;
-        while self.settle.reported.load(Ordering::SeqCst) < epoch
-            && !self.settle.finished.load(Ordering::SeqCst)
-        {
+        loop {
+            if self.settle.reported.load(Ordering::SeqCst) >= epoch {
+                return;
+            }
+            assert!(
+                !self.settle.finished.load(Ordering::SeqCst),
+                "the accept loop stopped before it reported the requested drain"
+            );
             assert!(
                 Instant::now() < deadline,
                 "the accept loop did not settle within {SETTLE_DEADLINE:?}"
@@ -202,6 +207,9 @@ pub enum HoldOutcome {
     ClientClosed,
     /// The fake gave up after [`IO_TIMEOUT`] without an EOF.
     ServerTimeout,
+    /// The read failed with an error that is neither a timeout nor a client
+    /// close, reported with its own kind.
+    SocketError(ErrorKind),
 }
 
 /// Keeps the accept loop running while it lives: dropping it stops the loop
@@ -448,13 +456,7 @@ fn write_response(stream: &TcpStream, response: CannedResponse, held: &Sender<Ho
                     Ok(0) => break HoldOutcome::ClientClosed,
                     Ok(_) => {}
                     Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                    Err(error)
-                        if error.kind() == ErrorKind::WouldBlock
-                            || error.kind() == ErrorKind::TimedOut =>
-                    {
-                        break HoldOutcome::ServerTimeout;
-                    }
-                    Err(_) => break HoldOutcome::ClientClosed,
+                    Err(error) => break hold_read_outcome(&error),
                 }
             };
             let _ = held.send(outcome);
@@ -479,6 +481,14 @@ fn write_response(stream: &TcpStream, response: CannedResponse, held: &Sender<Ho
             let _ = writer.write_all(&body);
             let _ = writer.flush();
         }
+    }
+}
+
+fn hold_read_outcome(error: &std::io::Error) -> HoldOutcome {
+    match error.kind() {
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => HoldOutcome::ServerTimeout,
+        ErrorKind::ConnectionReset => HoldOutcome::ClientClosed,
+        kind => HoldOutcome::SocketError(kind),
     }
 }
 
@@ -766,6 +776,44 @@ mod tests {
         handle
             .join()
             .expect("the drained connections end the accept loop");
+    }
+
+    #[test]
+    #[should_panic(expected = "the accept loop stopped before it reported the requested drain")]
+    fn settling_an_endpoint_whose_accept_loop_already_stopped_fails() {
+        let (endpoint, handle) = serve_bounded(
+            1,
+            Some(Duration::from_millis(50)),
+            Duration::from_millis(50),
+            |_, _| CannedResponse::Hold,
+        );
+        handle
+            .join()
+            .expect("the accept loop ends on its own deadline");
+        endpoint.settle();
+    }
+
+    #[test]
+    fn only_a_client_close_counts_as_a_client_close() {
+        for (kind, expected) in [
+            (ErrorKind::ConnectionReset, HoldOutcome::ClientClosed),
+            (
+                ErrorKind::ConnectionAborted,
+                HoldOutcome::SocketError(ErrorKind::ConnectionAborted),
+            ),
+            (
+                ErrorKind::NotConnected,
+                HoldOutcome::SocketError(ErrorKind::NotConnected),
+            ),
+            (ErrorKind::TimedOut, HoldOutcome::ServerTimeout),
+            (ErrorKind::WouldBlock, HoldOutcome::ServerTimeout),
+        ] {
+            assert_eq!(
+                hold_read_outcome(&std::io::Error::from(kind)),
+                expected,
+                "{kind:?} was classified as {expected:?}"
+            );
+        }
     }
 
     #[test]
