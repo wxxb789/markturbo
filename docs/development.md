@@ -113,6 +113,7 @@ The verification layering, invariant ownership and rules for adding tests live
 in [validation](verification.md). In short: current product/tooling contracts run
 in parallel shards in `check fast`; native harness unit tests moved to
 `check native`; large-document timing probes are opt-in and are not a PR gate.
+The Goal 23 size and coupling measures have one command: `uv run --locked --project scripts scripts/mt.py arch-metrics` prints them as JSON and exits non-zero while a `state/` or `ui/` file exceeds 1500 production lines or `state` uses `crate::ui::` outside `ui::motion`.
 
 Focused examples (replace the filter with the behavior being changed):
 

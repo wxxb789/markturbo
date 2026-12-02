@@ -41,6 +41,7 @@ TOOLING_TESTS = (
     "scripts.tests.test_release",
     "scripts.tests.test_native_selectors",
     "scripts.tests.test_native_visual",
+    "scripts.tests.test_arch_metrics",
 )
 
 # Native harness unit tests describe a Windows automation path that does not run

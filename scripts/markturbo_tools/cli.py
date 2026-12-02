@@ -20,6 +20,7 @@ UTILITY_COMMANDS = {
     "release": "scripts.markturbo_tools.release",
     "revision-evaluation": "scripts.markturbo_tools.revision_evaluation",
     "visual": "scripts.markturbo_tools.native.visual",
+    "arch-metrics": "scripts.markturbo_tools.arch_metrics",
 }
 ACCEPTANCE_GOALS = {
     "goal-02": "scripts.markturbo_tools.native.goal02",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import ctypes
 import json
 import re
@@ -13,11 +14,15 @@ import tempfile
 import time
 import tomllib
 import unittest
+from collections.abc import Iterator
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 from unittest import mock
+
+import tree_sitter_javascript
+from tree_sitter import Language, Node, Parser
 
 from scripts.markturbo_tools.native import goal07 as HARNESS
 from scripts.markturbo_tools.native import goal07_provider as PROVIDER
@@ -115,6 +120,21 @@ _REQUIRED_PROBE_CLASS_TOKENS: dict[str, tuple[str, ...]] = {
 }
 
 
+def required_attributes(
+    element: dict[str, str | None], required: dict[str, str]
+) -> dict[str, str | None]:
+    """The required attributes of one probe element, with `method` case-folded."""
+
+    return {
+        attribute: (
+            (element.get(attribute) or "").casefold()
+            if attribute == "method"
+            else element.get(attribute)
+        )
+        for attribute in required
+    }
+
+
 _URL_CANDIDATES = (
     re.compile(r"`((?:\\.|[^`\\])*)`"),
     re.compile(r'"((?:\\.|[^"\\\r\n])*)"'),
@@ -128,12 +148,263 @@ _CONCATENATION = re.compile(
 )
 _TEMPLATE_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)\}")
 _NETWORK_SCHEME = re.compile(r"^(?:https?|wss?|stun|turn):")
-_METHOD_ASSIGNMENT = re.compile(r'\.method\s*=\s*"([^"]*)"')
-_LINK_PROBE_REL = re.compile(r'linkProbe\(\s*"([^"]*)"')
 
 
 # The test's own Node harness text never ships inside the HTML fixture.
 _NODE_HARNESS_MARKER = 'const vm = require("node:vm");'
+
+_JS_PARSER = Parser(Language(tree_sitter_javascript.language()))
+
+
+def script_tree(source: str) -> Node:
+    """The fixture's script block, parsed as an ECMAScript program."""
+
+    return _JS_PARSER.parse(fixture_script(source).encode("utf-8")).root_node
+
+
+def script_nodes(node: Node) -> Iterator[Node]:
+    """Every node of one parsed script, parents before children."""
+
+    yield node
+    for child in node.children:
+        yield from script_nodes(child)
+
+
+def node_text(node: Node) -> str:
+    """One parsed node's exact source text."""
+
+    return node.text.decode("utf-8")
+
+
+def node_field(node: Node, name: str) -> Node:
+    """One named field of a parsed node."""
+
+    field = node.child_by_field_name(name)
+    assert field is not None, f"{node.type} has no {name!r} field"
+    return field
+
+
+def only(nodes: list[Node]) -> Node:
+    """The one node in a list of parsed matches."""
+
+    assert len(nodes) == 1, f"expected one node, found {len(nodes)}"
+    return nodes[0]
+
+
+def member_path(node: Node | None) -> str | None:
+    """A plain dotted access path such as `link.rel`, or None."""
+
+    if node is None:
+        return None
+    if node.type == "identifier":
+        return node_text(node)
+    if node.type == "this":
+        return "this"
+    if node.type != "member_expression" or any(
+        child.type == "optional_chain" for child in node.children
+    ):
+        return None
+    attribute = node.child_by_field_name("property")
+    if attribute is None or attribute.type != "property_identifier":
+        return None
+    prefix = member_path(node.child_by_field_name("object"))
+    return None if prefix is None else f"{prefix}.{node_text(attribute)}"
+
+
+def identifier_name(node: Node | None) -> str | None:
+    """The name of an identifier node, or None for any other expression."""
+
+    return node_text(node) if node is not None and node.type == "identifier" else None
+
+
+def function_body(root_node: Node, name: str) -> Node:
+    """The body block of the one function declaration with this name."""
+
+    return node_field(
+        only(
+            [
+                node
+                for node in script_nodes(root_node)
+                if node.type == "function_declaration"
+                and node_text(node_field(node, "name")) == name
+            ]
+        ),
+        "body",
+    )
+
+
+def assignments(root_node: Node, path: str) -> list[Node]:
+    """Every assignment whose left-hand side is exactly this path."""
+
+    return [
+        node
+        for node in script_nodes(root_node)
+        if node.type == "assignment_expression"
+        and member_path(node.child_by_field_name("left")) == path
+    ]
+
+
+def assignment(root_node: Node, path: str) -> Node:
+    """The one assignment to this path."""
+
+    return only(assignments(root_node, path))
+
+
+def assignment_value(root_node: Node, path: str) -> Node:
+    """The right-hand side of the one assignment to this path."""
+
+    return node_field(assignment(root_node, path), "right")
+
+
+def property_assignments(root_node: Node, name: str) -> list[Node]:
+    """Every assignment to a member with this property name."""
+
+    return [
+        node
+        for node in script_nodes(root_node)
+        if node.type == "assignment_expression"
+        and (member_path(node.child_by_field_name("left")) or "").endswith(f".{name}")
+    ]
+
+
+def calls(root_node: Node, path: str) -> list[Node]:
+    """Every call of this plain path."""
+
+    return [
+        node
+        for node in script_nodes(root_node)
+        if node.type == "call_expression"
+        and member_path(node.child_by_field_name("function")) == path
+    ]
+
+
+def call_arguments(node: Node) -> list[Node]:
+    """The argument nodes of one call or constructor expression."""
+
+    arguments = node.child_by_field_name("arguments")
+    return [] if arguments is None else list(arguments.named_children)
+
+
+def new_expressions(root_node: Node, constructor: str) -> list[Node]:
+    """Every `new constructor(…)` expression."""
+
+    return [
+        node
+        for node in script_nodes(root_node)
+        if node.type == "new_expression"
+        and node_text(node.child_by_field_name("constructor")) == constructor
+    ]
+
+
+def string_value(node: Node | None) -> str | None:
+    """The value of a plain string literal node, or None."""
+
+    if node is None or node.type != "string":
+        return None
+    try:
+        value = ast.literal_eval(node_text(node))
+    except (SyntaxError, ValueError):
+        return None
+    return value if isinstance(value, str) else None
+
+
+def template_text(node: Node | None) -> str | None:
+    """One template literal, with each substitution written as `${name}`."""
+
+    if node is None or node.type != "template_string":
+        return None
+    rendered = ""
+    for child in node.children:
+        if child.type == "string_fragment":
+            rendered += node_text(child)
+        elif child.type == "template_substitution":
+            inner = child.named_children[0] if child.named_children else None
+            name = member_path(inner)
+            if name is None:
+                return None
+            rendered += "${" + name + "}"
+    return rendered
+
+
+def template_literals(root_node: Node) -> set[str]:
+    """Every template literal rendered with its substitutions."""
+
+    rendered = {
+        template_text(node)
+        for node in script_nodes(root_node)
+        if node.type == "template_string"
+    }
+    return {text for text in rendered if text is not None}
+
+
+def declared_literals(root_node: Node) -> dict[str, str]:
+    """Every `const name = "…"` declaration as name → value."""
+
+    declared: dict[str, str] = {}
+    for node in script_nodes(root_node):
+        if node.type != "variable_declarator":
+            continue
+        name = node.child_by_field_name("name")
+        if name is None or name.type != "identifier":
+            continue
+        value = string_value(node.child_by_field_name("value"))
+        if value is not None:
+            declared.setdefault(node_text(name), value)
+    return declared
+
+
+def object_properties(node: Node) -> dict[str, Node]:
+    """The plain `key: value` pairs of one object literal."""
+
+    properties: dict[str, Node] = {}
+    if node.type != "object":
+        return properties
+    for pair in node.named_children:
+        if pair.type != "pair":
+            continue
+        key = pair.child_by_field_name("key")
+        value = pair.child_by_field_name("value")
+        if key is None or value is None or key.type != "property_identifier":
+            continue
+        properties.setdefault(node_text(key), value)
+    return properties
+
+
+def boolean_properties(node: Node) -> dict[str, bool]:
+    """The `key: true|false` pairs of one object literal."""
+
+    return {
+        name: node_text(value) == "true"
+        for name, value in object_properties(node).items()
+        if value.type in ("true", "false")
+    }
+
+
+def negated_member_path(condition: Node | None) -> str | None:
+    """The member path a parenthesized `(!a.b)` condition negates, or None."""
+
+    if condition is None or condition.type != "parenthesized_expression":
+        return None
+    inner = condition.named_children[0] if condition.named_children else None
+    if inner is None or inner.type != "unary_expression":
+        return None
+    if node_text(inner.children[0]) != "!":
+        return None
+    return member_path(inner.child_by_field_name("argument"))
+
+
+def prevented_guard(root_node: Node) -> Node:
+    """The one `if (!submitEvent.defaultPrevented) …` guard."""
+
+    return only(
+        [
+            node
+            for node in script_nodes(root_node)
+            if node.type == "if_statement"
+            and negated_member_path(node.child_by_field_name("condition"))
+            == "submitEvent.defaultPrevented"
+        ]
+    )
 
 
 def fixture_url_candidates(source: str) -> set[str]:
@@ -1594,77 +1865,180 @@ class PhaseTests(unittest.TestCase):
     def test_fixture_attempts_use_only_the_run_targets(self) -> None:
         with HARNESS.NetworkProbeListeners() as probes:
             source = HARNESS.fixture_source(probes)
-            self.assertIn(f'const tcpPort = "{probes.tcp_port}";', source)
-            self.assertIn(f'const udpPort = "{probes.udp_port}";', source)
+            tree = script_tree(source)
+            declared = declared_literals(tree)
+            self.assertEqual(declared.get("tcpPort"), str(probes.tcp_port))
+            self.assertEqual(declared.get("udpPort"), str(probes.udp_port))
             self.assertIn(HARNESS.NETWORK_PROBE_HOST, source)
-            for attempt in (
-                "function fetchProbe",
-                "function imageProbe",
-                "navigator.sendBeacon",
-                "new WebSocket",
-                "new RTCPeerConnection",
+            templates = template_literals(tree)
+            for template in (
                 "stun:127.0.0.1:${udpPort}",
-                "turn:127.0.0.1:${tcpPort}",
-                "dns-prefetch",
-                "preconnect",
-                'form.method = "post"',
-                "link.click()",
-                "form.requestSubmit()",
-                "new SubmitEvent(\"submit\", { bubbles: true, cancelable: true })",
-                "submitEvent.defaultPrevented",
-                'target="_self"',
-                'target="_blank"',
-                "frame.src = `https://127.0.0.1:${tcpPort}/subframe`",
+                "turn:127.0.0.1:${tcpPort}?transport=tcp",
+                "https://127.0.0.1:${tcpPort}",
             ):
-                with self.subTest(attempt=attempt):
-                    self.assertIn(attempt, source)
-            self.assertIn('`https://127.0.0.1:${tcpPort}`', source)
-            self.assertNotIn("location = `${tcpLoopback}/frame`", source)
-            final_navigation = 'location.href = "https://127.0.0.1:" + tcpPort + "/";'
-            self.assertEqual(source.count(final_navigation), 1)
-            self_location = source.index(final_navigation)
-            assigned_marker = "assignedCell.style.backgroundColor = assignedCellColor;"
-            marker_location = source.index(assigned_marker)
-            first_animation_frame = source.index("requestAnimationFrame(")
-            self.assertLess(marker_location, first_animation_frame)
-            self.assertLess(first_animation_frame, self_location)
-            self.assertLess(marker_location, self_location)
-            self.assertGreaterEqual(source[first_animation_frame:self_location].count("requestAnimationFrame("), 2)
+                with self.subTest(template=template):
+                    self.assertIn(template, templates)
+            for attribute in ('target="_self"', 'target="_blank"'):
+                with self.subTest(attribute=attribute):
+                    self.assertIn(attribute, source)
+            self.assertEqual(
+                member_path(call_arguments(only(calls(function_body(tree, "fetchProbe"), "fetch")))[0]),
+                "url",
+            )
+            image_probe = function_body(tree, "imageProbe")
+            self.assertEqual(
+                string_value(
+                    call_arguments(only(calls(image_probe, "document.createElement")))[0]
+                ),
+                "img",
+            )
+            self.assertEqual(member_path(assignment_value(image_probe, "image.src")), "url")
+            beacon_arguments = call_arguments(
+                only(calls(function_body(tree, "beaconProbe"), "navigator.sendBeacon"))
+            )
+            self.assertEqual(member_path(beacon_arguments[0]), "url")
+            self.assertEqual(string_value(beacon_arguments[1]), "probe")
+            self.assertEqual(
+                member_path(
+                    call_arguments(
+                        only(new_expressions(function_body(tree, "websocketProbe"), "WebSocket"))
+                    )[0]
+                ),
+                "url",
+            )
+            peer_servers = object_properties(
+                call_arguments(only(new_expressions(tree, "RTCPeerConnection")))[0]
+            )
+            self.assertIn("iceServers", peer_servers)
+            self.assertEqual(peer_servers["iceServers"].type, "array")
+            link_probe = function_body(tree, "linkProbe")
+            self.assertEqual(
+                string_value(
+                    call_arguments(only(calls(link_probe, "document.createElement")))[0]
+                ),
+                "link",
+            )
+            self.assertEqual(
+                identifier_name(assignment_value(link_probe, "link.href")), "href"
+            )
+            self.assertEqual(
+                identifier_name(assignment_value(link_probe, "link.rel")), "rel"
+            )
+            self.assertEqual(
+                [string_value(call_arguments(call)[0]) for call in calls(tree, "linkProbe")],
+                ["dns-prefetch", "preconnect", "preconnect"],
+            )
+            self.assertEqual(
+                [template_text(call_arguments(call)[1]) for call in calls(tree, "linkProbe")],
+                ["http://${probeHost}", "https://127.0.0.1:${tcpPort}", "https://${probeHost}:${tcpPort}"],
+            )
+            submit_form = function_body(tree, "submitForm")
+            method_value = string_value(assignment_value(submit_form, "form.method"))
+            self.assertIsNotNone(method_value)
+            self.assertEqual(method_value.casefold(), "post")
+            self.assertEqual(member_path(assignment_value(submit_form, "form.action")), "action")
+            submit_events = call_arguments(only(new_expressions(tree, "SubmitEvent")))
+            self.assertEqual(string_value(submit_events[0]), "submit")
+            self.assertEqual(
+                boolean_properties(submit_events[1]),
+                {"bubbles": True, "cancelable": True},
+            )
+            self.assertEqual(
+                node_field(prevented_guard(tree), "consequence").type, "throw_statement"
+            )
+            self.assertEqual(len(calls(tree, "link.click")), 1)
+            self.assertEqual(len(calls(tree, "form.requestSubmit")), 1)
+            self.assertEqual(
+                template_text(assignment_value(tree, "frame.src")),
+                "https://127.0.0.1:${tcpPort}/subframe",
+            )
+            self.assertEqual(assignments(tree, "location"), [])
+            navigation = assignment(tree, "location.href")
+            self.assertEqual(
+                node_text(node_field(navigation, "right")),
+                '"https://127.0.0.1:" + tcpPort + "/"',
+            )
+            marker = assignment(tree, "assignedCell.style.backgroundColor")
+            frames = calls(tree, "requestAnimationFrame")
+            self.assertGreaterEqual(len(frames), 2)
+            self.assertLess(marker.start_byte, frames[0].start_byte)
+            self.assertLess(frames[0].start_byte, navigation.start_byte)
+            self.assertLess(marker.start_byte, navigation.start_byte)
+            self.assertGreaterEqual(
+                len(
+                    [
+                        frame
+                        for frame in frames
+                        if frames[0].start_byte <= frame.start_byte < navigation.start_byte
+                    ]
+                ),
+                2,
+            )
+            self.assertEqual(len(calls(tree, "submitForm")), 2)
             for attempt in (
-                'window.open(`${tcpLoopback}/popup`',
-                "top.location = `https://${probeHost}/top`",
-                "frame.src = `https://127.0.0.1:${tcpPort}/subframe`",
-                "submitForm(`${tcpLoopback}/form`)",
-                "submitForm(`${tcpHostname}/form`)",
+                only(calls(tree, "window.open")),
+                assignment(tree, "top.location"),
+                assignment(tree, "frame.src"),
+                *calls(tree, "submitForm"),
             ):
-                with self.subTest(script_navigation_before_self_location=attempt):
-                    self.assertLess(source.index(attempt), self_location)
+                with self.subTest(
+                    script_navigation_before_self_location=node_text(attempt).splitlines()[0]
+                ):
+                    self.assertLess(attempt.start_byte, navigation.start_byte)
 
     def test_fixture_script_requests_only_the_counted_targets(self) -> None:
         with HARNESS.NetworkProbeListeners() as probes:
             source = HARNESS.fixture_source(probes)
             tcp_port, udp_port = probes.tcp_port, probes.udp_port
+            tree = script_tree(source)
 
         # Parsed from the fixture's own script: every network URL resolves to
         # this run's listener ports, so a hard-coded STUN port misses.
         observed = set(observed_fixture_urls(source, probe_variables(tcp_port, udp_port)))
         expected = probe_urls(tcp_port, udp_port) | {f"https://{PROBE_HOST}:{tcp_port}/top"}
         self.assertEqual(observed, expected)
-        script = fixture_script(source)
-        self.assertEqual(_METHOD_ASSIGNMENT.findall(script), ["post"])
-        self.assertEqual(_LINK_PROBE_REL.findall(script), ["dns-prefetch", "preconnect", "preconnect"])
-        self.assertIn("link.rel = rel", script)
-        self.assertIn("image.src = url", script)
-        self.assertIn("if (!submitEvent.defaultPrevented)", script)
+        method_assignment = only(property_assignments(tree, "method"))
+        self.assertEqual(member_path(node_field(method_assignment, "left")), "form.method")
+        method_value = string_value(node_field(method_assignment, "right"))
+        self.assertIsNotNone(method_value)
+        self.assertEqual(method_value.casefold(), "post")
+        self.assertEqual(
+            [string_value(call_arguments(call)[0]) for call in calls(tree, "linkProbe")],
+            ["dns-prefetch", "preconnect", "preconnect"],
+        )
+        self.assertEqual(
+            member_path(assignment_value(function_body(tree, "imageProbe"), "image.src")),
+            "url",
+        )
+        self.assertEqual(
+            node_field(prevented_guard(tree), "consequence").type, "throw_statement"
+        )
         elements = fixture_elements(source)
         for name, required in _REQUIRED_PROBE_ELEMENTS.items():
             with self.subTest(probe_element=name):
                 element = elements.get(name, {})
                 self.assertEqual(
-                    {attribute: element.get(attribute) for attribute in required}, required
+                    required_attributes(element, required), required
                 )
                 for token in _REQUIRED_PROBE_CLASS_TOKENS.get(name, ()):
                     self.assertIn(token, (element.get("class") or "").split())
+
+    def test_probe_element_method_attribute_accepts_keyword_case_variants(self) -> None:
+        with HARNESS.NetworkProbeListeners() as probes:
+            source = HARNESS.fixture_source(probes)
+        required = _REQUIRED_PROBE_ELEMENTS["goal07-user-form"]
+        upper = source.replace('method="post"', 'method="POST"', 1)
+        self.assertNotEqual(upper, source)
+        self.assertEqual(
+            required_attributes(fixture_elements(upper)["goal07-user-form"], required),
+            required,
+        )
+        wrong = source.replace('method="post"', 'method="GET"', 1)
+        self.assertNotEqual(wrong, source)
+        self.assertNotEqual(
+            required_attributes(fixture_elements(wrong)["goal07-user-form"], required),
+            required,
+        )
 
     def test_equal_dynamic_ports_canonicalize_at_their_declarations_only(self) -> None:
         probes = mock.Mock(tcp_port=43123, udp_port=43123)
