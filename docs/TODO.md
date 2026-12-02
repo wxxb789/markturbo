@@ -286,20 +286,44 @@
   `<svg/><script>const tag = /<link>/;</script>` as a byte-equality test. See
   [goal-23-architecture-findings.md](design/goal-23-architecture-findings.md) A26.
 
-## Goal 23 open items (pending owner decision, 2026-12-02)
+## Goal 23 status (2026-12-03)
 
-Status of the A-items:
+### A-items
 
-- Merged: every item except A9, A26 and the A17 finish.
-- Deferred by owner decision: A9 (the atomic `settings.toml` write; see above) and A26 (held; see above).
-- Open: A17. The rest of it is listed below.
+- **Merged:** every A-item except A9 and A26.
+  - A17's final step, `ExchangeError` carrying `ModelCallError`, landed in #113.
+- **Deferred by owner decision:** A9, the atomic `settings.toml` write, and A26, held for lol_html ≥ 3.0.4. Both are
+  described above.
 
-**Archiving.** Goal 23 stays open and is not archived until both are true:
+### Done when 4
 
-- every item below is fixed, or the owner accepts it as a residual;
-- the owner decides on Done when 4.
+The owner restated it (decision A1, 2026-12-02) as coupling and size measures instead of "−10% production lines".
+`mt.py arch-metrics` on `2dc01fd` reports:
 
-**Native acceptance.** `mt.py accept all --keep-going` ran on the release build of `c6cf445`, with
+| Field | Value |
+|---|---|
+| `oversized_files` (state/ui files over 1500 production lines) | none |
+| `state_to_ui_refs` (`crate::ui::` from `state`, except `motion`) | none |
+| `test_only_features` | `test-support`, `test-vault` |
+| `total_production_rust_lines` (information only) | 61,177 |
+
+Cross-slice field access between `state/` slice modules is down to 0. The only exceptions are fields that `state.rs`
+shares, such as `language` (#115).
+
+### Done when 5
+
+No real-clock `app.wait(duration)` remains (#116). All 47 remaining calls advance a manual clock.
+
+### Archiving
+
+Goal 23 is archived after:
+
+- this list holds only accepted residuals;
+- `mt.py accept all` has run on a release build that contains wave 5.
+
+### Native acceptance
+
+`mt.py accept all --keep-going` ran on the release build of `c6cf445`, with
 `--expect-exe-sha256 1eddd77b8bc92a9bca58ad600f01dbb7b0421211846a8e2d03db64d52c0157dc`. It ran in an RDP session with
 `rdpclipcdv` paused for the run. The goals ran in the order 06, 02, 07, 03. Without `--keep-going`, the goal-07
 failure would have skipped goal-03.
@@ -318,47 +342,17 @@ An earlier run on `263dcf2` failed goal-02 with `RECOVERY_RECORD_EXCEEDED_10_SEC
 regression from #104: continuous edits postponed the oldest-edit checkpoint deadline, and #104 also replaced the test
 that guarded it with a weaker one. #111 restored the rule and the test.
 
-- [ ] **Recovery deadline app test (PR #111 P3).** `tests/untitled_recovery.rs` checks at about 1.1 s and about
-  3.1 s, not at the last tick before the idle deadline and the first tick after it. The schedule tests already pin
-  the exact deadline. Check those two ticks as well.
+### Accepted residuals (conductor dispositions)
 
-- [ ] **Done when 4, production lines −10%: fails.**
-  - Counting rule: the physical lines of every `.rs` file under `crates/*/src`, minus items marked
-    `#[cfg(test)]` or `#[cfg(any(.., test, ..))]` and files under such a `mod`. Items are found with tree-sitter-rust.
-    The counting script is kept with the Goal 23 audit outside the repository, so the numbers cannot be
-    recomputed from a clean checkout yet. Checking in a counting command is part of this decision.
-  - Results on `263dcf2`:
-    - against the `5939c2d` snapshot, Rust production lines went from 58,507 to 62,477 (+6.79%), so the
-      52,656 target is not met;
-    - against `465a797`, the last commit before Goal 23 code, they went from 60,600 to 62,477 (+3.10%).
-  - The owner chooses one: restate the target as a coupling or size measure, rebaseline it, or fund a reduction
-    wave.
-- [ ] **Done when 5: two `app.wait(duration)` calls still sleep on the real clock.**
-  - The two calls:
-    - `ui/document.rs:978`, which waits for DirectWrite font registration;
-    - `ui/settings.rs:1833`, which waits out the Undo hold. That test starts `Headless::start` without a manual
-      clock.
-  - The other 47 of the 49 remaining calls run under a manual clock, where `wait()` advances it, so they are
-    deterministic.
-  - Fix:
-    - `document.rs:978`: the pinned nsh-engine registers root fonts before the first render, and the probe already
-      waits for that render. Check whether this wait can simply be deleted before giving it a replacement.
-    - `settings.rs:1833`: move it to a manual clock or a marker wait.
-- [ ] **Cross-slice access to the Context slice's fields.** Goal 23's failure control forbids one slice reaching into
-  another slice's fields. Current exceptions:
-  - `state/review.rs` writes `context_open` when a Review starts, without calling `close_context()`;
-  - `state/layer.rs`, `view.rs` and `workspace.rs` read `context_open`;
-  - `state/review.rs` and `state/manifest.rs` read `context_resolved` and `context_selected`.
+- [ ] **`settle()` load-order revert (PR #113).** No deterministic test catches a revert of the
+  `finished`-before-`reported` load order. Evidence: a 200/200 stress run with 16 threads.
+- [ ] **Shared `settings.toml` in one state test (PR #115).** `state/tests/recovery.rs` reads the process-shared
+  `settings.toml`, so it can race under multi-threaded `cargo test`. Nextest isolates processes, so CI is
+  unaffected.
+- [ ] **`arch-metrics` edge cases (PR #114 round 3).** Each of the following is a known gap in the tool:
+  - a test-only `match` arm inside a function is only partly excluded;
+  - a `#[cfg(test)] mod x;` inside an inline module can exclude a production file with the same name;
+  - a `test-*` feature that a production dependency enables through `features = [...]` is still derived as
+    test-only.
 
-  Fix: route the write through `close_context()` and the reads through Context accessors. Then sweep every other
-  slice's fields with the same check.
-- [ ] **A17 finish:** `model/transport.rs` `ExchangeError` still declares the six delivery failures that
-  `ModelCallError` now owns. Make `ExchangeError` wrap `ModelCallError` and keep only `MalformedResponse` as its own
-  variant (PR #108 review, P3).
-- [ ] **Loopback fake, two PR #109 P3 findings:**
-  - `settle()` returns success when the accept loop already finished without acknowledging the drain epoch;
-  - `Hold` reports any socket error other than a timeout as `ClientClosed`. Only EOF or a reset should count.
-- [ ] **Deleted-file Keep mine, two PR #107 P3 findings:**
-  - the process-global one-shot hook `test_vault::on_keep_mine_probe` could race if `state/tests/guard.rs` runs in a
-    single test process;
-  - the FIFO test does not cover the window between the check and the open.
+  None of these occurs in the repository today.

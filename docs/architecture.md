@@ -25,15 +25,7 @@ Goal 23 organized the app by feature slice. Each slice keeps its state, UI, copy
 
 **Shape of a slice.** A slice owns its own state module under `state/`, its own UI module or modules under `ui/`, and its own tests in `state/tests/<slice>.rs` or the UI module's `#[cfg(test)]` block. The module headers own the details; this table is the index.
 
-**How slices reach each other.** A slice should use another slice only through that slice's `AppState` methods, never through its fields. `state` reaches into `ui` only for the `ui::motion` timing tokens.
-
-**Known exceptions.** Some code still reaches into the Context slice's fields directly:
-
-- `state/review.rs` writes `context_open`.
-- `state/layer.rs`, `view.rs` and `workspace.rs` read `context_open`.
-- `state/review.rs` and `manifest.rs` read `context_resolved` and `context_selected`.
-
-`docs/TODO.md` tracks this as a Goal 23 open item.
+**How slices reach each other.** A slice uses another slice only through that slice's `AppState` methods, never through its fields. The exception is a field that `state.rs` shares across slices, such as `language`. `state` reaches into `ui` only for the `ui::motion` timing tokens. `mt.py arch-metrics` checks the size and `state → ui` rules.
 
 | Slice | State | UI | What the slice owns |
 |---|---|---|---|
