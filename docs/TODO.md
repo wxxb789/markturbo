@@ -307,8 +307,11 @@ The owner restated it (decision A1, 2026-12-02) as coupling and size measures in
 | `test_only_features` | `test-support`, `test-vault` |
 | `total_production_rust_lines` (information only) | 61,177 |
 
-Cross-slice field access between `state/` slice modules is down to 0. The only exceptions are fields that `state.rs`
-shares, such as `language` (#115).
+Cross-slice field access between `state/` slice modules is now 0 (#115), apart from two exempt kinds of access:
+
+- **Fields that `state.rs` shares**, such as `language`.
+- **The per-tab `TabSession` record.** Tabs owns this record, and each slice keeps its own part of it. A slice
+  writes only its own part, and only through `update_tab_session`: for example, Revision writes `session.revision`.
 
 ### Done when 5
 
@@ -319,7 +322,10 @@ No real-clock `app.wait(duration)` remains (#116). All 47 remaining calls advanc
 Goal 23 is archived after:
 
 - this list holds only accepted residuals;
-- `mt.py accept all` has run on a release build that contains wave 5.
+- `mt.py accept all` has run on a release build that contains wave 5;
+- that run shows no regression against the baseline below: goal-06, goal-02 and goal-03 PASS.
+
+goal-07's WebView2 popup is out of Goal 23's scope.
 
 ### Native acceptance
 
@@ -353,6 +359,8 @@ that guarded it with a weaker one. #111 restored the rule and the test.
   - a test-only `match` arm inside a function is only partly excluded;
   - a `#[cfg(test)] mod x;` inside an inline module can exclude a production file with the same name;
   - a `test-*` feature that a production dependency enables through `features = [...]` is still derived as
-    test-only.
+    test-only;
+  - files named `test_support*` are excluded by name, without checking their `cfg`. A production file with that
+    name would escape the 1500-line check.
 
   None of these occurs in the repository today.
