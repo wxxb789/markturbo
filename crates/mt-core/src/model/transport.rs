@@ -9,7 +9,7 @@ use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, ModelIden, ServiceTarget};
 use smol::stream::StreamExt as _;
 
-use super::{EndpointIdentity, EndpointLocation, ModelConfig, Provider};
+use super::{EndpointIdentity, EndpointLocation, ModelCallError, ModelConfig, Provider};
 
 pub(crate) fn provider_adapter(provider: Provider) -> AdapterKind {
     match provider {
@@ -176,13 +176,15 @@ pub(crate) struct ExchangeResponse {
 #[cfg(feature = "model-transport")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExchangeError {
-    Cancelled,
-    Timeout,
-    TransportUnavailable,
-    RequestFailed { hint: &'static str },
-    MissingResponseText,
-    ResponseTooLarge { byte_size: usize, limit: usize },
+    Call(ModelCallError),
     MalformedResponse,
+}
+
+#[cfg(feature = "model-transport")]
+impl From<ModelCallError> for ExchangeError {
+    fn from(error: ModelCallError) -> Self {
+        Self::Call(error)
+    }
 }
 
 #[cfg(feature = "model-transport")]
@@ -271,12 +273,13 @@ impl PreparedModel {
         let model_name = response.provider_model_iden.model_name.to_string();
         let text = response
             .into_first_text()
-            .ok_or(ExchangeError::MissingResponseText)?;
+            .ok_or(ModelCallError::MissingResponseText)?;
         if text.len() > response_byte_limit {
-            return Err(ExchangeError::ResponseTooLarge {
+            return Err(ModelCallError::ResponseTooLarge {
                 byte_size: text.len(),
                 limit: response_byte_limit,
-            });
+            }
+            .into());
         }
         Ok(ExchangeResponse { text, model_name })
     }
@@ -290,19 +293,21 @@ impl PreparedModel {
         response_byte_limit: usize,
     ) -> Result<ExchangeResponse, ExchangeError> {
         if cancelled.load(Ordering::Acquire) {
-            return Err(ExchangeError::Cancelled);
+            return Err(ModelCallError::Cancelled.into());
         }
         let future = self
             .client
             .exec_chat_stream(self.target.clone(), request, Some(&options));
         let result = runtime()
-            .map_err(|_| ExchangeError::TransportUnavailable)?
+            .map_err(|_| ModelCallError::TransportUnavailable)?
             .block_on(async {
                 tokio::time::timeout(timeout, async {
                     let response = tokio::select! {
                         biased;
-                        _ = wait_for_cancel(cancelled) => return Err(ExchangeError::Cancelled),
-                        response = future => response.map_err(|error| ExchangeError::RequestFailed {
+                        _ = wait_for_cancel(cancelled) => {
+                            return Err(ModelCallError::Cancelled.into());
+                        }
+                        response = future => response.map_err(|error| ModelCallError::RequestFailed {
                             hint: request_failure_hint(&error),
                         })?,
                     };
@@ -313,31 +318,33 @@ impl PreparedModel {
                         let event = tokio::select! {
                             value = stream.next() => value,
                             _ = wait_for_cancel(cancelled) => {
-                                return Err(ExchangeError::Cancelled);
+                                return Err(ModelCallError::Cancelled.into());
                             }
                         };
                         match event {
                             Some(Ok(ChatStreamEvent::Start)) => {}
                             Some(Ok(ChatStreamEvent::Chunk(StreamChunk { content }))) => {
                                 let next_len = text.len().checked_add(content.len()).ok_or(
-                                    ExchangeError::ResponseTooLarge {
+                                    ModelCallError::ResponseTooLarge {
                                         byte_size: usize::MAX,
                                         limit: response_byte_limit,
                                     },
                                 )?;
                                 if next_len > response_byte_limit {
-                                    return Err(ExchangeError::ResponseTooLarge {
+                                    return Err(ModelCallError::ResponseTooLarge {
                                         byte_size: next_len,
                                         limit: response_byte_limit,
-                                    });
+                                    }
+                                    .into());
                                 }
                                 text.push_str(&content);
                             }
                             Some(Ok(ChatStreamEvent::End(_))) => break,
                             None => {
-                                return Err(ExchangeError::RequestFailed {
+                                return Err(ModelCallError::RequestFailed {
                                     hint: "the streaming response ended before completion",
-                                });
+                                }
+                                .into());
                             }
                             Some(Ok(ChatStreamEvent::ReasoningChunk(_)))
                             | Some(Ok(ChatStreamEvent::ThoughtSignatureChunk(_))) => {}
@@ -345,14 +352,15 @@ impl PreparedModel {
                                 return Err(ExchangeError::MalformedResponse);
                             }
                             Some(Err(error)) => {
-                                return Err(ExchangeError::RequestFailed {
+                                return Err(ModelCallError::RequestFailed {
                                     hint: request_failure_hint(&error),
-                                });
+                                }
+                                .into());
                             }
                         }
                     }
                     if text.is_empty() {
-                        return Err(ExchangeError::MissingResponseText);
+                        return Err(ModelCallError::MissingResponseText.into());
                     }
                     Ok(ExchangeResponse { text, model_name })
                 })
@@ -360,7 +368,7 @@ impl PreparedModel {
             });
         match result {
             Ok(response) => response,
-            Err(_) => Err(ExchangeError::Timeout),
+            Err(_) => Err(ModelCallError::Timeout.into()),
         }
     }
 }
@@ -376,26 +384,26 @@ where
     Fut: Future<Output = genai::Result<ChatResponse>>,
 {
     if cancelled.load(Ordering::Acquire) {
-        return Err(ExchangeError::Cancelled);
+        return Err(ModelCallError::Cancelled.into());
     }
     let result = runtime()
-        .map_err(|_| ExchangeError::TransportUnavailable)?
+        .map_err(|_| ModelCallError::TransportUnavailable)?
         .block_on(async {
             let future = make_future();
             tokio::time::timeout(timeout, async {
                 tokio::select! {
                     biased;
-                    _ = wait_for_cancel(cancelled) => Err(ExchangeError::Cancelled),
-                    response = future => response.map_err(|error| ExchangeError::RequestFailed {
+                    _ = wait_for_cancel(cancelled) => Err(ModelCallError::Cancelled.into()),
+                    response = future => response.map_err(|error| ModelCallError::RequestFailed {
                         hint: request_failure_hint(&error),
-                    }),
+                    }.into()),
                 }
             })
             .await
         });
     match result {
         Ok(response) => response,
-        Err(_) => Err(ExchangeError::Timeout),
+        Err(_) => Err(ModelCallError::Timeout.into()),
     }
 }
 
@@ -413,7 +421,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use super::{ExchangeError, await_chat};
+    use super::{ExchangeError, ModelCallError, await_chat};
 
     #[test]
     fn a_pre_cancelled_exchange_never_builds_the_request_future() {
@@ -428,7 +436,10 @@ mod tests {
                 &cancelled,
                 Duration::from_secs(5),
             );
-            assert!(matches!(result, Err(ExchangeError::Cancelled)));
+            assert!(matches!(
+                result,
+                Err(ExchangeError::Call(ModelCallError::Cancelled))
+            ));
             assert_eq!(
                 futures_built.load(Ordering::Acquire),
                 0,
