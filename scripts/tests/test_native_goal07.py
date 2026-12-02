@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import ctypes
 import json
 import re
@@ -319,16 +318,124 @@ def new_expressions(root_node: Node, constructor: str) -> list[Node]:
     ]
 
 
+# JavaScript's escape sequences, as the ECMAScript grammar defines them: the
+# simple escapes, `\xXX`, `\uXXXX`, `\u{…}`, the annex-B octal and identity
+# escapes, and a line continuation. Python's `ast.literal_eval` decodes a
+# different language: it rejects `\u{…}` and reads `\q` as two characters.
+_JS_SIMPLE_ESCAPES = {
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+}
+_JS_LINE_TERMINATORS = "\n\r\u2028\u2029"
+_HEX_DIGITS = "0123456789abcdefABCDEF"
+_OCTAL_DIGITS = "01234567"
+
+
+def js_text_from_code_units(code_units: list[int]) -> str:
+    """One UTF-16 code unit sequence as text, a surrogate pair joined the way
+    JavaScript joins it, so `\\uD83D\\uDE00` and `\\u{1F600}` name one string."""
+
+    text: list[str] = []
+    index = 0
+    while index < len(code_units):
+        unit = code_units[index]
+        following = code_units[index + 1] if index + 1 < len(code_units) else None
+        if 0xD800 <= unit <= 0xDBFF and following is not None and 0xDC00 <= following <= 0xDFFF:
+            text.append(chr(0x10000 + ((unit - 0xD800) << 10) + (following - 0xDC00)))
+            index += 2
+            continue
+        text.append(chr(unit))
+        index += 1
+    return "".join(text)
+
+
+def js_string_value(text: str) -> str | None:
+    """One JavaScript string literal's decoded value, or None when the text is
+    not a decodable string literal."""
+
+    if len(text) < 2 or text[0] not in ("'", '"') or text[-1] != text[0]:
+        return None
+    code_units: list[int] = []
+    index = 1
+    end = len(text) - 1
+    while index < end:
+        character = text[index]
+        index += 1
+        if character != "\\":
+            code_units.append(ord(character))
+            continue
+        if index >= end:
+            # A trailing backslash escapes the closing quote, not a character.
+            return None
+        escape = text[index]
+        index += 1
+        if escape in _JS_SIMPLE_ESCAPES:
+            code_units.append(ord(_JS_SIMPLE_ESCAPES[escape]))
+        elif escape == "\r":
+            if text[index] == "\n":
+                index += 1
+        elif escape in _JS_LINE_TERMINATORS:
+            continue
+        elif escape in _OCTAL_DIGITS:
+            # `\0` is NUL; longer runs are the annex-B octal escape, which
+            # stops before it would exceed one byte.
+            octal = escape
+            while (
+                len(octal) < 3
+                and text[index] in _OCTAL_DIGITS
+                and int(octal + text[index], 8) <= 0xFF
+            ):
+                octal += text[index]
+                index += 1
+            code_units.append(int(octal, 8))
+        elif escape in "89":
+            # Annex B reads a lone `\8`/`\9` as the digit itself.
+            code_units.append(ord(escape))
+        elif escape == "x":
+            digits = text[index : index + 2]
+            if len(digits) != 2 or any(digit not in _HEX_DIGITS for digit in digits):
+                return None
+            code_units.append(int(digits, 16))
+            index += 2
+        elif escape == "u":
+            if text[index] == "{":
+                closing = text.find("}", index, end)
+                digits = "" if closing < 0 else text[index + 1 : closing]
+                if (
+                    closing < 0
+                    or not digits
+                    or any(digit not in _HEX_DIGITS for digit in digits)
+                    or int(digits, 16) > 0x10FFFF
+                ):
+                    return None
+                code_units.append(int(digits, 16))
+                index = closing + 1
+            else:
+                digits = text[index : index + 4]
+                if len(digits) != 4 or any(digit not in _HEX_DIGITS for digit in digits):
+                    return None
+                code_units.append(int(digits, 16))
+                index += 4
+        else:
+            # A NonEscapeCharacter: `\q` is `q`.
+            code_units.append(ord(escape))
+    return js_text_from_code_units(code_units)
+
+
 def string_value(node: Node | None) -> str | None:
-    """The value of a plain string literal node, or None."""
+    """The value of a plain string literal node, or None for any other node or
+    an undecodable literal."""
 
     if node is None or node.type != "string":
         return None
-    try:
-        value = ast.literal_eval(node_text(node))
-    except (SyntaxError, ValueError):
-        return None
-    return value if isinstance(value, str) else None
+    return js_string_value(node_text(node))
 
 
 def template_text(node: Node | None) -> str | None:
@@ -379,12 +486,20 @@ def declared_literals(root_node: Node) -> dict[str, str]:
 def object_key_text(key: Node) -> str | None:
     """One object-literal key as JavaScript names it: a string's decoded value,
     an identifier's text, or a number's canonical decimal form, so `1`, `1.0`
-    and `0x1` are the one key JavaScript makes them."""
+    and `0x1` are the one key JavaScript makes them.
+
+    A string key is decoded with JavaScript's escapes; one this decoder refuses
+    fails the check rather than being dropped, since JavaScript still names a
+    checked property with it.
+    """
 
     if key.type == "property_identifier":
         return node_text(key)
     if key.type == "string":
-        return string_value(key)
+        value = string_value(key)
+        if value is None:
+            raise AssertionError(f"undecodable object-literal key {node_text(key)!r}")
+        return value
     if key.type != "number":
         return None
     text = node_text(key)
@@ -577,7 +692,8 @@ def observed_fixture_urls(source: str, variables: dict[str, str]) -> list[str]:
 
     The script's templates and declarations are resolved from the parsed HTML
     against the counted ports, so a URL that escapes them is observed as the
-    URL it is, not as the spelling of a substring check.
+    URL it is, not as the spelling of a substring check. A plain string stays
+    literal: its own `${…}` is requested text, and its URL is checked whole.
     """
 
     declarations = fixture_declarations(source)
@@ -591,7 +707,12 @@ def observed_fixture_urls(source: str, variables: dict[str, str]) -> list[str]:
     contacts: set[str] = set()
     for candidate, interpolates in fixture_url_candidates(source):
         resolved = _interpolate(candidate, values) if interpolates else candidate
-        if "${" in resolved or not _NETWORK_SCHEME.match(resolved):
+        if interpolates and "${" in resolved:
+            # A template reference this run's variables do not resolve: the
+            # request is unknowable, and the counted target it replaces is
+            # observed as missing.
+            continue
+        if not _NETWORK_SCHEME.match(resolved):
             continue
         scheme, _, rest = resolved.partition(":")
         if scheme in {"stun", "turn"}:
@@ -2167,6 +2288,19 @@ class PhaseTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.assertEqual(boolean_properties(submit_events[1]), _SUBMIT_EVENT_PROPERTIES)
 
+    def test_an_escaped_duplicate_submit_event_key_fails_the_flag_check(self) -> None:
+        mutated = self.mutated_fixture(
+            (
+                'new SubmitEvent("submit", { bubbles: true, cancelable: true })',
+                'new SubmitEvent("submit", { bubbles: true, cancelable: true, "\\u{63}ancelable": false })',
+            )
+        )
+        submit_events = call_arguments(only(new_expressions(script_tree(mutated), "SubmitEvent")))
+
+        # JavaScript decodes `\u{63}` to `c`, so this pair rewrites `cancelable`.
+        with self.assertRaises(AssertionError):
+            self.assertEqual(boolean_properties(submit_events[1]), _SUBMIT_EVENT_PROPERTIES)
+
     def test_each_other_navigation_target_change_fails_the_target_check(self) -> None:
         for replacements in (
             (
@@ -2214,13 +2348,16 @@ class PhaseTests(unittest.TestCase):
             )
 
     def test_url_observation_does_not_interpolate_plain_strings(self) -> None:
-        for replacement, lost_templates in (
+        for replacement, lost_templates, literal_contacts in (
             (
                 (
                     "top.location = `https://${probeHost}/top`",
                     'top.location = "https://${probeHost}/top"',
                 ),
                 ("https://{PROBE_HOST}:{port}/top",),
+                # The literal is a URL of its own, its host text lowercased
+                # by the parser it can no longer resolve.
+                ("https://${probehost}/top",),
             ),
             (
                 (
@@ -2228,6 +2365,7 @@ class PhaseTests(unittest.TestCase):
                     'window.open("${tcpLoopback}/popup"',
                 ),
                 ("http://127.0.0.1:{port}/popup",),
+                (),
             ),
             (
                 (
@@ -2243,6 +2381,7 @@ class PhaseTests(unittest.TestCase):
                     "http://127.0.0.1:{port}/form",
                     "http://127.0.0.1:{port}/user-form",
                 ),
+                (),
             ),
         ):
             with self.subTest(replacement=replacement):
@@ -2258,15 +2397,45 @@ class PhaseTests(unittest.TestCase):
                     tcp_port, udp_port = probes.tcp_port, probes.udp_port
 
                 # The whole set still resolves, minus exactly what the plain
-                # string can no longer interpolate.
+                # string can no longer interpolate, plus the literal contacts
+                # it spells instead.
                 expected = (
-                    probe_urls(tcp_port, udp_port)
-                    | {f"https://{PROBE_HOST}:{tcp_port}/top"}
-                ) - {
-                    template.format(PROBE_HOST=PROBE_HOST, port=tcp_port)
-                    for template in lost_templates
-                }
+                    (
+                        probe_urls(tcp_port, udp_port)
+                        | {f"https://{PROBE_HOST}:{tcp_port}/top"}
+                    )
+                    - {
+                        template.format(PROBE_HOST=PROBE_HOST, port=tcp_port)
+                        for template in lost_templates
+                    }
+                    | set(literal_contacts)
+                )
                 self.assertEqual(observed, expected)
+
+    def test_a_literal_url_spelling_an_interpolation_is_observed_in_full(self) -> None:
+        with HARNESS.NetworkProbeListeners() as probes:
+            source = HARNESS.fixture_source(probes)
+            replacement = (
+                'fetch(url, { mode: "no-cors" }).catch(() => {});',
+                'fetch("http://127.0.0.1:49100/${tcpPort}").catch(() => {}); '
+                'fetch(url, { mode: "no-cors" }).catch(() => {});',
+            )
+            self.assertIn(replacement[0], source)
+            mutated = source.replace(*replacement, 1)
+            tcp_port, udp_port = probes.tcp_port, probes.udp_port
+            observed = set(
+                observed_fixture_urls(mutated, probe_variables(tcp_port, udp_port))
+            )
+
+        # The added plain string does not interpolate, and the browser still
+        # requests it literally: 127.0.0.1:49100. Observed whole, it is one
+        # uncounted target, so the counted set no longer matches.
+        expected = (
+            probe_urls(tcp_port, udp_port)
+            | {f"https://{PROBE_HOST}:{tcp_port}/top"}
+            | {"http://127.0.0.1:49100/${tcpPort}"}
+        )
+        self.assertEqual(observed, expected)
 
     def test_object_keys_normalize_strings_and_numbers_like_javascript(self) -> None:
         literal = only(
@@ -2286,6 +2455,46 @@ class PhaseTests(unittest.TestCase):
             },
             {"1": '"c"', "16": '"d"'},
         )
+
+    def test_javascript_string_escapes_decode_as_javascript_decodes_them(self) -> None:
+        for text, value in (
+            ('"plain"', "plain"),
+            ("'single'", "single"),
+            (r'"\u0041\u{42}\x43"', "ABC"),
+            (r'"\u{1F600}"', "\U0001F600"),
+            # One string: the pair and the braced code point name it alike.
+            (r'"\uD83D\uDE00"', "\U0001F600"),
+            (r'"\u{d800}"', "\ud800"),
+            (r'"\n\t\b\v\f\r\0"', "\n\t\b\v\f\r\0"),
+            # `\q` is `q` in JavaScript; Python's own decoder reads `\q` as
+            # two characters and rejects `\u{…}` outright.
+            (r'"\q\a"', "qa"),
+            (r'"\101\377"', "A\u00ff"),
+            ('"line\\\ncontinuation"', "linecontinuation"),
+            ('"unterminated', None),
+            (r'"trailing\"', None),
+            (r'"\x4"', None),
+            (r'"\u12"', None),
+            (r'"\u{}"', None),
+            (r'"\u{110000}"', None),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(js_string_value(text), value)
+
+    def test_an_undecodable_string_key_fails_instead_of_being_skipped(self) -> None:
+        for key in (r'"\u{}"', r'"\x4"', r'"\u12"'):
+            with self.subTest(key=key):
+                literal = only(
+                    [
+                        node
+                        for node in script_nodes(
+                            _JS_PARSER.parse(f"({{ {key}: false }})".encode("utf-8")).root_node
+                        )
+                        if node.type == "object"
+                    ]
+                )
+                with self.assertRaises(AssertionError):
+                    object_properties(literal)
 
     def test_fixture_script_requests_only_the_counted_targets(self) -> None:
         with HARNESS.NetworkProbeListeners() as probes:
