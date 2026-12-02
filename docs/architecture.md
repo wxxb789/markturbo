@@ -25,7 +25,14 @@ Goal 23 organized the app by feature slice. Each slice keeps its state, UI, copy
 
 **Shape of a slice.** A slice owns its own state module under `state/`, its own UI module or modules under `ui/`, and its own tests in `state/tests/<slice>.rs` or the UI module's `#[cfg(test)]` block. The module headers own the details; this table is the index.
 
-**How slices reach each other.** A slice uses another slice only through that slice's `AppState` methods; it never touches another slice's fields. `state` reaches into `ui` only for the `ui::motion` timing tokens.
+**How slices reach each other.** A slice should use another slice only through that slice's `AppState` methods, never through its fields. `state` reaches into `ui` only for the `ui::motion` timing tokens.
+
+**Known exceptions.** Some code still reaches into the Context slice's `context_open` field directly:
+
+- `state/review.rs` writes it.
+- `state/layer.rs`, `view.rs` and `workspace.rs` read it.
+
+`docs/TODO.md` tracks this as a Goal 23 open item.
 
 | Slice | State | UI | What the slice owns |
 |---|---|---|---|
