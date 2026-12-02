@@ -320,13 +320,18 @@ clipboard redirection, so their acceptance is still pending.
       clock.
   - The other 47 of the 49 remaining calls run under a manual clock, where `wait()` advances it, so they are
     deterministic.
-  - Fix: switch each of the two to a marker wait or a manual clock.
-- [ ] **Cross-slice field access to `context_open`.** Goal 23's failure control forbids one slice reaching into
+  - Fix:
+    - `document.rs:978`: the pinned nsh-engine registers root fonts before the first render, and the probe already
+      waits for that render. Check whether this wait can simply be deleted before giving it a replacement.
+    - `settings.rs:1833`: move it to a manual clock or a marker wait.
+- [ ] **Cross-slice access to the Context slice's fields.** Goal 23's failure control forbids one slice reaching into
   another slice's fields. Current exceptions:
-  - `state/review.rs` writes `context_open` directly when a Review starts, without calling `close_context()`;
-  - `state/layer.rs`, `view.rs` and `workspace.rs` read `context_open` directly.
+  - `state/review.rs` writes `context_open` when a Review starts, without calling `close_context()`;
+  - `state/layer.rs`, `view.rs` and `workspace.rs` read `context_open`;
+  - `state/review.rs` and `state/manifest.rs` read `context_resolved` and `context_selected`.
 
-  Fix: route the write through `close_context()` and the reads through a Context accessor.
+  Fix: route the write through `close_context()` and the reads through Context accessors. Then sweep every other
+  slice's fields with the same check.
 - [ ] **A17 finish:** `model/transport.rs` `ExchangeError` still declares the six delivery failures that
   `ModelCallError` now owns. Make `ExchangeError` wrap `ModelCallError` and keep only `MalformedResponse` as its own
   variant (PR #108 review, P3).
