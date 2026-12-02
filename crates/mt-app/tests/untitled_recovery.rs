@@ -55,10 +55,11 @@ fn untitled_draft_is_checkpointed() {
     }
 }
 
-/// The first tick after an edit writes a new draft's checkpoint: the window
-/// between the edit and the first durable copy stays one tick wide.
+/// The first checkpoint waits out the two-second idle window and lands on the
+/// ticker tick at or after it: the window between the edit and the first
+/// durable copy is one idle window plus one tick, not one tick.
 #[test]
-fn a_new_draft_reaches_the_recovery_store_by_the_first_tick() {
+fn a_new_draft_reaches_the_recovery_store_at_the_idle_deadline() {
     if !cfg!(windows) {
         // DPAPI is the production protector; non-Windows builds intentionally
         // have no plaintext recovery fallback.
@@ -74,16 +75,24 @@ fn a_new_draft_reaches_the_recovery_store_by_the_first_tick() {
     app.type_text("label:Markdown source", "First tick recovery")
         .expect("edit draft");
 
-    // Past one ticker interval; well inside the 2 s an idle wait would need.
     app.run_for(std::time::Duration::from_millis(1_100))
-        .expect("the first ticker tick");
+        .expect("one ticker tick inside the idle window");
+    assert!(
+        recovery_entries(&recovery)
+            .difference(&baseline)
+            .next()
+            .is_none(),
+        "the idle window must pass before the first checkpoint"
+    );
 
+    app.run_for(std::time::Duration::from_millis(2_000))
+        .expect("the ticker tick at or after the idle deadline");
     assert!(
         recovery_entries(&recovery)
             .difference(&baseline)
             .next()
             .is_some(),
-        "the first tick after the edit must checkpoint the draft"
+        "the first tick at or after the idle deadline must checkpoint the draft"
     );
     drop(app);
 

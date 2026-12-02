@@ -23,7 +23,6 @@ pub struct CheckpointAttemptTiming {
 #[derive(Debug, Default)]
 pub struct CheckpointSchedule {
     dirty: bool,
-    last_uncovered_edit: Option<Instant>,
     pub(super) oldest_uncovered_edit: Option<Instant>,
     last_dispatch: Option<Instant>,
     failure_retry_not_before: Option<Instant>,
@@ -33,7 +32,6 @@ pub struct CheckpointSchedule {
 impl CheckpointSchedule {
     pub fn mark_dirty(&mut self, now: Instant) {
         self.dirty = true;
-        self.last_uncovered_edit = Some(now);
         self.oldest_uncovered_edit.get_or_insert(now);
     }
 
@@ -44,7 +42,6 @@ impl CheckpointSchedule {
     /// Start periodic refresh timing from a checkpoint that is already durable.
     pub fn mark_durable_baseline(&mut self, now: Instant) {
         self.dirty = true;
-        self.last_uncovered_edit = None;
         self.oldest_uncovered_edit = None;
         self.last_dispatch = Some(now);
         self.failure_retry_not_before = None;
@@ -61,7 +58,6 @@ impl CheckpointSchedule {
             return None;
         }
         let oldest_covered_edit = self.oldest_uncovered_edit.take();
-        self.last_uncovered_edit = None;
         let durable_complete_by = if self.fresh_commit_budget_on_next_dispatch {
             now + CHECKPOINT_COMMIT_BUDGET
         } else {
@@ -134,20 +130,24 @@ impl CheckpointSchedule {
         self.next_deadline().is_some_and(|deadline| now >= deadline)
     }
 
-    /// The next instant a checkpoint is due: at once for a dirty buffer with no
-    /// durable checkpoint yet; otherwise 2 s after the last uncovered edit or
-    /// 10 s after the last dispatch, whichever comes first. A failed or
+    /// The next instant a checkpoint is due: 2 s after the oldest uncovered
+    /// edit or 10 s after the last dispatch, whichever comes first. A failed or
     /// cancelled dispatch delays the retry (`checkpoint_failed`).
     pub fn next_deadline(&self) -> Option<Instant> {
         if !self.dirty {
             return None;
         }
-        let deadline = match self.last_dispatch {
-            None => self.last_uncovered_edit?,
-            Some(dispatch) => match self.last_uncovered_edit {
-                Some(edit) => (edit + IDLE_CHECKPOINT_DELAY).min(dispatch + MAX_LOSS_WINDOW),
-                None => dispatch + MAX_LOSS_WINDOW,
-            },
+        let periodic = self
+            .last_dispatch
+            .map(|dispatch| dispatch + MAX_LOSS_WINDOW);
+        let uncovered = self
+            .oldest_uncovered_edit
+            .map(|oldest| oldest + IDLE_CHECKPOINT_DELAY);
+        let deadline = match (uncovered, periodic) {
+            (Some(uncovered), Some(periodic)) => uncovered.min(periodic),
+            (Some(uncovered), None) => uncovered,
+            (None, Some(periodic)) => periodic,
+            (None, None) => return None,
         };
         Some(
             self.failure_retry_not_before
@@ -162,10 +162,6 @@ impl CheckpointSchedule {
         let Some(covered) = timing.oldest_covered_edit else {
             return;
         };
-        self.last_uncovered_edit = Some(
-            self.last_uncovered_edit
-                .map_or(covered, |existing| existing.min(covered)),
-        );
         self.oldest_uncovered_edit = Some(
             self.oldest_uncovered_edit
                 .map_or(covered, |existing| existing.min(covered)),
