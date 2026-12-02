@@ -45,7 +45,7 @@ pub enum ClosedLayer {
 /// which binding the keymap offered the key to.
 const LAYERS: [Layer; 14] = [
     Layer {
-        up: |state| state.title_menu_open.get(),
+        up: |state| state.title_menu_is_open(),
         escape: |state| {
             state.close_title_menu();
             Some(ClosedLayer::TitleMenu)
@@ -53,7 +53,7 @@ const LAYERS: [Layer; 14] = [
         focus: LayerFocus::Own,
     },
     Layer {
-        up: |state| state.guard.get().is_some(),
+        up: |state| state.guard_is_open(),
         escape: |state| {
             state.guard_cancel();
             Some(ClosedLayer::Guard)
@@ -85,7 +85,7 @@ const LAYERS: [Layer; 14] = [
         focus: LayerFocus::Editor,
     },
     Layer {
-        up: |state| state.palette_open.get(),
+        up: |state| state.palette_is_open(),
         escape: |state| {
             state.close_palette();
             Some(ClosedLayer::Palette)
@@ -93,15 +93,15 @@ const LAYERS: [Layer; 14] = [
         focus: LayerFocus::Own,
     },
     Layer {
-        up: |state| state.sidebar_overlay.get(),
+        up: |state| state.sidebar_overlay_is_open(),
         escape: |state| {
-            state.sidebar_overlay.set(false);
+            state.close_sidebar_overlay();
             Some(ClosedLayer::Sidebar)
         },
         focus: LayerFocus::Editor,
     },
     Layer {
-        up: |state| state.settings_open.get(),
+        up: |state| state.settings_is_open(),
         escape: |state| {
             state.close_settings();
             Some(ClosedLayer::Settings)
@@ -142,7 +142,7 @@ const LAYERS: [Layer; 14] = [
         focus: LayerFocus::Own,
     },
     Layer {
-        up: |state| state.context_open.get(),
+        up: |state| state.context_field_open(),
         escape: |state| {
             state.close_context();
             Some(ClosedLayer::Context)

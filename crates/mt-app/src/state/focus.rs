@@ -31,6 +31,25 @@ impl AppState {
         self.source_editor.set(Some((tab, editor)));
     }
 
+    /// The mounted source editor and the tab it edits.
+    pub(super) fn mounted_source_editor(&self) -> Option<SourceEditor> {
+        self.source_editor.get()
+    }
+
+    /// Clear the pending editor focus when it is `tab`'s: its tab is gone,
+    /// or its document took the keyboard.
+    pub(super) fn drop_pending_editor_focus(&self, tab: u64) {
+        if self.pending_editor_focus.get() == Some(tab) {
+            self.pending_editor_focus.set(None);
+        }
+    }
+
+    /// Clear the pending editor focus outright: the active tab is about to
+    /// change.
+    pub(super) fn clear_pending_editor_focus(&self) {
+        self.pending_editor_focus.set(None);
+    }
+
     pub fn attach_document_view(&self, tab: u64, view: ElementRef) {
         self.document_view.set(Some((tab, view)));
     }
@@ -72,7 +91,7 @@ impl AppState {
     /// view; the pane never switches. The caret never moves.
     pub fn focus_editor(&self) {
         self.pending_editor_focus.set(None);
-        let Some(active) = self.active.get() else {
+        let Some(active) = self.active_id() else {
             return;
         };
         if self.focus_open_layer() {
@@ -88,18 +107,17 @@ impl AppState {
     pub const FOCUS_RETRY_FRAMES: u8 = 6;
 
     pub(crate) fn focus_on_document_mount(&self, tab: u64) {
-        if self.pending_editor_focus.get() == Some(tab) && self.active.get_untracked() == Some(tab)
-        {
+        if self.pending_editor_focus.get() == Some(tab) && self.active_id_untracked() == Some(tab) {
             self.pending_editor_focus.set(None);
             self.focus_editor();
         }
     }
 
     fn focus_open_layer(&self) -> bool {
-        if self.title_menu_open.get() {
+        if self.title_menu_is_open() {
             return true;
         }
-        if self.guard.get().is_some() {
+        if self.guard_is_open() {
             if let Some(view) = self.guard_view.get() {
                 view.focus();
                 #[cfg(test)]
@@ -110,7 +128,7 @@ impl AppState {
         if self.consent_open() {
             return true;
         }
-        if self.palette_open.get() {
+        if self.palette_is_open() {
             if let Some(view) = self.palette_view.get() {
                 view.focus();
                 #[cfg(test)]
@@ -118,7 +136,7 @@ impl AppState {
             }
             return true;
         }
-        if self.settings_open.get() {
+        if self.settings_is_open() {
             return true;
         }
         if self.compare_is_open() {
@@ -135,7 +153,7 @@ impl AppState {
     /// Whether an open layer above the document owns the keyboard, so
     /// [`focus_editor`](Self::focus_editor) must not put it behind that layer.
     fn editor_focus_blocked(&self) -> bool {
-        self.settings_open.get() || self.guard.get().is_some() || self.consent_open()
+        self.settings_is_open() || self.guard_is_open() || self.consent_open()
     }
 
     fn retry_document_focus(&self, active: u64, frames_left: u8) {
@@ -161,7 +179,7 @@ impl AppState {
         self.owner.run(|| {
             request_animation_frame(move |_| {
                 if state.pending_editor_focus.get() != Some(active)
-                    || state.active.get() != Some(active)
+                    || state.active_id() != Some(active)
                 {
                     return;
                 }

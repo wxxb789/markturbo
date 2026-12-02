@@ -43,8 +43,7 @@ impl AppState {
             return;
         };
         let tabs: Vec<Tab> = self
-            .tabs
-            .get()
+            .open_tabs()
             .iter()
             .filter(|tab| tab.dirty.get())
             .cloned()
@@ -101,8 +100,7 @@ impl AppState {
             return;
         };
         let tabs: Vec<Tab> = self
-            .tabs
-            .get()
+            .open_tabs()
             .iter()
             .filter(|tab| tab.dirty.get())
             .cloned()
@@ -130,6 +128,16 @@ impl AppState {
         self.retire_recovery_key(&tab.recovery_key);
     }
 
+    /// Forget `tab_id`'s checkpoint schedule: its tab is saved or gone.
+    pub(super) fn forget_recovery_track(&self, tab_id: u64) {
+        self.recovery_tracks.borrow_mut().remove(&tab_id);
+    }
+
+    /// The quit decision is taken: a later checkpoint must not race it.
+    pub(super) fn mark_quit_discarded(&self) {
+        self.quit_discarded.set(true);
+    }
+
     /// Reopen a recovered buffer as a dirty tab. Its original stamp is kept so
     /// Save still refuses to overwrite a file changed since the checkpoint.
     pub fn restore_recovered(&self, record: &RecoveredRecord) {
@@ -139,21 +147,11 @@ impl AppState {
         let recovered_path = loaded.path.clone();
         self.add_tab_with(loaded, true);
         if untitled {
-            if let Some(id) = self.active.get() {
+            if let Some(id) = self.active_id() {
                 let (_, title) = self.next_untitled(self.settings.get().language, Some(id));
-                self.tabs.update(|tabs| {
-                    if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
-                        tab.untitled = true;
-                        tab.title = title;
-                        tab.recovery_key = key.clone();
-                    }
-                });
+                self.make_tab_untitled(id, title, key.clone());
             }
-            self.settings.update(|settings| {
-                settings
-                    .recent_targets
-                    .retain(|target| target.path != recovered_path);
-            });
+            self.forget_recent_target(&recovered_path);
         }
         if record.source_conflicted {
             if let Some(tab) = self.active_tab() {

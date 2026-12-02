@@ -42,7 +42,7 @@ impl AppState {
         {
             self.usage_notice(crate::i18n::Key::UsageUnavailable);
         }
-        if self.settings_open.get() {
+        if self.settings_is_open() {
             self.refresh_usage_counts();
         }
     }
@@ -74,6 +74,39 @@ impl AppState {
         self.settings_notice.set(message.into());
     }
 
+    /// The surface the status line currently belongs to, without
+    /// subscribing: a background result must not re-render the line.
+    pub(super) fn shown_status_surface(&self) -> StatusSurface {
+        self.status_surface.get_untracked()
+    }
+
+    /// The newest status generation, tagged onto a held status line.
+    pub(super) fn latest_status_generation(&self) -> Ticket {
+        self.status_generation.latest()
+    }
+
+    /// Whether a held status line's generation is still the newest.
+    pub(super) fn accepts_status_generation(&self, ticket: Ticket) -> bool {
+        self.status_generation.accepts(ticket)
+    }
+
+    /// Whether an Undo hold is live.
+    pub(super) fn undo_is_pending(&self) -> bool {
+        self.pending_undo.borrow().is_some()
+    }
+
+    /// Clear the status text; a live Undo's control stays until its
+    /// deadline.
+    pub(super) fn clear_status_text(&self) {
+        if self.pending_undo.borrow().is_some() {
+            self.status
+                .update(|message| message.text = SharedString::default());
+            self.status_generation.begin();
+        } else {
+            self.clear_status();
+        }
+    }
+
     /// Say something the app did on the status line; it fades after a moment.
     pub fn notify(&self, message: impl Into<SharedString>) {
         self.notify_at(StatusSurface::Editor, StatusKind::Success, message);
@@ -88,7 +121,7 @@ impl AppState {
     pub(crate) fn notify_error(&self, message: impl Into<SharedString>) {
         // An error belongs to the surface the user is on: with Settings open,
         // the editor's status line is not mounted to show it.
-        let surface = if self.settings_open.get() {
+        let surface = if self.settings_is_open() {
             StatusSurface::Settings
         } else {
             StatusSurface::Editor
@@ -97,9 +130,7 @@ impl AppState {
     }
 
     pub(super) fn notify_review_error(&self, message: impl Into<SharedString>) {
-        let surface = if self.review_open.get_untracked()
-            || self.review_unavailable.get_untracked().is_some()
-        {
+        let surface = if self.review_surface_untracked() {
             StatusSurface::Review
         } else {
             StatusSurface::Editor
@@ -128,7 +159,7 @@ impl AppState {
     }
 
     fn publish(&self, mut surface: StatusSurface, kind: StatusKind, mut message: StatusMessage) {
-        self.review_wait_notice.set(false);
+        self.supersede_review_wait_notice();
         // A pending Undo stays on the line until its deadline, when the slot
         // is freed or taken: the newest message keeps its own text and carries
         // the control with it. Its line is the surface the user sees, computed
@@ -151,11 +182,9 @@ impl AppState {
     /// Review line while its panel is open, otherwise the editor's
     /// (contract amendment 18). The UI state decides, not the notice.
     fn undo_surface(&self) -> StatusSurface {
-        if self.settings_open.get_untracked() {
+        if self.settings_is_open_untracked() {
             StatusSurface::Settings
-        } else if self.review_open.get_untracked()
-            || self.review_unavailable.get_untracked().is_some()
-        {
+        } else if self.review_surface_untracked() {
             StatusSurface::Review
         } else {
             StatusSurface::Editor
@@ -246,7 +275,7 @@ impl AppState {
             self.status.update(|message| message.action = None);
             self.status_generation.begin();
         }
-        if self.review_wait_notice.get() && !self.review_busy_elsewhere() {
+        if self.review_wait_notice_up() && !self.review_busy_elsewhere() {
             self.clear_review_wait_notice();
         }
     }
@@ -280,13 +309,12 @@ impl AppState {
     }
 
     pub fn set_usage_enabled(&self, enabled: bool) {
-        let mut settings = self.settings.get();
+        let mut settings = self.settings_snapshot();
         settings.usage_metrics_enabled = enabled;
         // A failed persistence attempt must never leave collection running
         // after a user asks to disable it, or enable it without durable consent.
         self.usage.borrow_mut().set_enabled(false);
-        self.settings
-            .update(|settings| settings.usage_metrics_enabled = false);
+        self.set_usage_metrics_flag(false);
         match self.save_settings_with(&settings, SettingsData::try_save_usage_metrics_consent) {
             Ok(saved) => {
                 self.usage
@@ -294,9 +322,7 @@ impl AppState {
                     .set_enabled(saved.usage_metrics_enabled);
                 // The saved copy carries the fallback Base URL. What is on
                 // screen stays the user's edit with its validation error.
-                self.settings.update(|settings| {
-                    settings.usage_metrics_enabled = saved.usage_metrics_enabled;
-                });
+                self.set_usage_metrics_flag(saved.usage_metrics_enabled);
                 self.usage_notice(crate::i18n::Key::UsageConsentSaved);
             }
             Err(_) => self.usage_notice(crate::i18n::Key::UsageConsentSaveFailed),

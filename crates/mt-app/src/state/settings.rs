@@ -3,10 +3,74 @@
 use super::*;
 
 impl AppState {
+    /// The configuration snapshot a slice prepares a request from.
+    pub(super) fn settings_snapshot(&self) -> SettingsData {
+        self.settings.get()
+    }
+
+    /// The credential vault the app was built over.
+    pub(super) fn credential_vault(&self) -> &CredentialVault {
+        &self.vault
+    }
+
+    /// Whether the Settings page is open.
+    pub(super) fn settings_is_open(&self) -> bool {
+        self.settings_open.get()
+    }
+
+    /// [`Self::settings_is_open`] without subscribing: for work off the
+    /// render.
+    pub(super) fn settings_is_open_untracked(&self) -> bool {
+        self.settings_open.get_untracked()
+    }
+
+    /// Write the in-memory usage-consent flag; the caller persists it.
+    pub(super) fn set_usage_metrics_flag(&self, enabled: bool) {
+        self.settings
+            .update(|settings| settings.usage_metrics_enabled = enabled);
+    }
+
+    /// Remember the last pane the user chose, so the next tab opens in it.
+    /// The lib-test binary shares one settings dir: a pane choice must not
+    /// follow the next test's state into a different pane.
+    #[cfg(not(test))]
+    pub(super) fn remember_document_pane(&self, pane: Pane) {
+        self.settings
+            .update(|settings| settings.document_pane = pane.stored());
+        let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
+    }
+
+    /// Remember the sidebar's expanded state; tests keep it in memory.
+    pub(super) fn remember_sidebar_expanded(&self, open: bool) {
+        self.settings
+            .update(|settings| settings.sidebar_expanded = open);
+        // Tests observe the same setting without writing to the shared test directory.
+        #[cfg(not(test))]
+        let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
+    }
+
+    /// Remember one recent target as the newest; persists the change.
+    pub(super) fn remember_recent_target(&self, target: RecentTarget) {
+        self.settings
+            .update(|settings| settings.record_recent_target(target));
+        let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
+    }
+
+    /// Drop one recent target; whether it was there. Persists the change.
+    pub(super) fn forget_recent_target(&self, path: &Path) -> bool {
+        let mut settings = self.settings.get();
+        if !settings.remove_recent_target(path) {
+            return false;
+        }
+        self.settings.set(settings);
+        let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
+        true
+    }
+
     pub fn open_settings(&self) {
         self.settings_scroll_offset.set(0.0);
         self.refresh_usage_counts();
-        self.sidebar_overlay.set(false);
+        self.close_sidebar_overlay();
         self.settings_open.set(true);
         // The rail unmounts with the workspace: its palette must not eat the
         // first Escape from behind the page.
@@ -32,21 +96,6 @@ impl AppState {
             self.close_settings();
         } else {
             self.open_settings();
-        }
-    }
-
-    pub fn close_title_menu(&self) {
-        self.title_menu_open.set(false);
-        if self.active.get().is_some() {
-            self.focus_editor();
-        }
-    }
-
-    pub fn close_palette(&self) {
-        self.palette_open.set(false);
-        self.clear_search();
-        if self.active.get().is_some() {
-            self.focus_editor();
         }
     }
 
@@ -122,7 +171,7 @@ impl AppState {
         // language; the save stays silent rather than replacing the newest
         // message.
         self.set_settings_notice("", false);
-        if self.pending_undo.borrow().is_some() {
+        if self.undo_is_pending() {
             self.save_settings_quietly();
         } else {
             self.clear_status();
@@ -305,7 +354,7 @@ impl AppState {
                     language,
                     crate::i18n::Key::CredentialDeleteFailed,
                 ));
-                let surface = if state.settings_open.get_untracked() {
+                let surface = if state.settings_is_open_untracked() {
                     StatusSurface::Settings
                 } else {
                     StatusSurface::Editor

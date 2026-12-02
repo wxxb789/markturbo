@@ -78,7 +78,7 @@ impl AppState {
             return;
         }
         let mut directories: HashSet<PathBuf> = HashSet::new();
-        for tab in self.tabs.get_untracked() {
+        for tab in self.open_tabs_untracked() {
             if tab.untitled {
                 continue;
             }
@@ -155,7 +155,7 @@ impl AppState {
             // The document-directory watch set changed: re-read each open tab
             // once its watch is live, so a write between the opening read and
             // the subscription still reaches it.
-            for tab in self.tabs.get_untracked() {
+            for tab in self.open_tabs_untracked() {
                 if !tab.untitled {
                     self.reload_after_subscribe(&tab);
                 }
@@ -177,12 +177,14 @@ impl AppState {
     /// Apply one change; true when the workspace tree's shape changed.
     fn apply_disk_change(&self, change: &Change) -> bool {
         let path = normalize_path(change.path());
-        let root = self.root.get_untracked().map(|root| normalize_path(&root));
+        let root = self
+            .workspace_root_untracked()
+            .map(|root| normalize_path(&root));
         let in_root = root
             .as_deref()
             .is_some_and(|root| mt_core::workspace::path_is_covered(&path, root));
         let affects_tree = in_root && change.affects_tree();
-        let tabs = self.tabs.get_untracked();
+        let tabs = self.open_tabs_untracked();
         let matched: Vec<Tab> = tabs
             .iter()
             .filter(|tab| tab.reads_key_exactly(&path))
@@ -357,7 +359,7 @@ impl AppState {
     /// entry created between the opening scan and the subscription still
     /// reaches the tree.
     pub(super) fn refresh_tree_from_disk(&self) {
-        let Some(root) = self.root.get_untracked() else {
+        let Some(root) = self.workspace_root_untracked() else {
             return;
         };
         let request = self.tree_refresh.begin();
@@ -366,7 +368,7 @@ impl AppState {
             let scan_root = root.clone();
             let scanned = blocking(move || tree::read_dir_deep(&scan_root, 4)).await;
             if !state.tree_refresh.accepts(request)
-                || state.root.get_untracked().as_deref() != Some(root.as_path())
+                || state.workspace_root_untracked().as_deref() != Some(root.as_path())
             {
                 return;
             }
@@ -375,7 +377,7 @@ impl AppState {
             };
             let mut entries = Vec::new();
             flatten(&nodes, 0, &mut entries);
-            state.entries.set(entries);
+            state.set_tree_entries(entries);
         });
     }
 }

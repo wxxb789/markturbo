@@ -25,9 +25,42 @@ impl AppState {
         self.context_open.set(false);
     }
 
+    /// Whether the Context field is open.
+    pub(crate) fn context_field_open(&self) -> bool {
+        self.context_open.get()
+    }
+
+    /// The resolved Effective Agent Context of the last refresh.
+    pub(super) fn resolved_context(&self) -> Option<ResolvedContext> {
+        self.context_resolved.get()
+    }
+
+    /// The selected source indices of the resolved context.
+    pub(super) fn selected_context(&self) -> Vec<usize> {
+        self.context_selected.get()
+    }
+
+    /// The one Effective Agent Context resolution in flight, as the slot the
+    /// request lifecycle drives.
+    pub(super) fn context_request_slot(&self) -> &RequestSlot<()> {
+        &self.context_request
+    }
+
+    /// Run `f` over the resolved context and its selection without
+    /// subscribing the caller.
+    pub(super) fn with_resolved_context<R>(
+        &self,
+        f: impl FnOnce(Option<&ResolvedContext>, &[usize]) -> R,
+    ) -> R {
+        self.context_resolved.with_untracked(|context| {
+            self.context_selected
+                .with_untracked(|selected| f(context.as_ref(), selected))
+        })
+    }
+
     /// Resolve the local Effective Agent Context chain for the active document.
     pub fn refresh_context(&self) {
-        let Some(root) = self.root.get() else {
+        let Some(root) = self.workspace_root() else {
             self.context_error
                 .set(Some(SharedString::from(copy::context_needs_folder(
                     self.settings.get().language,
