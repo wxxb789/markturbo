@@ -439,7 +439,7 @@ class FakeEditorWin32:
     def read_clipboard(self, timeout: float | None = None) -> str | None:
         if self.pending_copy:
             self.pending_copy = False
-            # nsh-base 0.7.2 copies an empty selection line-wise, so an empty
+            # nsh-base 0.8.0 copies an empty selection line-wise, so an empty
             # document copies as its one empty line (`editor/commands.rs` `copy`).
             copied = self.copies.pop(0) if self.copies else (self.document or "\n")
             if copied is not None:

@@ -884,7 +884,7 @@ class SelectorAndOrchestrationTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "DISCARD_EDITOR_ABSENCE_UIA_CONTRACT_MISMATCH")
 
     def test_editor_text_is_copied_by_select_all_and_read_once_it_lands(self) -> None:
-        # An empty document copies line-wise as "\n" (nsh-base 0.7.2
+        # An empty document copies line-wise as "\n" (nsh-base 0.8.0
         # `editor/commands.rs` `copy`), like a document of one line break: a
         # read cannot tell them apart and reports exactly what was copied.
         for value, copied in (
