@@ -77,11 +77,26 @@ Ordering: this goal starts after Goal 22 lane 22-B merges, and Goal 21 starts af
    - Per-tab state uses one record (A5).
    - Revision decisions live in state (A6).
    - Escape and focus use one layer stack (A7).
-4. **Less code, less coupling.** These are measured on the merged result against `5939c2d` and recorded in the final
-   PR, with the command that produced each number:
-   - production Rust lines (inline tests excluded) fall by at least 10%;
-   - `crate::ui::` references from `state` fall to zero, except `ui::motion` tokens;
-   - every duplicate listed in A9, A10, A11, A16, A17, A19, A21 and A23 has one owner.
+4. **Less coupling, bounded size.** These are measured on the merged result, and the final PR records each one with
+   the command that produced it.
+   - No file under `crates/mt-app/src/state/` or `crates/mt-app/src/ui/` exceeds 1500 production lines.
+     - Production lines exclude anything whose `cfg` cannot be true in a non-test build.
+     - Command: `mt.py arch-metrics`, field `oversized_files`.
+   - `crate::ui::` references from `state` fall to zero, except `ui::motion`.
+     - Command: `mt.py arch-metrics`, field `state_to_ui_refs`.
+   - No slice module under `state/` reads or writes another slice's fields directly. Two kinds of field are exempt:
+     - fields that `state.rs` shares, such as `language`;
+     - the per-tab `TabSession` record that Tabs owns. A slice may write only its own part of it, in one of two ways:
+       - through `update_tab_session`;
+       - by filling in a copy of the record that Tabs hands it, for example Review's `store_shown_review` on a tab
+         switch.
+
+   The file-size check names `mt.py arch-metrics`. That command skips files named `test_support*` by name, so a
+   production file with such a name must be checked by hand.
+   - Every duplicate listed in A9, A10, A11, A16, A17, A19, A21 and A23 has one owner.
+
+   Owner decision A1 (2026-12-02) replaced the earlier target of "production Rust lines fall by at least 10% against
+   `5939c2d`". `mt.py arch-metrics` still reports `total_production_rust_lines`, for information only.
 5. **Tests help.**
    - Every test in the fragile-tests top-15 is deleted or replaced as decision 3 says.
    - No mt-app test uses a fixed `app.wait(duration)` as a synchronization point.
