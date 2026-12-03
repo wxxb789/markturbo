@@ -311,7 +311,9 @@ Cross-slice field access between `state/` slice modules is now 0 (#115), apart f
 
 - **Fields that `state.rs` shares**, such as `language`.
 - **The per-tab `TabSession` record.** Tabs owns this record, and each slice keeps its own part of it. A slice
-  writes only its own part, and only through `update_tab_session`: for example, Revision writes `session.revision`.
+  writes only its own part, in one of two ways:
+  - through `update_tab_session`, as Revision writes `session.revision`;
+  - by filling in the copy that Tabs hands over, as Review's `store_shown_review` does on a tab switch.
 
 ### Done when 5
 
@@ -319,17 +321,34 @@ No real-clock `app.wait(duration)` remains (#116). All 47 remaining calls advanc
 
 ### Archiving
 
-Goal 23 is archived after:
+Goal 23 is archived (2026-12-03), and its contract is now `docs/goals/archive/23-vertical-slices.md`. Each archive
+condition was met:
 
 - this list holds only accepted residuals;
-- `mt.py accept all` has run on a release build that contains wave 5;
-- that run shows no regression against the baseline below: goal-06, goal-02 and goal-03 PASS.
+- `mt.py accept all` ran on a release build that contains wave 5 and nsh 0.8.0 (`f165af2`);
+- that run showed no regression against the `c6cf445` baseline: goal-06, goal-02 and goal-03 PASS.
 
 goal-07's WebView2 popup is out of Goal 23's scope.
 
 ### Native acceptance
 
-`mt.py accept all --keep-going` ran on the release build of `c6cf445`, with
+`mt.py accept all --keep-going` ran on the release build of `f165af2` (wave 5 and nsh 0.8.0), with
+`--expect-exe-sha256 7bd16bb048f455bd79a291f00a2502110eff41aa63c51f50e9f453289c459c47`. It ran in an RDP session.
+For the run, `rdpclipcdv` was paused and the clipboard was set to plain text.
+
+| Goal | Result |
+|---|---|
+| goal-06 | PASS |
+| goal-02 | PASS |
+| goal-03 | PASS |
+| goal-07 | FAIL `WEB_SECURITY_APP_WINDOW_COUNT_UNEXPECTED`, unchanged from the baseline |
+
+Two earlier attempts on the same build were BLOCKED before any case ran:
+
+- `FOREGROUND_PERMISSION_DENIED`: the RDP window was not in the foreground;
+- `CLIPBOARD_CONTAINS_NON_TEXT`: the clipboard held content from RDP.
+
+The baseline before nsh 0.8.0: `mt.py accept all --keep-going` ran on the release build of `c6cf445`, with
 `--expect-exe-sha256 1eddd77b8bc92a9bca58ad600f01dbb7b0421211846a8e2d03db64d52c0157dc`. It ran in an RDP session with
 `rdpclipcdv` paused for the run. The goals ran in the order 06, 02, 07, 03. Without `--keep-going`, the goal-07
 failure would have skipped goal-03.
