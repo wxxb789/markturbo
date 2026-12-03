@@ -112,12 +112,12 @@ enum KeyRole {
     Other,
 }
 
-/// The watched key of a raw event's logical key. Windows reports Space as
-/// `" "` and the modifier as `Control`; other backends spell
-/// `"Space"`/`"ControlLeft"`. macOS reports Command's press and its release
-/// as `Meta`/`MetaLeft`/`MetaRight` (nsh-platform-macos-0.8.0
-/// `src/keyboard.rs`), so releasing Command ends the hold as releasing
-/// Control does.
+/// The watched key of a raw event's logical key. nsh 0.8.0's backends
+/// report Space as `" "` and the watched modifiers as `"Control"`/`"Meta"`;
+/// macOS reports Command's press and its release alike as `"Meta"`
+/// (nsh-platform-macos `src/keyboard.rs`), so releasing Command ends the
+/// hold as releasing Control does. The `code` spellings (`"Space"`,
+/// `ControlLeft`, `MetaLeft`) are accepted besides.
 fn role_of(key: &str) -> KeyRole {
     if key == "Enter" || key == "NumpadEnter" {
         KeyRole::Enter
