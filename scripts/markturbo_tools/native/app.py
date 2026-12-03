@@ -61,8 +61,8 @@ from .win32 import (
 )
 
 
-# How the nsh 0.7.2 UI appears in Windows UI Automation. Verified against the
-# nsh-platform-windows 0.7.2 crate source:
+# How the nsh 0.8.0 UI appears in Windows UI Automation. Verified against the
+# nsh-platform-windows 0.8.0 crate source:
 #
 # * AutomationId is the view's `.test_id(..)` (access/uia.rs), but only on a
 #   view that is itself a UIA element. Plain wrappers are looked through
@@ -936,7 +936,7 @@ class NativeHarness:
             return actual
         self.win32.send_key(app.hwnd, VK_BACK)
         # An empty document copies line-wise as its one empty line, "\n"
-        # (nsh-base 0.7.2 `editor/commands.rs` `copy`). Backspace over Select
+        # (nsh-base 0.8.0 `editor/commands.rs` `copy`). Backspace over Select
         # All leaves no line break behind, so here "\n" can only mean empty.
         self.wait_editor_fingerprint(app, fingerprint_text("\n"), self.ui_timeout)
         return fingerprint_text("")

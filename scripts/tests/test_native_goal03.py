@@ -684,7 +684,7 @@ class RecentControlBehaviorTests(unittest.TestCase):
 
 class SaveAsPickerTests(unittest.TestCase):
     """The picker is the process's visible task dialog whose filename combo
-    holds one ready Edit; nsh 0.7.2 owns it by the hidden surface window, so
+    holds one ready Edit; nsh 0.8.0 owns it by the hidden surface window, so
     an owner-of-main-window lookup would never see it. The picker's nested
     overwrite confirmation is the task dialog the picker itself owns."""
 
