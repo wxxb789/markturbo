@@ -120,3 +120,4 @@ Performance claims require production-profile measurements; consult existing
   requires explicit review.
 - Use English in code/docs/commits/PRs. Make cohesive PRs, link the goal for
   product work, format changed Rust code, and avoid unrelated formatting churn.
+- Put temporary linked worktrees under `<repo-parent>/.wt/markturbo/<slug>` (or use the harness's native worktree tool) and disposable scratch/repro artifacts in OS `$TEMP` (`mktemp -d` / `t.TempDir()`); never create `wt-*` or `scratch-*` directories at `<repo-parent>` or a drive root, and clean them up (`git worktree remove` + `git worktree prune`) when done.
