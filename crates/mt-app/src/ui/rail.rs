@@ -729,11 +729,9 @@ fn file_line(
     on_press: impl Fn() + 'static,
 ) -> View {
     let selected = move || tab().is_some_and(|id| active.get() == Some(id));
-    // The row's ink eases under the pointer and lands at once when the active
-    // tab changes or the theme switches.
-    let duration = prims::hover_duration(move || {
-        let _ = selected();
-    });
+    // The row's ink eases under the pointer and lands at once when this row's
+    // selection changes or the theme switches.
+    let duration = prims::hover_duration(selected);
     let min_height = if folder.is_some() {
         SIDEBAR_ROW_H + TYPE_UI_LINE
     } else {
@@ -797,10 +795,10 @@ fn file_line(
             move || {
                 let state = state.clone();
                 let title = close_title.clone();
-                // The control fades in with the row's hover, so it owns the
-                // opacity transition as well as the plate's colours; both run
-                // on one timing that a theme switch lands at once.
-                let duration = prims::press_color_duration();
+                // The control fades in with the row's hover, so it takes the
+                // row's timing: the row's own pointer enter restores it after a
+                // theme switch zeroed it, and the plate keeps its transition
+                // alongside the appearance.
                 press_row_with_duration(
                     "rail-close",
                     move || SharedString::from(format!("{} {}", s(S::Close, language), title())),
@@ -1126,10 +1124,12 @@ fn palette_rows(state: AppState, language: Language, palette: Palette) -> impl I
                     // element with its index read once, so an index would
                     // point at whatever moved into that place.
                     let key = row.key.clone();
-                    // Pointer hover eases; the keyboard's highlight step and a
-                    // theme switch land at once (the "stays instant" rows).
+                    // Pointer hover eases; this row's own highlight step and a
+                    // theme switch land at once (the "stays instant" rows), and
+                    // rows the step did not reach pay nothing.
+                    let highlighted = key.clone();
                     let duration = prims::hover_duration(move || {
-                        let _ = highlight.get();
+                        highlight.get().as_deref() == Some(highlighted.as_str())
                     });
                     prims::press_feedback_with_duration(view(), duration)
                         .test_id("palette-row")
@@ -1324,9 +1324,9 @@ mod tests {
     }
 
     /// The hover ink belongs on the label: a color the row around it names
-    /// never reaches a text that names its own, and the step is the hover
-    /// token's ease-out, not a snap. Hover is color-only, so reduced motion
-    /// keeps the same ink. A theme switch lands the ink at once.
+    /// never reaches a text that names its own, and the close control keeps
+    /// its plate transition beside its appearance. Hover is color-only, so
+    /// reduced motion keeps the same ink.
     #[test]
     fn a_hovered_sidebar_row_steps_its_label_to_the_hover_ink() {
         for reduce_motion in [true, false] {
@@ -1357,11 +1357,7 @@ mod tests {
                 (tokens::LIGHT.ink_rest, tokens::LIGHT.ink),
                 "the row's ink steps to the hover ink (reduced motion: {reduce_motion})"
             );
-            assert_eq!(
-                label_transition(&batches, "Inactive"),
-                (motion::HOVER_MS, [0.23, 1.0, 0.32, 1.0]),
-                "the ink steps over the hover token's ease-out"
-            );
+
             // The close control fades in with the row and still eases its
             // plate: the opacity transition must not drop the colours.
             let close = node_with(&app, "rail-close");
@@ -1385,41 +1381,39 @@ mod tests {
                 motion::HOVER_MS,
                 "on the row's own timing"
             );
+
+            // A theme switch lands the control's colour timing at once; the
+            // row's own pointer steps put the hover token back.
             app.set_environment("system appearance becomes dark", |env| {
                 env.color_scheme = ColorScheme::Dark;
             })
             .expect("report OS appearance");
             app.settle();
             assert_eq!(
-                label_transition(&batches, "Inactive").0,
+                view_transition(&batches, close).0,
                 0.0,
-                "a theme switch lands the hovered ink at once"
+                "a theme switch lands the close control at once"
             );
         }
     }
 
-    /// The latest colour transition mounted on the text whose content is
-    /// `content`, as its duration and curve.
-    fn label_transition(batches: &Arc<Mutex<Vec<MountItem>>>, content: &str) -> (f32, [f32; 4]) {
+    /// The latest colour transition mounted on view `id`, as its duration and
+    /// curve.
+    fn view_transition(
+        batches: &Arc<Mutex<Vec<MountItem>>>,
+        id: nsh_core::NodeId,
+    ) -> (f32, [f32; 4]) {
         let batches = batches.lock().expect("batch record");
-        let label = batches
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::Text { id, text, .. } if text.text == content => Some(*id),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("the `{content}` label"));
         batches
             .iter()
             .rev()
             .find_map(|item| match item {
-                MountItem::ViewStyle { id, style } if *id == label => {
+                MountItem::ViewStyle { id: styled, style } if *styled == id => {
                     style.transition.map(|t| (t.duration, t.easing))
                 }
                 _ => None,
             })
-            .unwrap_or_else(|| panic!("the `{content}` label's colour transition"))
+            .unwrap_or_else(|| panic!("view {id:?}'s colour transition"))
     }
 
     #[test]

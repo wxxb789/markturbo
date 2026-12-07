@@ -156,10 +156,11 @@ fn submit_search(app: &mut Headless, query: &str) {
 
 /// The row's hover ink lives on its labels: a color the row around them names
 /// never reaches a text that names its own. The pointer eases over the hover
-/// token; the keyboard's highlight step lands at once.
+/// token; the keyboard's highlight step lands at once, on that row only, and
+/// the next pointer step restores the hover timing.
 #[test]
 fn a_hovered_palette_row_steps_its_label_to_the_hover_ink() {
-    use mt_app::ui::tokens;
+    use mt_app::ui::{motion, tokens};
     use nsh_core::platform::{Idiom, Os};
 
     let fixture = support::AppFixture::new();
@@ -181,38 +182,63 @@ fn a_hovered_palette_row_steps_its_label_to_the_hover_ink() {
     });
     app.press_key("mod+p").expect("open the palette");
     app.wait_for("id:palette-rows").expect("the rows");
-    let name = "id:palette-row >> text:second.md";
-    let resting = app
-        .screen()
-        .span_style(name)
-        .expect("the resting row label")
-        .color;
-    app.hover(name).expect("hover the row");
+    let row = |app: &Headless, name: &str| {
+        let style = app
+            .screen()
+            .span_style(&format!("id:palette-row >> text:{name}"))
+            .unwrap_or_else(|why| panic!("the `{name}` label: {why}"));
+        (style.color, label_transition(&batches, name).0)
+    };
+
+    let second = "id:palette-row >> text:second.md";
+    assert_eq!(
+        row(&app, "second.md").0,
+        tokens::LIGHT.ink_rest,
+        "the row rests in its quiet ink"
+    );
+    app.hover(second).expect("hover the row");
     app.settle();
     assert_eq!(
-        (
-            resting,
-            app.screen()
-                .span_style(name)
-                .expect("the hovered row label")
-                .color
-        ),
-        (tokens::LIGHT.ink_rest, tokens::LIGHT.ink),
-        "the row's labels take the hover ink"
-    );
-    assert_eq!(
-        label_transition(&batches, "second.md"),
-        (mt_app::ui::motion::HOVER_MS, [0.23, 1.0, 0.32, 1.0]),
-        "the ink steps over the hover token's ease-out"
+        row(&app, "second.md"),
+        (tokens::LIGHT.ink, motion::HOVER_MS),
+        "the ink steps to the hover ink over the hover token's ease-out"
     );
 
-    // The keyboard's highlight step is in the "stays instant" list.
+    // The keyboard's highlight step is in the "stays instant" list, and only
+    // the row it lands on changes its timing.
     app.press_key("down").expect("step the highlight");
     app.settle();
+    let stepped = ["first.md", "second.md"].map(|name| (name, row(&app, name)));
+    let highlighted: Vec<&str> = stepped
+        .iter()
+        .filter(|(_, (color, _))| *color == tokens::LIGHT.ink)
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(highlighted.len(), 1, "one row is highlighted: {stepped:?}");
+    for (name, (color, duration)) in stepped {
+        if color == tokens::LIGHT.ink {
+            assert_eq!(duration, 0.0, "`{name}` takes the highlight at once");
+        } else {
+            assert_eq!(
+                duration,
+                motion::HOVER_MS,
+                "`{name}` was not stepped and keeps the hover timing"
+            );
+        }
+    }
     assert_eq!(
-        label_transition(&batches, "second.md").0,
-        0.0,
-        "stepping the highlight lands the ink at once"
+        label_transition(&batches, "second.md").1,
+        [0.23, 1.0, 0.32, 1.0],
+        "the curve is the hover token's either way"
+    );
+
+    // The next pointer step puts the hover timing back.
+    app.hover("id:palette-row >> text:first.md")
+        .expect("hover the other row");
+    app.settle();
+    assert!(
+        row(&app, "first.md").1 == motion::HOVER_MS || row(&app, "second.md").1 == motion::HOVER_MS,
+        "a hover restores the hover timing"
     );
 }
 

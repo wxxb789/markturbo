@@ -1424,6 +1424,85 @@ mod tests {
         );
     }
 
+    /// The title row's other pointer steps use the same language: the view
+    /// button and its glyph, and the menu's rows, all ease out over the hover
+    /// token.
+    #[test]
+    fn the_title_controls_step_over_the_hover_token_ease() {
+        use std::sync::{Arc, Mutex};
+
+        use nsh_core::MountItem;
+
+        let mut app = Headless::start(EngineConfig::new(
+            nsh_testing::windowed_root::<FileNameProbe>().tokens(tokens::theme()),
+        ))
+        .expect("start the title row");
+        app.set_viewport(nsh_core::Size::new(Points(600.0), Points(400.0)))
+            .expect("set the viewport");
+        let batches = Arc::new(Mutex::new(Vec::<MountItem>::new()));
+        app.observe({
+            let batches = batches.clone();
+            move |_, batch| {
+                batches
+                    .lock()
+                    .expect("batch record")
+                    .extend(batch.items.iter().cloned());
+            }
+        });
+        app.wait_for("id:file-name-show")
+            .expect("the probe's button");
+        app.press("id:file-name-show").expect("mount the title row");
+        app.wait_for("id:title-view").expect("the view button");
+        assert_eq!(
+            label_transition(&batches, "Edit"),
+            (motion::HOVER_MS, [0.23, 1.0, 0.32, 1.0]),
+            "the view button's label eases out"
+        );
+        let glyph = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|node| node.test_id.as_deref() == Some("title-view-glyph"))
+            .expect("the view glyph")
+            .id;
+        assert_eq!(
+            view_transition(&batches, glyph),
+            (motion::HOVER_MS, [0.23, 1.0, 0.32, 1.0]),
+            "the glyph's border eases out"
+        );
+
+        app.press("id:title-settings").expect("open the menu");
+        app.wait_for("id:title-menu-open-folder")
+            .expect("the menu's rows");
+        for label in ["Open folder\u{2026}", "Settings"] {
+            assert_eq!(
+                label_transition(&batches, label),
+                (motion::HOVER_MS, [0.23, 1.0, 0.32, 1.0]),
+                "`{label}` eases out"
+            );
+        }
+    }
+
+    /// The latest colour transition mounted on the view `id`, as its duration
+    /// and curve.
+    fn view_transition(
+        batches: &std::sync::Arc<std::sync::Mutex<Vec<nsh_core::MountItem>>>,
+        id: nsh_core::NodeId,
+    ) -> (f32, [f32; 4]) {
+        batches
+            .lock()
+            .expect("batch record")
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                nsh_core::MountItem::ViewStyle { id: styled, style } if *styled == id => {
+                    style.transition.map(|t| (t.duration, t.easing))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("view {id:?}'s colour transition"))
+    }
+
     /// The latest colour transition mounted on the text whose content is
     /// `content`, as its duration and curve.
     fn label_transition(

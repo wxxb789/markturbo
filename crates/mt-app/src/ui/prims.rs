@@ -14,7 +14,7 @@
 //!   [`emitter_plate`] take a [`Heat`] and are the only ways to draw with the
 //!   hot/ember colours.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use nsh_base::input;
@@ -475,18 +475,31 @@ pub(crate) fn press_color_duration() -> Signal<f32> {
 }
 
 /// The timing of a label whose colour follows both the pointer and state that
-/// must stay instant: [`HOVER_MS`] for the pointer, `0` on the frame `state`
-/// changes (a keyboard highlight, the active row, the theme), so stepping a
-/// list never crossfades. The control around it restores [`HOVER_MS`] on
-/// pointer enter and leave through [`press_feedback_with_duration`].
-pub(crate) fn hover_duration(state: impl Fn() + 'static) -> Signal<f32> {
+/// must stay instant: [`HOVER_MS`] for the pointer, `0` on the frame the
+/// value `state` reports changes (a keyboard highlight, the active row) or the
+/// theme switches, so stepping a list never crossfades. Only the rows whose
+/// own value changed pay for it. The control around the label restores
+/// [`HOVER_MS`] on pointer enter and leave through
+/// [`press_feedback_with_duration`].
+pub(crate) fn hover_duration<T: PartialEq + 'static>(
+    state: impl Fn() -> T + 'static,
+) -> Signal<f32> {
     let duration = signal(HOVER_MS);
+    let previous = RefCell::new(None::<(T, bool)>);
     effect(move || {
-        state();
-        let _ = tokens::palette().is_dark;
-        // The frame the state changes in, and a theme switch, both land at
-        // once; the pointer's own enter and leave put the hover token back.
-        duration.set(0.0);
+        let key = (state(), tokens::palette().is_dark);
+        let recorded = previous.borrow();
+        // The first run only records the state, so a control starts on the
+        // hover token rather than snapping its first pointer step.
+        let first = recorded.is_none();
+        let changed = recorded.as_ref().is_some_and(|before| before != &key);
+        drop(recorded);
+        if first || changed {
+            *previous.borrow_mut() = Some(key);
+        }
+        if changed {
+            duration.set(0.0);
+        }
     });
     duration
 }
