@@ -208,13 +208,16 @@ message loop handles the next tick, so a draw or present that overruns a refresh
 delays the next timestamp. A skipped refresh is therefore one long interval and
 one missing sample, not two short ones, and a session that composes nothing is
 refused by the preflight above. A window opens at the trigger instant and
-closes on the first frame at or after the motion token's duration (`ENTER_MS`
-200 ms, `EXIT_MS` 150 ms, `RAIL_WIDEN_MS` 160 ms). That closing frame is kept
-deliberately: it presents the animation's final state, so dropping it would
-hide a stall in the tail, and keeping it can only make the sample more
-pessimistic. `first_frame_ms` is the trigger-to-first-frame latency. It counts
-from the state write, not the OS input event, and a frame already in flight can
-be the one it sees, so it is a lower bound on amendment 5's toggle latency;
+observes the first frame at or after the motion token's duration (`ENTER_MS`
+200 ms, `EXIT_MS` 150 ms, `RAIL_WIDEN_MS` 160 ms) plus one trailing frame.
+Timestamps are frame starts, so the interval ending at a timestamp measures the
+work of the frame before it: the frame after the closing one measures what
+drawing and presenting the animation's final state cost. Without it a stall in
+that final frame would be cut off at the boundary; keeping it can only make the
+sample more pessimistic. `first_frame_ms` is the trigger-to-first-frame
+latency: it counts from the state write, not the OS input event, and a frame
+already in flight can be the one it sees, so it is a lower bound on amendment
+5's toggle latency;
 when a scenario is instant in the baseline (no animation window to compare),
 capture the visible-change latency with real input (the native harness) and use
 `first_frame_ms` only as its floor. Every scenario is reported on its own;

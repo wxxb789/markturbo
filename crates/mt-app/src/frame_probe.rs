@@ -107,6 +107,9 @@ struct Window {
     scenario: Scenario,
     opened: Instant,
     frames: Vec<Instant>,
+    /// The frame that presented the animation's final state was seen; one
+    /// more frame measures what drawing and presenting it cost.
+    closing: bool,
 }
 
 /// A closed window's numbers. Intervals are in milliseconds between
@@ -132,14 +135,17 @@ impl Windows {
             scenario,
             opened: at,
             frames: Vec::new(),
+            closing: false,
         });
     }
 
-    /// Records a presented frame; whether that frame closed the window (it is
-    /// the first one at or after the animation's duration, so a late final
-    /// frame's stall stays inside the window). Keeping that closing frame can
-    /// only make the sample more pessimistic: it presents the animation's
-    /// final state, and dropping it would hide a stall in the tail.
+    /// Records a presented frame; whether it closed the window. A timestamp is
+    /// a frame's start, so the interval ending at it measures the work of the
+    /// frame before it. The window therefore keeps one trailing frame after
+    /// the first one at or after the animation's duration: the interval to
+    /// that trailing frame measures the closing frame's own draw and present,
+    /// and a stall presenting the final state stays in the sample instead of
+    /// being cut off at the boundary.
     fn record(&mut self, at: Instant) -> bool {
         let Some(window) = self.open.as_mut() else {
             return false;
@@ -148,7 +154,13 @@ impl Windows {
             return false;
         }
         window.frames.push(at);
-        at.saturating_duration_since(window.opened) >= window.scenario.window()
+        if window.closing {
+            return true;
+        }
+        if at.saturating_duration_since(window.opened) >= window.scenario.window() {
+            window.closing = true;
+        }
+        false
     }
 
     fn close(&mut self) {
@@ -599,12 +611,12 @@ mod tests {
     }
 
     #[test]
-    fn a_window_closes_on_its_first_post_duration_frame() {
+    fn a_window_keeps_one_trailing_frame_after_its_duration() {
         let mut windows = Windows::default();
         let start = Instant::now();
         windows.begin(Scenario::BannerReveal, start);
-        // 200 ms window, one frame every 16 ms: 16, 32 … 208. The frame at
-        // 208 ms closes it, and every interval is one refresh.
+        // 200 ms window, one frame every 16 ms: 16, 32 … 224. The frame at
+        // 208 ms is the closing one; 224 measures what presenting it cost.
         for step in 1..=20 {
             let closed = windows.record(at(start, f64::from(step) * 16.0));
             if closed {
@@ -615,8 +627,8 @@ mod tests {
         let closed = &windows.closed;
         assert_eq!(closed.len(), 1);
         assert_eq!(closed[0].scenario, Scenario::BannerReveal);
-        // Frames at 16, 32, …, 208 ms: thirteen, so twelve intervals.
-        assert_eq!(closed[0].intervals_ms.len(), 12);
+        // Frames at 16, 32, …, 224 ms: fourteen, so thirteen intervals.
+        assert_eq!(closed[0].intervals_ms.len(), 13);
         assert!(
             closed[0]
                 .intervals_ms
