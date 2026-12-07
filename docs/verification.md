@@ -169,8 +169,17 @@ uv run --locked --project scripts scripts/mt.py probe frame
 
 `mt.py probe frame` starts the release executable with the two variables, the
 fixture and a timeout, then prints one line per scenario; it exits non-zero when
-the report is BLOCKED, is not this schema, or has a scenario without all 20
-windows. The same run by hand:
+the report is BLOCKED, is not this schema, lacks a numeric p50/p95/max for an
+animated scenario, or has a scenario without all 20 windows. Before launching it
+measures the session's composition clock (`DwmFlush`): a median above 33 ms is
+printed as BLOCKED and no probe is started, because the run would measure the
+session's refresh rather than the app. It also points
+`MARKTURBO_DATA_DIR` and `MARKTURBO_CONFIG_DIR` at a fresh temporary root, so
+the probe's Split and sidebar writes cannot touch the user's settings and a
+stale recovery checkpoint cannot mount a banner over the measured layout. The
+same run by hand uses, and writes, the current profile; pass fresh
+`MARKTURBO_DATA_DIR` and `MARKTURBO_CONFIG_DIR` directories to keep it off the
+user's:
 
 ```sh
 MT_FRAME_PROBE=1 MT_FRAME_PROBE_OUT=target/frame-probe.json \
@@ -186,22 +195,30 @@ closed by `guard_cancel`. The report is written when the sweep ends and the app
 closes. A desktop without a compositor presents no frames: the banner and card
 windows then hold only the frames their animation deadlines run, the sidebar's
 drawing-only tween holds none, and the report's `presented` is `false` with
-`null` percentiles. It is never a pass. The probe reports `blocked` and no
-numbers when no document is open, Split did not apply, or the document is
-shorter than 9,000 lines.
+`null` percentiles. It is never a pass, and the runner's composition preflight
+refuses such a session before the probe starts. The probe reports `blocked` and
+no numbers when no document is open, Split did not apply, or the document is
+shorter than the fixture's 10,000 lines.
 
-How a frame is measured: `request_animation_frame` runs once per display frame
-the platform posts from the compositor (`DwmFlush` on Windows) with that
-frame's own time. A window opens at the trigger instant and closes on the first
-frame at or after the motion token's duration (`ENTER_MS` 200 ms, `EXIT_MS`
-150 ms, `RAIL_WIDEN_MS` 160 ms). The reported interval is between consecutive
-frames presented inside that window, so a skipped present is one long interval
-and one missing sample instead of two short ones. `first_frame_ms` is the
-trigger-to-first-frame latency: for an instant scenario that frame is the one
-that shows the change, so it is amendment 5's toggle latency less the OS input
-dispatch the probe cannot see. If a lane makes a scenario instant, add a
-real-input measurement (the native harness) to that number before comparing it.
-Every scenario is reported on its own; nothing is pooled across scenarios.
+How a frame is measured: `request_animation_frame` runs once per frame the
+platform posts from the compositor (`DwmFlush` on Windows) with that frame's own
+time. The timestamp is the frame's start, not the `Present` call's completion:
+the surface writes the tick's animated values and draws and presents before the
+message loop handles the next tick, so a draw or present that overruns a refresh
+delays the next timestamp. A skipped refresh is therefore one long interval and
+one missing sample, not two short ones, and a session that composes nothing is
+refused by the preflight above. A window opens at the trigger instant and
+closes on the first frame at or after the motion token's duration (`ENTER_MS`
+200 ms, `EXIT_MS` 150 ms, `RAIL_WIDEN_MS` 160 ms). That closing frame is kept
+deliberately: it presents the animation's final state, so dropping it would
+hide a stall in the tail, and keeping it can only make the sample more
+pessimistic. `first_frame_ms` is the trigger-to-first-frame latency. It counts
+from the state write, not the OS input event, and a frame already in flight can
+be the one it sees, so it is a lower bound on amendment 5's toggle latency;
+when a scenario is instant in the baseline (no animation window to compare),
+capture the visible-change latency with real input (the native harness) and use
+`first_frame_ms` only as its floor. Every scenario is reported on its own;
+nothing is pooled across scenarios.
 
 The report (`schema`: `markturbo-frame-probe/1`) holds `repeats`, `layout`, the
 window size in points, the document's line count and view (no path, title or

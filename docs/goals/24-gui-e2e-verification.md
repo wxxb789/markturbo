@@ -28,8 +28,9 @@ powershell -NoProfile -Command "Add-Type -TypeDefinition 'using System;using Sys
 
 Pass: median within a few milliseconds of one display refresh (≈16.7 ms at
 60 Hz, ≈6.9 ms at 144 Hz). A median near 90–100 ms means the remote desktop is
-throttling composition; stop, record BLOCKED with these numbers, and do not run
-the frame probe. On RDP also set
+throttling composition; stop and record BLOCKED with these numbers. `mt.py
+probe frame` runs this same preflight itself and refuses to launch above 33 ms,
+so the standalone command is for diagnosis. On RDP also set
 `HKCU\Software\Microsoft\Terminal Server Client\RemoteDesktop_SuppressWhenMinimized`
 to `2` and keep the client restored, as
 [verification.md](../verification.md) requires for native acceptance.
@@ -38,14 +39,16 @@ to `2` and keep the client restored, as
 
 ### 1. Goal 21 frame-cost gate: the `before` baseline
 
-The head to measure is the commit that added the probe before any motion lane
-(Goal 21 amendment 3). If `main` has already integrated 21-A/21-C/21-D, check
-out the recorded probe commit, build it, and keep that revision named in the
+The head to measure is the commit that merged lane 21-E (PR #122) before any
+motion lane, with lane 21-B (`c909b91`) already in its history: Goal 21
+amendment 3's baseline point. If `main` has already integrated 21-A/21-C/21-D,
+check out that merge commit, build it, and keep the revision named in the
 record.
 
 ```sh
 cargo build --release --locked -p mt-app --bin markturbo
-uv run --locked --project scripts scripts/mt.py probe frame
+uv run --locked --project scripts scripts/mt.py probe frame \
+    --out target/frame-probe-before.json
 ```
 
 `mt.py probe frame` opens `fixtures/perf/large-10k.md` (10,000 lines) in Split
@@ -59,15 +62,28 @@ After lanes 21-A, 21-C and 21-D merge, on the integrated head, with the same
 machine, settings, probe and fixture:
 
 ```sh
-uv run --locked --project scripts scripts/mt.py probe frame
+cargo build --release --locked -p mt-app --bin markturbo
+uv run --locked --project scripts scripts/mt.py probe frame \
+    --out target/frame-probe-after.json
 ```
 
 Pass, per scenario (never pooled): after `p95 ≤ before p95 + 1 ms`, and no
-frame above 33 ms inside an after-build animation window. If the after build
-makes the sidebar instant (0 ms), it has no animation-window frames; measure
-amendment 5's toggle latency from real input instead (for example the native
-harness's key injection plus the probe's `first_frame_ms` as a lower bound) and
-compare after p95 ≤ before p95 + 1 ms.
+frame above 33 ms inside an after-build animation window. Amendment 5's instant
+case is the one where a scenario is instant in the **baseline**: it has no
+animation-window frames to compare, so capture toggle latency from input to the
+first presented frame in which the sidebar visibly changes (real input plus the
+probe's `first_frame_ms` as the floor) and compare after p95 ≤ before p95 +
+1 ms. None of the current baseline scenarios is instant (the sidebar animates
+over `RAIL_WIDEN_MS`). If a lane instead makes an animated baseline scenario
+instant in the after build, the p95 comparison has no after frames; record the
+same toggle-latency measurement and the reason rather than dropping the
+scenario.
+
+The probe's clock is the compositor-paced frame tick, not DXGI `Present`
+completion; a paint or present that overruns a refresh delays the next tick, and
+the runner refuses a session whose `DwmFlush` median exceeds 33 ms. If
+PresentMon or a second instrument is available on the measurement machine,
+record it alongside the first run to corroborate the tick intervals.
 
 Record both tables in `docs/goal-21-acceptance.md`, each with its revision,
 executable hash, date and host.
@@ -90,10 +106,13 @@ long list first; keep the sidebar with a few tabs.
 | Stale drain | edit after a Review result | field ink and column words drain together over 1200 ms |
 | Heat | answer/J/K through findings | ignite 90 ms, cool 1260 ms to ember; cooling never jumps upward |
 | Camera glide | open a Review and step findings | 360 ms glide only on arrival; `J`/`K` and hunk stepping stay instant |
-| Surface switches | tabs, rooms, panes, fields, theme | instant, 0 ms, throughout |
+| Surface switches | tabs, rooms, fields, theme | instant, 0 ms; panes cycle the divider slide (Amendment 6) |
 | Numbers | findings count, revision pips, byte counts | instant glyph replacement, tabular figures |
 | Recovery rows | restore or discard a checkpoint row | the remaining rows slide in 150 ms |
 | Focus | tab through controls | focus ring and underline appear in 0 ms |
+| Divider / pane cycle | cycle `Edit → Split → Preview` from the title row | the divider slides to its stop; the sidebar pushes wide and slides narrow (Amendment 6) |
+| Drop screen | drag a file over the window | the drop screen slides in; reduced motion replaces the slide with opacity (Amendment 6) |
+| Clean reload | resolve a conflict with **Use disk version** on a clean buffer | the document slips about 6 px; the reload never jumps (Amendment 6) |
 | Reduced motion | Windows Settings → Accessibility → Visual effects → Animation effects **off**, repeat the spatial classes | opacity-only fallbacks ≤100 ms, banners/cards dismount without spatial motion, the camera jumps |
 
 Record each class as PASS or FAIL with the size and appearance it was seen at;

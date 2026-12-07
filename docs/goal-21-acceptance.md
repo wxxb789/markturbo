@@ -29,10 +29,11 @@ uv run --locked --project scripts scripts/mt.py probe frame
 ### Probe run, 2026-12-08: environment-blocked, not a baseline
 
 The probe ran end to end twice on release builds of this change
-(`ff3b92f2…` and `40d8366c2cb1fff2e54b90138bb80e9eb7ccd3a821d28974ab2275a3092aa50f`,
-the latter the table below), opened `fixtures/perf/large-10k.md` (10,000 lines,
-Split, wide layout), and presented frames: every scenario closed 20 of 20
-windows with `presented: true` both times.
+(`ff3b92f25c82889b66ff9b5bd363d12abb7ff22e487d59ea21b9777e4330ab24` and
+`40d8366c2cb1fff2e54b90138bb80e9eb7ccd3a821d28974ab2275a3092aa50f`, the latter
+the table below), opened `fixtures/perf/large-10k.md` (10,000 lines, Split, wide
+layout), and presented frames: every scenario closed 20 of 20 windows with
+`presented: true` both times.
 
 |Scenario|Windows|Frames|p50 ms|p95 ms|max ms|First frame p95 ms|
 |---|---:|---:|---:|---:|---:|---:|
@@ -54,12 +55,17 @@ follows the session, not a code change. The capture is deferred, not faked.
 Host facts: Windows 11 x64, session `rdp-sxs261109300#0` (remote desktop),
 `RemoteDesktop_SuppressWhenMinimized` unset (the known condition in
 [verification.md](verification.md) under *Running native acceptance*; setting it
-does not help a disconnected client, which is this session's state).
+does not help a disconnected client, which is this session's state). The runner
+now runs that composition measurement itself and refuses this session before
+launching the probe, so repeating the run needs a presenting desktop.
 
-The probe itself is proved by that run: the environment gate, the Split switch,
-20 triggers per scenario, the per-scenario windows and the report all executed.
-Only the honest frame numbers are missing, and they need a desktop that
-composes at its display's rate.
+That run proves the enabled sweep executes: 20 triggers per scenario, 20 of 20
+windows each, and the report written. It does not prove the disabled/off path
+(unit-tested through `enabled_report_path_from`), and it is not a frame-cost
+measurement: the probe's clock is the compositor-paced frame tick, not DXGI
+`Present` completion, so a run only counts once the runner's `DwmFlush`
+preflight accepts the desktop. Only honest frame numbers are missing, and they
+need a desktop that composes at its display's rate.
 
 ### `before` and `after`: pending
 

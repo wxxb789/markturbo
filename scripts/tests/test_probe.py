@@ -787,6 +787,25 @@ class FrameProbeReportTests(unittest.TestCase):
         _, usable = probe.frame_probe_summary(report)
         self.assertFalse(usable)
 
+    def test_a_scenario_with_no_interval_is_not_a_measurement(self) -> None:
+        # One fallback frame per window keeps `windows_with_frames` complete
+        # while no interval proves a second display frame followed the first.
+        report = self.report()
+        report["scenarios"][2]["interval_ms"] = {"p50": None, "p95": None, "max": None}
+        _, usable = probe.frame_probe_summary(report)
+        self.assertFalse(usable)
+
+    def test_a_foreign_identity_or_document_is_not_a_measurement(self) -> None:
+        for mutate in (
+            lambda report: report.update(repeats=0),
+            lambda report: report["document"].update(view="preview"),
+            lambda report: report["document"].update(lines=1000),
+        ):
+            report = self.report()
+            mutate(report)
+            _, usable = probe.frame_probe_summary(report)
+            self.assertFalse(usable)
+
     def test_a_blocked_or_other_schema_report_is_not_a_measurement(self) -> None:
         lines, usable = probe.frame_probe_summary(
             {"schema": probe.FRAME_PROBE_SCHEMA, "repeats": 20, "blocked": "no_document"}
@@ -797,6 +816,18 @@ class FrameProbeReportTests(unittest.TestCase):
         report["schema"] = "markturbo-frame-probe/0"
         _, usable = probe.frame_probe_summary(report)
         self.assertFalse(usable)
+
+
+class FrameProbeCompositionTests(unittest.TestCase):
+    def test_a_presenting_desktop_passes(self) -> None:
+        for median_ms in (6.9, 16.7, probe.FRAME_PROBE_MAX_COMPOSITION_MS):
+            self.assertIsNone(probe.frame_composition_failure(median_ms))
+
+    def test_a_throttled_or_unreadable_clock_blocks(self) -> None:
+        throttled = probe.frame_composition_failure(93.09)
+        self.assertIsNotNone(throttled)
+        self.assertIn("93.09ms", throttled)
+        self.assertIsNotNone(probe.frame_composition_failure(None))
 
 
 class StartupQuietEvidenceTests(unittest.TestCase):

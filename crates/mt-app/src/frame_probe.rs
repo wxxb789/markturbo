@@ -13,10 +13,16 @@
 //! window when the sweep ends. The report is content-free: scenario names,
 //! counts and milliseconds, never document text, paths or titles.
 //!
-//! Frames, not timers: [`request_animation_frame`] runs on the display frame
-//! the platform posts from the compositor (`DwmFlush` on Windows), with the
-//! frame's own time. A skipped present shows up as a multiple of the refresh
-//! period, which is the stall this probe exists to find.
+//! Frames, not timers: [`request_animation_frame`] runs on the frame the
+//! platform posts from the compositor (`DwmFlush` on Windows), with the frame's
+//! own time. The surface writes the animated values in that tick and draws and
+//! presents before the message loop handles the next one, so a draw or present
+//! that overruns a refresh delays the next timestamp: one long interval is the
+//! stall this probe exists to find. The timestamp is the frame's start, not the
+//! `Present` call's completion, and a desktop that composes nothing feeds this
+//! clock from animation deadlines instead; the runner
+//! (`mt.py probe frame`) refuses a session whose `DwmFlush` median exceeds
+//! 33 ms, so a non-presenting desktop cannot produce a report it would read.
 
 use std::{
     cell::{Cell, RefCell},
@@ -51,9 +57,9 @@ const GAP_MS: u64 = 120;
 const SETTLE_MS: u64 = 1_500;
 /// Longest wait for the document the app was launched with.
 const READY_MS: u64 = 10_000;
-/// Fewer lines means the large-document fixture is not open, so the amendment's
-/// measurement would not be the one it names.
-const MIN_DOCUMENT_LINES: usize = 9_000;
+/// The fixture the amendment names (`fixtures/perf/large-10k.md`). Fewer lines
+/// means another document is open, so the measurement is not the one it names.
+const LARGE_DOCUMENT_LINES: usize = 10_000;
 
 /// One scenario of the amendment, and the window it is measured over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,7 +137,9 @@ impl Windows {
 
     /// Records a presented frame; whether that frame closed the window (it is
     /// the first one at or after the animation's duration, so a late final
-    /// frame's stall stays inside the window).
+    /// frame's stall stays inside the window). Keeping that closing frame can
+    /// only make the sample more pessimistic: it presents the animation's
+    /// final state, and dropping it would hide a stall in the tail.
     fn record(&mut self, at: Instant) -> bool {
         let Some(window) = self.open.as_mut() else {
             return false;
@@ -278,7 +286,12 @@ impl Probe {
     }
 
     fn finish(&self) {
-        let report = self.report();
+        self.write_report(&self.report());
+        self.state.request_quit();
+    }
+
+    /// Writes one report, making its directory and naming a write failure.
+    fn write_report(&self, report: &Value) {
         if let Some(parent) = self
             .out
             .parent()
@@ -286,12 +299,17 @@ impl Probe {
         {
             let _ = fs::create_dir_all(parent);
         }
-        let bytes = serde_json::to_vec_pretty(&report).unwrap_or_else(|_| Vec::new());
-        match fs::write(&self.out, bytes) {
+        let bytes = match serde_json::to_vec_pretty(report) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                log::error!("frame probe: cannot encode the report: {error}");
+                return;
+            }
+        };
+        match fs::write(&self.out, &bytes) {
             Ok(()) => log::info!("frame probe: wrote {}", self.out.display()),
             Err(error) => log::error!("frame probe: cannot write {}: {error}", self.out.display()),
         }
-        self.state.request_quit();
     }
 
     fn report(&self) -> Value {
@@ -306,11 +324,11 @@ impl Probe {
             "schema": "markturbo-frame-probe/1",
             "repeats": REPEATS,
             "layout": self.layout.get(),
-            "window_px": [rounded(f64::from(size.width.0)), rounded(f64::from(size.height.0))],
+            "window_pt": [rounded(f64::from(size.width.0)), rounded(f64::from(size.height.0))],
             "document": self.document(),
             // A frame deadline can run one frame per animation without a
-            // compositor; only a non-empty interval proves a second display
-            // frame followed the first.
+            // compositor; only a non-empty interval in a session the runner's
+            // composition preflight accepted proves two display frames.
             "intervals": intervals,
             "presented": intervals > 0,
             "scenarios": windows.scenarios(),
@@ -340,8 +358,7 @@ impl Probe {
             "repeats": REPEATS,
             "blocked": reason,
         });
-        let bytes = serde_json::to_vec_pretty(&report).unwrap_or_else(|_| Vec::new());
-        let _ = fs::write(&self.out, bytes);
+        self.write_report(&report);
         log::warn!("frame probe: blocked ({reason})");
         self.state.request_quit();
     }
@@ -410,7 +427,7 @@ async fn sweep(probe: Rc<Probe>) {
     });
     probe.narrow.set(layout.field_overlays());
     let lines = tab.text.get_untracked().lines().count();
-    if lines < MIN_DOCUMENT_LINES {
+    if lines < LARGE_DOCUMENT_LINES {
         probe.block("document_too_small");
         return;
     }
@@ -506,6 +523,9 @@ async fn run_steps(probe: &Rc<Probe>, tab_id: u64) {
         overwrite: None,
     });
     for step in steps() {
+        // A stall can leave the previous window open past its step; close it
+        // before the next trigger so its exit frames never join this window.
+        probe.close_last_window();
         if let Some(scenario) = step.scenario() {
             probe.begin(scenario);
         }

@@ -110,6 +110,12 @@ FRAME_PROBE_SCENARIOS = (
     "card-enter",
     "card-exit",
 )
+# The amendment's fixture is exactly this many lines; a smaller document is not
+# the measurement it names.
+FRAME_PROBE_DOCUMENT_LINES = 10_000
+# A desktop that presents frames composes at least every display refresh; the
+# gate's own absolute bound is one frame above 33 ms.
+FRAME_PROBE_MAX_COMPOSITION_MS = 33.0
 
 if sys.platform == "win32":
     psapi = ctypes.WinDLL("psapi", use_last_error=True)
@@ -1484,6 +1490,53 @@ def cmd_memory(a: argparse.Namespace) -> None:
         kill_and_wait(p)
 
 
+def _frame_number(value: object) -> bool:
+    """Whether `value` is a real measurement (a bool is not a number here)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def frame_composition_median_ms(waits: int = 24) -> float | None:
+    """Median `DwmFlush` wait: one display composition on a presenting desktop.
+
+    `None` when the platform cannot read it (not Windows, or the call failed).
+    The first waits are dropped: a just-opened session may complete at once
+    before its first full composition.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+        samples: list[float] = []
+        for _ in range(waits):
+            started = time.perf_counter()
+            if dwmapi.DwmFlush() != 0:
+                return None
+            samples.append((time.perf_counter() - started) * 1000)
+    except OSError:
+        return None
+    return median(samples[4:])
+
+
+def frame_composition_failure(median_ms: float | None) -> str | None:
+    """Why a session cannot produce this measurement, `None` when it can."""
+    if median_ms is None:
+        return "the desktop's composition clock could not be read"
+    if median_ms > FRAME_PROBE_MAX_COMPOSITION_MS:
+        return (
+            f"the desktop composes every {median_ms:.2f}ms "
+            f"(limit {FRAME_PROBE_MAX_COMPOSITION_MS:g}ms): the probe would "
+            "measure the session's refresh, not the app's frame cost"
+        )
+    return None
+
+
+def _frame_stats(value: object) -> bool:
+    """Whether one `p50`/`p95`/`max` block holds three measurements."""
+    return isinstance(value, dict) and all(
+        _frame_number(value.get(key)) for key in ("p50", "p95", "max")
+    )
+
+
 def frame_probe_summary(report: dict[str, object]) -> tuple[list[str], bool]:
     """One frame-probe report as print-ready lines, and whether it is usable.
 
@@ -1503,7 +1556,17 @@ def frame_probe_summary(report: dict[str, object]) -> tuple[list[str], bool]:
     if blocked:
         lines.append(f"BLOCKED: {blocked}")
         return lines, False
-    usable = report.get("schema") == FRAME_PROBE_SCHEMA and report.get("presented") is True
+    usable = (
+        report.get("schema") == FRAME_PROBE_SCHEMA
+        and report.get("presented") is True
+        and isinstance(repeats, int)
+        and not isinstance(repeats, bool)
+        and repeats > 0
+        and isinstance(document, dict)
+        and document.get("view") == "split"
+        and _frame_number(document.get("lines"))
+        and document.get("lines") >= FRAME_PROBE_DOCUMENT_LINES
+    )
     scenarios = report.get("scenarios")
     entries = {
         entry.get("scenario"): entry
@@ -1518,7 +1581,12 @@ def frame_probe_summary(report: dict[str, object]) -> tuple[list[str], bool]:
             continue
         windows = entry.get("windows")
         with_frames = entry.get("windows_with_frames")
-        complete = windows == repeats and with_frames == windows
+        window_ms = entry.get("window_ms")
+        # An instant scenario has no interval to compare: its measure is the
+        # trigger-to-first-frame latency (amendment 5).
+        animated = _frame_number(window_ms) and window_ms > 0
+        measured = _frame_stats(entry.get("interval_ms" if animated else "first_frame_ms"))
+        complete = windows == repeats and with_frames == windows and measured
         usable = usable and complete
         interval = entry.get("interval_ms")
         interval = interval if isinstance(interval, dict) else {}
@@ -1541,27 +1609,48 @@ def cmd_frame(a: argparse.Namespace) -> None:
     """
     if not a.fixture.is_file():
         sys.exit(f"{a.fixture} not found")
+    composition = frame_composition_median_ms()
+    failure = frame_composition_failure(composition)
+    if failure is not None:
+        sys.exit(f"frame probe BLOCKED: {failure}")
+    print(f"composition median {composition:.2f}ms")
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.unlink(missing_ok=True)
     log = a.log or a.out.with_suffix(".log")
-    environment = dict(os.environ)
-    environment["MT_FRAME_PROBE"] = "1"
-    environment["MT_FRAME_PROBE_OUT"] = str(a.out)
-    with open(log, "wb") as err:
-        p = subprocess.Popen(
-            [str(a.exe), str(a.fixture)],
-            stdout=subprocess.DEVNULL,
-            stderr=err,
-            env=environment,
-        )
-    try:
-        p.wait(timeout=a.timeout)
-    except subprocess.TimeoutExpired:
-        kill_and_wait(p)
-        sys.exit(f"frame probe did not finish within {a.timeout:g}s; see {log}")
+    # A fresh profile: the probe's pane and sidebar writes go to a temporary
+    # settings file instead of the user's, and a checkpoint left in the real
+    # data root cannot mount a banner over the layout being measured.
+    with tempfile.TemporaryDirectory(prefix="mt-frame-probe-") as root:
+        data_root = Path(root) / "data"
+        config_root = Path(root) / "config"
+        data_root.mkdir()
+        config_root.mkdir()
+        environment = dict(os.environ)
+        environment["MT_FRAME_PROBE"] = "1"
+        environment["MT_FRAME_PROBE_OUT"] = str(a.out)
+        environment["MARKTURBO_DATA_DIR"] = str(data_root)
+        environment["MARKTURBO_CONFIG_DIR"] = str(config_root)
+        with open(log, "wb") as err:
+            p = subprocess.Popen(
+                [str(a.exe), str(a.fixture)],
+                stdout=subprocess.DEVNULL,
+                stderr=err,
+                env=environment,
+            )
+        try:
+            returncode = p.wait(timeout=a.timeout)
+        except subprocess.TimeoutExpired:
+            kill_and_wait(p)
+            sys.exit(f"frame probe did not finish within {a.timeout:g}s; see {log}")
+        if returncode != 0:
+            sys.exit(f"frame probe exited with {returncode}; see {log}")
     if not a.out.is_file():
         sys.exit(f"frame probe wrote no report; see {log}")
-    lines, usable = frame_probe_summary(json.loads(a.out.read_text(encoding="utf-8")))
+    try:
+        report = json.loads(a.out.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        sys.exit(f"frame probe wrote an unreadable report ({error}); see {log}")
+    lines, usable = frame_probe_summary(report)
     print("\n".join(lines))
     print(f"report {a.out}")
     if not usable:
