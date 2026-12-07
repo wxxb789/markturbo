@@ -10,7 +10,7 @@ Contract: [Apple-grade motion](goals/21-apple-grade-motion.md).
 | 21-E | Frame-time probe and the `before` baseline | probe landed; baseline capture deferred to [Goal 24](goals/24-gui-e2e-verification.md) |
 | 21-A | Emission (`glow.rs`, `motion.rs` Heat, rail dot, stale drain) | not started |
 | 21-C | Pointer and keyboard motion (sidebar, prims, titlebar) | not started |
-| 21-D | Editor retention | not started |
+| 21-D | Editor retention | merged in PR #123 |
 
 ## Frame-cost gate (Done when 6, amendments 3 and 5)
 
