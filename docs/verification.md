@@ -232,6 +232,9 @@ Pass conditions, per scenario (amendment 3): after `p95 ≤ before p95 + 1 ms`,
 and no frame above 33 ms inside an after-build animation window. Because the
 probe measures the machine, run it on an idle desktop and never read a run
 whose `presented` is `false` or whose `windows_with_frames` is below `repeats`.
+Do not type or interact while it runs: the sweep drives the app itself and
+closes it when the report is written, and an edit would raise the quit guard
+and leave the window open.
 The 2026-12-08 capture ran on a throttled remote-desktop session (~10.7 Hz
 `DwmFlush`) and is therefore not a measurement; the live capture, with its
 preflight, is [Goal 24](goals/24-gui-e2e-verification.md).

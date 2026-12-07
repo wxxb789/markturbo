@@ -798,11 +798,19 @@ class FrameProbeReportTests(unittest.TestCase):
     def test_a_foreign_identity_or_document_is_not_a_measurement(self) -> None:
         for mutate in (
             lambda report: report.update(repeats=0),
+            lambda report: report.update(repeats=1),
             lambda report: report["document"].update(view="preview"),
             lambda report: report["document"].update(lines=1000),
         ):
             report = self.report()
             mutate(report)
+            _, usable = probe.frame_probe_summary(report)
+            self.assertFalse(usable)
+
+    def test_a_non_finite_measurement_is_not_a_measurement(self) -> None:
+        for value in (float("nan"), float("inf")):
+            report = self.report()
+            report["scenarios"][0]["interval_ms"]["p95"] = value
             _, usable = probe.frame_probe_summary(report)
             self.assertFalse(usable)
 

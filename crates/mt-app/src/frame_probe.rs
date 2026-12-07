@@ -267,7 +267,10 @@ impl Probe {
             return;
         }
         let probe = self.clone();
-        request_animation_frame(move |at| probe.frame(at));
+        // Bound to the app's owner, like every other frame chain in the app,
+        // so the request outlives whichever task or callback asked for it.
+        self.state
+            .owned(|| request_animation_frame(move |at| probe.frame(at)));
     }
 
     fn frame(self: &Rc<Self>, at: Instant) {

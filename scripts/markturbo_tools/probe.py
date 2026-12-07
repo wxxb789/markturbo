@@ -20,6 +20,7 @@ import argparse
 import ctypes
 import ctypes.wintypes as wt
 import json
+import math
 import os
 import re
 import shutil
@@ -110,6 +111,9 @@ FRAME_PROBE_SCENARIOS = (
     "card-enter",
     "card-exit",
 )
+# The amendment's repeat count; a report for another count is not its
+# measurement.
+FRAME_PROBE_REPEATS = 20
 # The amendment's fixture is exactly this many lines; a smaller document is not
 # the measurement it names.
 FRAME_PROBE_DOCUMENT_LINES = 10_000
@@ -1491,8 +1495,18 @@ def cmd_memory(a: argparse.Namespace) -> None:
 
 
 def _frame_number(value: object) -> bool:
-    """Whether `value` is a real measurement (a bool is not a number here)."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """Whether `value` is a real, finite measurement (not a bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    )
+
+
+def _frame_count(value: object) -> bool:
+    """Whether `value` is a whole, non-negative count."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def frame_composition_median_ms(waits: int = 24) -> float | None:
@@ -1559,9 +1573,7 @@ def frame_probe_summary(report: dict[str, object]) -> tuple[list[str], bool]:
     usable = (
         report.get("schema") == FRAME_PROBE_SCHEMA
         and report.get("presented") is True
-        and isinstance(repeats, int)
-        and not isinstance(repeats, bool)
-        and repeats > 0
+        and repeats == FRAME_PROBE_REPEATS
         and isinstance(document, dict)
         and document.get("view") == "split"
         and _frame_number(document.get("lines"))
@@ -1586,7 +1598,13 @@ def frame_probe_summary(report: dict[str, object]) -> tuple[list[str], bool]:
         # trigger-to-first-frame latency (amendment 5).
         animated = _frame_number(window_ms) and window_ms > 0
         measured = _frame_stats(entry.get("interval_ms" if animated else "first_frame_ms"))
-        complete = windows == repeats and with_frames == windows and measured
+        complete = (
+            _frame_count(windows)
+            and windows == repeats
+            and _frame_count(with_frames)
+            and with_frames == windows
+            and measured
+        )
         usable = usable and complete
         interval = entry.get("interval_ms")
         interval = interval if isinstance(interval, dict) else {}
@@ -1617,6 +1635,7 @@ def cmd_frame(a: argparse.Namespace) -> None:
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.unlink(missing_ok=True)
     log = a.log or a.out.with_suffix(".log")
+    log.parent.mkdir(parents=True, exist_ok=True)
     # A fresh profile: the probe's pane and sidebar writes go to a temporary
     # settings file instead of the user's, and a checkpoint left in the real
     # data root cannot mount a banner over the layout being measured.
@@ -1640,8 +1659,10 @@ def cmd_frame(a: argparse.Namespace) -> None:
         try:
             returncode = p.wait(timeout=a.timeout)
         except subprocess.TimeoutExpired:
-            kill_and_wait(p)
             sys.exit(f"frame probe did not finish within {a.timeout:g}s; see {log}")
+        finally:
+            if p.poll() is None:
+                kill_and_wait(p)
         if returncode != 0:
             sys.exit(f"frame probe exited with {returncode}; see {log}")
     if not a.out.is_file():
@@ -1650,6 +1671,8 @@ def cmd_frame(a: argparse.Namespace) -> None:
         report = json.loads(a.out.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         sys.exit(f"frame probe wrote an unreadable report ({error}); see {log}")
+    if not isinstance(report, dict):
+        sys.exit(f"frame probe wrote a report that is not an object; see {log}")
     lines, usable = frame_probe_summary(report)
     print("\n".join(lines))
     print(f"report {a.out}")
