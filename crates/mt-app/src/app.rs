@@ -1,13 +1,13 @@
 //! The application root: startup, the checkpoint ticker, and the shell.
 //!
 //! Components run once; every changing value is a signal. The shell is re-keyed
-//! when the language changes or the window crosses a layout breakpoint, so a
-//! surface that is expensive to update (the settings page, a tree, a preview)
-//! is rebuilt instead of patched.
+//! when the language changes, so its copy is rebuilt from the new language. The
+//! layout breakpoints are reactive inside the shell instead: crossing 1040 or
+//! 1280 points re-lays the room out without replacing the mounted editor
+//! (Goal 21's owner decision, 2026-11-24).
 
 use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
-use mt_core::settings::Language;
 use nsh_core::{
     Points,
     desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes},
@@ -15,10 +15,7 @@ use nsh_core::{
     prelude::*,
 };
 
-use crate::{
-    state::AppState,
-    ui::{self, tokens::Layout},
-};
+use crate::{state::AppState, ui};
 
 pub const CHECKPOINT_TICK: Duration = Duration::from_secs(1);
 
@@ -82,41 +79,8 @@ pub fn App() -> impl IntoElement {
             if ui::cjk_optics::capture_requested() {
                 return ui::cjk_optics::capture(state.companion_font.clone()).into_element();
             }
-            shell(state, status).into_element()
+            ui::shell::shell_root(state, status).into_element()
         })
-}
-
-/// The shell as the main window's content.
-fn shell(state: AppState, status: ui::notices::StatusPresence) -> impl IntoElement {
-    let shell_state = state.clone();
-    view()
-        .flex_1()
-        .h(relative(1.0))
-        .w_full()
-        .bg(move || ui::tokens::palette().room)
-        .text_color(move || ui::tokens::palette().ink)
-        .child(each(
-            move || {
-                vec![(
-                    shell_state.settings.get().language,
-                    Layout::of(ui::shell::client_width_now()),
-                )]
-            },
-            |key: &(Language, Layout)| (language_code(key.0), layout_code(key.1)),
-            {
-                let state = state.clone();
-                move |key: ReadSignal<(Language, Layout)>, _| {
-                    let (language, layout) = key.get();
-                    log::debug!(
-                        "layout: {:?} at {} wide",
-                        layout,
-                        ui::shell::client_width_now()
-                    );
-                    ui::shell::shell_with_status(state.clone(), language, layout, status)
-                        .into_element()
-                }
-            },
-        ))
 }
 
 /// The file or folder to open at startup: the first command-line argument,
@@ -152,21 +116,6 @@ fn main_window_attributes() -> WindowAttributes {
         px(ui::tokens::WINDOW_MIN_H),
     )));
     attributes
-}
-
-fn language_code(language: Language) -> u8 {
-    match language {
-        Language::English => 0,
-        Language::Chinese => 1,
-    }
-}
-
-fn layout_code(layout: Layout) -> u8 {
-    match layout {
-        Layout::Wide => 0,
-        Layout::Medium => 1,
-        Layout::Narrow => 2,
-    }
 }
 
 /// Marks the checkpoint ticker inactive when the window's owner is disposed,

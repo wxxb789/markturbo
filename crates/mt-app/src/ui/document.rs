@@ -32,7 +32,7 @@ use nsh_core::{
 
 use crate::{
     state::{AppState, Tab},
-    ui::{glow, motion, notices, revision, titlebar, tokens},
+    ui::{glow, motion, notices, revision, settings, titlebar, tokens},
 };
 
 /// How far the new text arrives from on a clean reload ("about 6 px", Goal 22
@@ -42,7 +42,11 @@ const RELOAD_SLIP_PX: f32 = 6.0;
 const RELOAD_SLIP_DIM: f32 = 0.35;
 
 /// The text stage's source view. The shell keys the slot by tab identity;
-/// changing the view track never replaces the mounted editor.
+/// changing the view track never replaces the mounted editor, and Settings
+/// covers the stage instead of replacing it, so the active tab keeps its
+/// caret, selection, scroll offset and undo history. A tab switch does replace
+/// the editor (and with it the undo history); that measured limit is recorded
+/// in `docs/goal-21-acceptance.md`.
 pub fn column(state: AppState) -> impl IntoElement {
     let active = state.clone();
     each(
@@ -92,6 +96,7 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
     let camera_tab = tab.clone();
     let styles_state = state.clone();
     let numbers_state = state.clone();
+    let read_only_state = state.clone();
     let editor_ref = component_ref::<Editor>();
     // Review selection reads this editor's selection live: once the editor
     // is unmounted, the handle reaches nothing.
@@ -271,6 +276,10 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
                     editor()
                         .component_ref(&editor_ref)
                         .value(move || Some(edit_tab.text.get()))
+                        // Settings covers the room: the editor keeps its
+                        // state, but an edit typed for the page must not
+                        // reach the covered document.
+                        .read_only(move || settings::is_open(&read_only_state))
                         // `language` would turn syntect's reading palette on; Afterglow
                         // colours nothing of yours, so the editor stays plain and the
                         // decorations carry the punctuation ink.

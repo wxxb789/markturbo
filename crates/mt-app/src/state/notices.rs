@@ -120,7 +120,7 @@ impl AppState {
 
     pub(crate) fn notify_error(&self, message: impl Into<SharedString>) {
         // An error belongs to the surface the user is on: with Settings open,
-        // the editor's status line is not mounted to show it.
+        // the editor's status line is covered, so the page's line shows it.
         let surface = if self.settings_is_open() {
             StatusSurface::Settings
         } else {

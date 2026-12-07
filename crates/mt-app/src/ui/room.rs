@@ -9,38 +9,33 @@ use crate::{
     state::{AppState, ClosedLayer},
     ui::{
         rail::{Palette, PaletteMode},
-        review, shell,
+        review,
         tokens::Layout,
         welcome,
     },
 };
 
 /// One room shortcut: the key, what it runs, and whether the Settings page
-/// (which replaces the rail) leaves it bound.
+/// (which covers the rail) leaves it bound.
 struct RoomKey {
     key: &'static str,
     action: fn(&AppState, &RoomKeys),
     /// The page keeps the shortcut: the document commands work while the
-    /// rail — and with it the palette and the tab strip — is replaced.
+    /// rail — and with it the palette and the tab strip — is covered.
     in_settings: bool,
 }
 
 /// What the room's shortcuts act on besides the state: the palette's signals
-/// (the rail owns the palette) and the rail's own open state.
+/// (the rail owns the palette) and the shell's breakpoint.
 #[derive(Clone, Copy)]
 pub(super) struct RoomKeys {
     palette: Palette,
-    narrow: bool,
-    open: Signal<bool>,
+    layout: Memo<Layout>,
 }
 
 impl RoomKeys {
-    pub(super) fn new(palette: Palette, narrow: bool, open: Signal<bool>) -> Self {
-        Self {
-            palette,
-            narrow,
-            open,
-        }
+    pub(super) fn new(palette: Palette, layout: Memo<Layout>) -> Self {
+        Self { palette, layout }
     }
 }
 
@@ -97,8 +92,14 @@ const ROOM_KEYS: [RoomKey; 9] = [
     RoomKey {
         key: "mod+b",
         action: |state, keys| {
-            state.toggle_sidebar(Layout::of(shell::client_width_now()).field_overlays());
-            if keys.narrow && !keys.open.get_untracked() {
+            let narrow = keys.layout.get_untracked().field_overlays();
+            state.toggle_sidebar(narrow);
+            let open = if narrow {
+                state.sidebar_overlay
+            } else {
+                state.sidebar_open
+            };
+            if narrow && !open.get_untracked() {
                 state.focus_editor();
             }
         },

@@ -80,9 +80,13 @@ impl AppState {
         self.settings_scroll_offset.set(0.0);
         self.refresh_usage_counts();
         self.close_sidebar_overlay();
+        // The page covers a room that stays mounted (Goal 21's editor
+        // retention): the editor under it must not keep the keyboard, or a
+        // keystroke meant for the page would edit the hidden document.
+        self.blur_source_editor();
         self.settings_open.set(true);
-        // The rail unmounts with the workspace: its palette must not eat the
-        // first Escape from behind the page.
+        // The rail's palette is covered along with the room: it must not eat
+        // the first Escape from behind the page.
         self.close_palette();
         self.sync_undo_surface();
     }
