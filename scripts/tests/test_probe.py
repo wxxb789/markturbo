@@ -757,6 +757,7 @@ class FrameProbeReportTests(unittest.TestCase):
                     "window_ms": 200.0,
                     "windows": windows,
                     "windows_with_frames": windows if presented else 0,
+                    "windows_incomplete": 0,
                     "frames": windows * 12 if presented else 0,
                     "interval_ms": intervals if presented else {
                         "p50": None, "p95": None, "max": None,
@@ -792,6 +793,14 @@ class FrameProbeReportTests(unittest.TestCase):
         # while no interval proves a second display frame followed the first.
         report = self.report()
         report["scenarios"][2]["interval_ms"] = {"p50": None, "p95": None, "max": None}
+        _, usable = probe.frame_probe_summary(report)
+        self.assertFalse(usable)
+
+    def test_an_incomplete_window_is_not_a_measurement(self) -> None:
+        # A window closed by the driver's deadline has no trailing observation;
+        # its closing frame's cost is missing, so it must not be accepted.
+        report = self.report()
+        report["scenarios"][4]["windows_incomplete"] = 1
         _, usable = probe.frame_probe_summary(report)
         self.assertFalse(usable)
 

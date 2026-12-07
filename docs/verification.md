@@ -226,15 +226,20 @@ nothing is pooled across scenarios.
 The report (`schema`: `markturbo-frame-probe/1`) holds `repeats`, `layout`, the
 window size in points, the document's line count and view (no path, title or
 text), and per scenario `windows`, `windows_with_frames`, `frames`,
-`interval_ms` and `first_frame_ms` as `p50`, `p95` and `max`. Percentiles use
-the nearest-rank rule of `scripts/markturbo_tools/metrics.py`. Top-level
-`intervals` counts every interval measured and `presented` is whether any
-exists. The numbers are recorded in [goal-21-acceptance.md](goal-21-acceptance.md).
+`windows_incomplete`, `interval_ms` and `first_frame_ms` as `p50`, `p95` and
+`max`. Percentiles use the nearest-rank rule of
+`scripts/markturbo_tools/metrics.py`. A window is incomplete when its deadline
+passed before the trailing frame arrived; its closing frame's cost is missing,
+so the runner refuses the run. Top-level `intervals` counts every interval
+measured, `presented` is whether any exists, and `incomplete` counts the
+incomplete windows. The numbers are recorded in
+[goal-21-acceptance.md](goal-21-acceptance.md).
 
 Pass conditions, per scenario (amendment 3): after `p95 ≤ before p95 + 1 ms`,
 and no frame above 33 ms inside an after-build animation window. Because the
 probe measures the machine, run it on an idle desktop and never read a run
-whose `presented` is `false` or whose `windows_with_frames` is below `repeats`.
+whose `presented` is `false`, whose `windows_with_frames` is below `repeats`,
+or whose `windows_incomplete` is above zero.
 Do not type or interact while it runs: the sweep drives the app itself and
 closes it when the report is written, and an edit would raise the quit guard
 and leave the window open.

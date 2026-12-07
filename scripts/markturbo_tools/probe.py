@@ -1593,6 +1593,7 @@ def frame_probe_summary(report: dict[str, object]) -> tuple[list[str], bool]:
             continue
         windows = entry.get("windows")
         with_frames = entry.get("windows_with_frames")
+        incomplete = entry.get("windows_incomplete")
         window_ms = entry.get("window_ms")
         # An instant scenario has no interval to compare: its measure is the
         # trigger-to-first-frame latency (amendment 5).
@@ -1603,6 +1604,8 @@ def frame_probe_summary(report: dict[str, object]) -> tuple[list[str], bool]:
             and windows == repeats
             and _frame_count(with_frames)
             and with_frames == windows
+            and _frame_count(incomplete)
+            and incomplete == 0
             and measured
         )
         usable = usable and complete

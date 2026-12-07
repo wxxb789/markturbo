@@ -110,6 +110,9 @@ struct Window {
     /// The frame that presented the animation's final state was seen; one
     /// more frame measures what drawing and presenting it cost.
     closing: bool,
+    /// That one more frame arrived, so the closing frame's cost is in the
+    /// sample.
+    trailing: bool,
 }
 
 /// A closed window's numbers. Intervals are in milliseconds between
@@ -119,6 +122,10 @@ struct ClosedWindow {
     scenario: Scenario,
     intervals_ms: Vec<f64>,
     first_frame_ms: Option<f64>,
+    /// The trailing observation completed. A window closed by the next step's
+    /// deadline instead is missing the cost of its closing frame and refuses
+    /// the run rather than hiding it.
+    complete: bool,
 }
 
 /// The window bookkeeping, split from the app so it is testable on its own.
@@ -136,6 +143,7 @@ impl Windows {
             opened: at,
             frames: Vec::new(),
             closing: false,
+            trailing: false,
         });
     }
 
@@ -155,6 +163,7 @@ impl Windows {
         }
         window.frames.push(at);
         if window.closing {
+            window.trailing = true;
             return true;
         }
         if at.saturating_duration_since(window.opened) >= window.scenario.window() {
@@ -180,6 +189,7 @@ impl Windows {
             scenario: window.scenario,
             intervals_ms,
             first_frame_ms,
+            complete: window.trailing,
         });
     }
 
@@ -208,6 +218,10 @@ impl Windows {
                     "windows_with_frames": windows
                         .iter()
                         .filter(|window| window.first_frame_ms.is_some())
+                        .count(),
+                    "windows_incomplete": windows
+                        .iter()
+                        .filter(|window| !window.complete)
                         .count(),
                     "frames": frames(&windows),
                     "interval_ms": stats(&mut intervals),
@@ -335,6 +349,11 @@ impl Probe {
             .iter()
             .map(|window| window.intervals_ms.len())
             .sum();
+        let incomplete = windows
+            .closed
+            .iter()
+            .filter(|window| !window.complete)
+            .count();
         json!({
             "schema": "markturbo-frame-probe/1",
             "repeats": REPEATS,
@@ -346,6 +365,7 @@ impl Probe {
             // composition preflight accepted proves two display frames.
             "intervals": intervals,
             "presented": intervals > 0,
+            "incomplete": incomplete,
             "scenarios": windows.scenarios(),
         })
     }
@@ -554,8 +574,25 @@ async fn run_steps(probe: &Rc<Probe>, tab_id: u64) {
             Step::Card(true) => probe.state.guard.set(Some(guard.clone())),
             Step::Card(false) => probe.state.guard_cancel(),
         }
-        sleep(step.settle().as_millis() as u64 + GAP_MS).await;
+        match step.scenario() {
+            // The window closes on its own once the trailing frame lands; a
+            // window that never does is kept as incomplete, not silently cut.
+            Some(scenario) => await_window(probe, scenario.window()).await,
+            None => sleep(step.settle().as_millis() as u64).await,
+        }
+        sleep(GAP_MS).await;
     }
+}
+
+/// Waits for the probe's window to close on its trailing frame. Past a generous
+/// deadline it closes it anyway; the window is then reported incomplete and
+/// the runner refuses the run, so a stall cannot disappear from the sample.
+async fn await_window(probe: &Rc<Probe>, window: Duration) {
+    let deadline = now() + window + Duration::from_millis(GAP_MS + 1_000);
+    while probe.windows.borrow().open.is_some() && now() < deadline {
+        sleep(10).await;
+    }
+    probe.close_last_window();
 }
 
 /// The sidebar's open state through the same signal its Ctrl+B path flips: the
@@ -650,6 +687,7 @@ mod tests {
             .expect("the card window is reported");
         assert_eq!(entry["windows"], 1);
         assert_eq!(entry["windows_with_frames"], 0);
+        assert_eq!(entry["windows_incomplete"], 1);
         assert_eq!(entry["frames"], 0);
         assert_eq!(entry["interval_ms"]["p95"], Value::Null);
     }
