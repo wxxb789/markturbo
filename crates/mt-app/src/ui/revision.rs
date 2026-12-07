@@ -60,7 +60,7 @@ use crate::{
     state::{AppState, RevisionDecisions, RevisionHunkView, Tab},
     ui::{
         glow,
-        motion::{self, EASE_IN_OUT, Heat, LINEAR},
+        motion::Heat,
         prims, review, room, titlebar,
         tokens::{self, SPACE_1, SPACE_2, SPACE_3},
     },
@@ -209,9 +209,9 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
     let now = state.revision_decisions;
     let heat = Heat::cold();
 
-    bind_keys(&state, heat);
+    bind_keys(&state, heat.clone());
     bind_busy_escape(&state);
-    watch_heat(hunks, now, heat);
+    watch_heat(hunks, now, heat.clone());
 
     let stale_state = state.clone();
     let stale_action = state.clone();
@@ -285,7 +285,7 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
         // row under them.
         .child(when(
             move || hunks.with(|hunks| !hunks.is_empty()),
-            move || rows(rows_state.clone(), language, hunks, now, heat),
+            move || rows(rows_state.clone(), language, hunks, now, heat.clone()),
         ))
         // Pips, the count, Undo and the actions — pinned under the scroll.
         .child(when(
@@ -419,12 +419,19 @@ fn rows(
                         };
                         let docked_state = list_state.clone();
                         let line_state = list_state.clone();
+                        let row_heat = heat.clone();
                         // The item arrives as a signal that follows its row: a row's
                         // key can outlive one proposal (revision numbering restarts),
                         // so every piece of content is bound, never copied out here.
                         let row = view().w_full().child(
                             when(docked, move || {
-                                docked_proposal(docked_state.clone(), language, hunk, heat, now)
+                                docked_proposal(
+                                    docked_state.clone(),
+                                    language,
+                                    hunk,
+                                    &row_heat,
+                                    now,
+                                )
                             })
                             .otherwise(move || {
                                 one_line(line_state.clone(), language, hunk, now, index)
@@ -458,9 +465,9 @@ fn docked_proposal(
     state: AppState,
     language: Language,
     hunk: ReadSignal<RevisionHunkView>,
-    heat: Heat,
+    heat: &Heat,
     now: Signal<RevisionDecisions>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let reason = move || hunk.with(|hunk| hunk.rationale.clone());
     let message_condition = {
         let state = state.clone();
@@ -549,42 +556,56 @@ fn docked_proposal(
                                     },
                                 ))
                         }))
-                        .child(when(has_after, move || {
-                            // A labelled group whose lines are its text
-                            // children: what a screen reader reads as the
-                            // proposal.
-                            view()
-                                .test_id("revision-proposal-after")
-                                .label(S::Proposed.text(language))
-                                .w_full()
-                                .flex_col()
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .flex_col()
-                                        .bg(move || tokens::palette().added_plate)
-                                        .child(each(
-                                            after_lines,
-                                            |(index, _): &(usize, SharedString)| *index,
-                                            move |line: ReadSignal<(usize, SharedString)>, _| {
-                                                let added = heat.glyph(
-                                                    tokens::adaptive_color(|palette| palette.ink),
-                                                    tokens::adaptive_color(|palette| palette.ember),
-                                                    tokens::adaptive_color(|palette| palette.added),
-                                                );
-                                                text(move || line.with(|(_, line)| line.clone()))
+                        .child(when(has_after, {
+                            let after_heat = heat.clone();
+                            move || {
+                                // A labelled group whose lines are its text
+                                // children: what a screen reader reads as the
+                                // proposal.
+                                let lines_heat = after_heat.clone();
+                                view()
+                                    .test_id("revision-proposal-after")
+                                    .label(S::Proposed.text(language))
+                                    .w_full()
+                                    .flex_col()
+                                    .child(
+                                        view()
+                                            .w_full()
+                                            .flex_col()
+                                            .bg(move || tokens::palette().added_plate)
+                                            .child(each(
+                                                after_lines,
+                                                |(index, _): &(usize, SharedString)| *index,
+                                                move |line: ReadSignal<(usize, SharedString)>, _| {
+                                                    let added = lines_heat.glyph(
+                                                        tokens::adaptive_color(|palette| {
+                                                            palette.ink
+                                                        }),
+                                                        tokens::adaptive_color(|palette| {
+                                                            palette.ember
+                                                        }),
+                                                        tokens::adaptive_color(|palette| {
+                                                            palette.added
+                                                        }),
+                                                    );
+                                                    text(move || {
+                                                        line.with(|(_, line)| line.clone())
+                                                    })
                                                     .font_family(tokens::FONT_SOURCE)
                                                     .text_size(px(tokens::TYPE_SOURCE))
                                                     .line_height(px(tokens::TYPE_SOURCE_LINE))
                                                     // The palette's added colour,
                                                     // with the settling heat bound
                                                     // over it.
-                                                    .text_color(move || tokens::palette().added)
+                                                    .text_color(move || {
+                                                        tokens::palette().added
+                                                    })
                                                     .bind_color(&added)
-                                            },
-                                        )),
-                                )
-                                .child(prims::bloom(heat, 6.0))
+                                                },
+                                            )),
+                                    )
+                                    .child(prims::bloom(after_heat.clone(), 6.0))
+                            }
                         })),
                 ),
         )
@@ -602,7 +623,8 @@ fn docked_proposal(
                 .child(
                     prims::primary_action("revision-accept", S::Accept.text(language), {
                         let state = accept_state.clone();
-                        move || decide(&state, heat, true)
+                        let heat = heat.clone();
+                        move || decide(&state, &heat, true)
                     })
                     .disabled(accept_condition)
                     .disabled_style(|style| style.opacity(0.5)),
@@ -612,7 +634,8 @@ fn docked_proposal(
                     S::Reject.text(language),
                     {
                         let state = reject_state.clone();
-                        move || decide(&state, heat, false)
+                        let heat = heat.clone();
+                        move || decide(&state, &heat, false)
                     },
                 )),
         )
@@ -622,12 +645,12 @@ fn docked_proposal(
 /// in the band it covers belongs to the line under it — the row above the
 /// docked hunk stays clickable. The plate carries the glow and takes no
 /// presses itself.
-fn halo_off_the_pointer(heat: Heat) -> impl IntoElement {
+fn halo_off_the_pointer(heat: &Heat) -> impl IntoElement + use<> {
     view()
         .absolute()
         .inset(px(0.0))
         .pointer_events(PointerEvents::None)
-        .child(prims::halo(heat))
+        .child(prims::halo(heat.clone()))
 }
 
 fn one_line(
@@ -877,9 +900,11 @@ fn bind_keys(state: &AppState, heat: Heat) {
             return;
         }
         let keys = state.clone();
-        on_key("a", move |_| decide(&keys, heat, true));
+        let accept = heat.clone();
+        on_key("a", move |_| decide(&keys, &accept, true));
         let keys = state.clone();
-        on_key("r", move |_| decide(&keys, heat, false));
+        let reject = heat.clone();
+        on_key("r", move |_| decide(&keys, &reject, false));
         let keys = state.clone();
         on_key("j", move |_| keys.revision_move_by(1));
         let keys = state.clone();
@@ -915,7 +940,7 @@ fn bind_busy_escape(state: &AppState) {
 /// Make the current hunk's decision — the state records it and writes its
 /// text; the docked proposal extinguishes while the state brings the next
 /// undecided hunk into the reading position.
-fn decide(state: &AppState, heat: Heat, accepted: bool) {
+fn decide(state: &AppState, heat: &Heat, accepted: bool) {
     if state.revision_decide(accepted) {
         heat.extinguish();
     }
@@ -944,19 +969,6 @@ fn dismiss(state: &AppState) {
 
 // ─── heat ─────────────────────────────────────────────────────────────────
 
-/// The docked proposal ignites and stays hot: the ignition's rise without its
-/// decay — this state's one HOT item, like the current question in a review.
-fn ignite_hot(heat: Heat) {
-    let value = heat.value();
-    value.stop();
-    let (ms, easing) = if motion::reduced_motion() {
-        (motion::REDUCED_CROSSFADE_MS, EASE_IN_OUT)
-    } else {
-        (motion::IGNITE_MS, LINEAR)
-    };
-    value.timing(1.0, ms, easing);
-}
-
 /// Keeps the heat on what the field is asking to be judged: ignite when an
 /// undecided hunk comes into the reading position (`J` / `K`, a row press, or
 /// the advance after a decision), extinguish the moment it is decided — the
@@ -981,7 +993,9 @@ fn watch_heat(hunks: Signal<Vec<RevisionHunkView>>, now: Signal<RevisionDecision
         if previous == key {
             return;
         }
-        ignite_hot(heat);
+        // The docked proposal is this state's one HOT item: it ignites and
+        // stays hot, like the current question in a review.
+        heat.ignite_hold();
     });
 }
 
@@ -1885,8 +1899,10 @@ mod tests {
             .expect("accept the first hunk");
         app.wait_for("text:1 of 2 decided")
             .expect("the first decision");
-        app.next_frame(Duration::from_millis(motion::EXTINGUISH_MS as u64 + 20))
-            .expect("the next hunk docks");
+        app.next_frame(Duration::from_millis(
+            crate::ui::motion::EXTINGUISH_MS as u64 + 20,
+        ))
+        .expect("the next hunk docks");
         app.press("id:revision-accept")
             .expect("accept the second hunk");
         app.wait_for("text:2 of 2 decided")
