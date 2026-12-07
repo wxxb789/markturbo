@@ -87,3 +87,44 @@ triggers per scenario, the window = motion token) is unit-tested in
 `crates/mt-app/src/frame_probe.rs`; the report summarizer that refuses a BLOCKED
 or non-presenting run is `probe.frame_probe_summary` with tests in
 `scripts/tests/test_probe.py`.
+
+## Lane 21-D: editor retention (Done when 5)
+
+The window is no longer re-keyed by the layout breakpoint. `app.rs` still
+re-keys the shell when the language changes, but a breakpoint is a value the
+mounted shell reads (`Layout::of(shell::client_width_now())`); the rail is the
+only surface keyed by it. Crossing 1040 or 1280 re-lays the room out on the
+same editor. Settings mounts as an opaque layer over the still-mounted room
+instead of replacing it (`ui/shell.rs`); because the page covers the editor,
+`AppState::open_settings` blurs the source editor so a keystroke meant for the
+page cannot edit the hidden document.
+
+Proof tests (Headless, `crates/mt-app/src/ui/shell.rs`):
+
+- `settings_round_trip_keeps_the_editor_and_its_state` types on a plain line,
+  places the caret and a two-character selection, opens and closes Settings,
+  and proves the same editor node still replaces exactly the selected
+  characters, that one `mod+z` undoes the edit, and that a scrolled viewport
+  returns to the same row at the same y. A `q` typed while the page is open
+  leaves the document unchanged.
+- `crossing_the_breakpoints_keeps_the_editor_and_its_state` does the same
+  across 1440 → 1200 (the 1280 boundary), 1200 → 1000 (the 1040 boundary) and
+  1000 → 1300 (both at once): the editor node id never changes, the selection
+  still replaces in place, the undo history still reverts the edit, and the
+  scrolled viewport keeps its row and y.
+- `returning_from_settings_keeps_the_room_mounted_in_place` keeps the recovery
+  banner and the document slot mounted with no layout animation across the
+  Settings round trip.
+
+**Measured limit: tab switches.** `document::column` keys the editor row by the
+active tab's id, so switching tabs unmounts the editor. nsh 0.8 keeps an
+`Editor`'s model (selections, scroll offset, undo) in the mounted component and
+the app holds no snapshot of it, so a tab switch loses the previous tab's caret,
+scroll offset and undo history. The active tab's state survives opening and
+closing Settings and crossing the breakpoints, as the tests above prove.
+Measured in the same Headless fixture: switching tabs changed the editor's
+node, the typed text stayed (the app owns it), and one `mod+z` left that text in
+place — the undo history did not cross.
+Keeping every open tab mounted would need one editor and native input per tab
+and a hand-off of the single `attach_source_editor` owner, which this lane did
+not take on; the limit is recorded here rather than claimed as preserved.

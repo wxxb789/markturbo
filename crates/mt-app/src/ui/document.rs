@@ -42,7 +42,11 @@ const RELOAD_SLIP_PX: f32 = 6.0;
 const RELOAD_SLIP_DIM: f32 = 0.35;
 
 /// The text stage's source view. The shell keys the slot by tab identity;
-/// changing the view track never replaces the mounted editor.
+/// changing the view track never replaces the mounted editor, and Settings
+/// covers the stage instead of replacing it, so the active tab keeps its
+/// caret, selection, scroll offset and undo history. A tab switch does replace
+/// the editor (and with it the undo history); that measured limit is recorded
+/// in `docs/goal-21-acceptance.md`.
 pub fn column(state: AppState) -> impl IntoElement {
     let active = state.clone();
     each(

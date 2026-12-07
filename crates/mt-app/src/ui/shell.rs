@@ -26,38 +26,56 @@ use crate::{
     },
 };
 
-/// The window: title row, sidebar, document stage and overlay layer.
+/// The window at `layout`: the probe's shell, laid out at one breakpoint.
 ///
-/// `layout` is the breakpoint `app.rs` re-keyed the shell with, so a shell that
-/// is rebuilt is a shell that crosses one.
+/// The app's own window follows its measured width ([`shell_live`]), so
+/// crossing 1040 or 1280 re-lays the room out without rebuilding it.
 pub fn shell(state: AppState, language: Language, layout: Layout) -> impl IntoElement {
     let status = notices::StatusPresence::new(state.clone());
-    shell_with_status(state, language, layout, status)
+    shell_for(state, language, computed(move || layout), status)
 }
 
-pub(crate) fn shell_with_status(
+/// The app's window: the layout follows the shell's measured client width.
+///
+/// The breakpoint is a value the mounted shell reads ([`Layout::of`] of
+/// [`client_width_now`]), never a key it is rebuilt by: the source editor is
+/// outside every breakpoint-keyed row, so its caret, selection, scroll offset
+/// and undo history survive crossing 1040 or 1280 (Goal 21's owner decision).
+pub(crate) fn shell_live(
     state: AppState,
     language: Language,
-    layout: Layout,
     status: notices::StatusPresence,
 ) -> impl IntoElement {
-    // Settings mounts in place of the rail, so the shell owns clearing the
-    // narrow overlay when a breakpoint changes with Settings still open.
-    if !layout.field_overlays() {
-        state.sidebar_overlay.set(false);
-    }
-    // The room's own shortcuts are one table behind one gate, bound here
-    // because the shell outlives the rail the Settings page replaces
-    // ([`crate::ui::room::bind_room_keys`]).
+    shell_for(
+        state,
+        language,
+        computed(move || Layout::of(client_width_now())),
+        status,
+    )
+}
+
+fn shell_for(
+    state: AppState,
+    language: Language,
+    layout: Memo<Layout>,
+    status: notices::StatusPresence,
+) -> impl IntoElement {
+    // Settings covers the room, so the shell owns clearing the narrow overlay
+    // when a breakpoint changes with Settings still open.
+    effect({
+        let state = state.clone();
+        move || {
+            let layout = layout.get();
+            log::debug!("layout: {:?} at {} wide", layout, client_width_now());
+            if !layout.field_overlays() {
+                state.sidebar_overlay.set(false);
+            }
+        }
+    });
+    // The room's own shortcuts are one table behind one gate
+    // ([`crate::ui::room::bind_room_keys`]); they are bound with the rail row
+    // below, the only surface keyed by the breakpoint they follow.
     let palette = rail::Palette::new(&state);
-    room::bind_room_keys(
-        &state,
-        room::RoomKeys::new(
-            palette,
-            layout.field_overlays(),
-            rail::open_signal(&state, layout),
-        ),
-    );
     let body_state = state.clone();
     let capture_state = state.clone();
     let drag_state = state.clone();
@@ -103,26 +121,49 @@ pub(crate) fn shell_with_status(
         .line_height(px(tokens::TYPE_UI_LINE))
         .child(titlebar::title_row(state.clone(), language))
         .child(
-            when(
-                {
-                    let state = body_state.clone();
-                    move || settings::is_open(&state)
-                },
-                {
-                    let state = body_state.clone();
-                    move || settings::page(state.clone(), language, status).into_element()
-                },
-            )
-            .otherwise({
-                let state = body_state;
-                move || workspace(state.clone(), language, layout, status, palette).into_element()
-            }),
+            view()
+                .test_id("room")
+                .relative()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                // The Settings page covers the room; it never replaces it, so
+                // the editor under it keeps its native state.
+                .child(workspace(state.clone(), language, layout, status, palette))
+                .child(when(
+                    {
+                        let state = body_state.clone();
+                        move || settings::is_open(&state)
+                    },
+                    {
+                        let state = body_state;
+                        move || settings_layer(state.clone(), language, status)
+                    },
+                )),
         )
         .child(overlay_layer(state, language))
 }
 
-/// The shell's own width in points, as laid out. `app.rs` re-keys the shell
-/// with [`Layout::of`] of it, so it is the breakpoints' one source of truth.
+/// The Settings page over the still-mounted room: an opaque layer, so the
+/// editor under it keeps its caret, selection, scroll offset and undo history.
+/// `AppState::open_settings` blurs that editor, so a keystroke meant for the
+/// page never edits the covered document.
+fn settings_layer(
+    state: AppState,
+    language: Language,
+    status: notices::StatusPresence,
+) -> impl IntoElement {
+    view()
+        .test_id("settings-layer")
+        .absolute()
+        .inset_0()
+        .flex_col()
+        .bg(move || tokens::palette().room)
+        .child(settings::page(state, language, status))
+}
+
+/// The shell's own width in points, as laid out. The live shell's breakpoint
+/// is [`Layout::of`] of it, so it is the breakpoints' one source of truth.
 pub fn client_width() -> Signal<f32> {
     global::<f32>()
 }
@@ -166,18 +207,54 @@ pub(super) fn stage_width() -> f32 {
 fn workspace(
     state: AppState,
     language: Language,
-    layout: Layout,
+    layout: Memo<Layout>,
     status: notices::StatusPresence,
     palette: rail::Palette,
 ) -> impl IntoElement {
+    let rail_state = state.clone();
+    let keys_state = state.clone();
+    let hidden_state = state.clone();
     view()
         .test_id("workspace")
         .flex_1()
         .w_full()
         .min_h(px(0.0))
         .flex_row()
-        .child(rail::rail(state.clone(), language, layout, palette))
+        // Settings covers the room; assistive technologies hear only the page.
+        .accessibility_elements_hidden(move || settings::is_open(&hidden_state))
+        // The rail is the one surface keyed by the breakpoint: it is rebuilt
+        // when the layout changes (as it was when `app.rs` re-keyed the whole
+        // shell), while the document stage beside it stays mounted.
+        .child(each(
+            move || vec![layout.get()],
+            |layout: &Layout| layout_code(*layout),
+            move |row: ReadSignal<Layout>, _| {
+                let layout = row.get_untracked();
+                // The room's own shortcuts are one table behind one gate.
+                // They read the rail's open signal, so they rebind with the
+                // breakpoint the rail is drawn at.
+                room::bind_room_keys(
+                    &keys_state,
+                    room::RoomKeys::new(
+                        palette,
+                        layout.field_overlays(),
+                        rail::open_signal(&keys_state, layout),
+                    ),
+                );
+                rail::rail(rail_state.clone(), language, layout, palette)
+            },
+        ))
         .child(stage(state, language, layout, status))
+}
+
+/// A breakpoint's row key: `Layout` itself is not `Hash`, and the three
+/// breakpoints are its whole domain.
+fn layout_code(layout: Layout) -> u8 {
+    match layout {
+        Layout::Wide => 0,
+        Layout::Medium => 1,
+        Layout::Narrow => 2,
+    }
 }
 
 fn preview_track(state: &AppState, layout: Layout) -> bool {
@@ -218,21 +295,21 @@ fn preview_owns_chrome(state: &AppState, layout: Layout) -> bool {
 fn stage(
     state: AppState,
     language: Language,
-    layout: Layout,
+    layout: Memo<Layout>,
     status: notices::StatusPresence,
 ) -> impl IntoElement {
     let dragging = signal(false);
     let layout_state = state.clone();
-    let source_width = computed(move || source_width(&layout_state, layout));
+    let source_width = computed(move || source_width(&layout_state, layout.get()));
     // Both screens use the same owner decision, including during the last
     // frame of the slide. A clipped source must not retain banner controls.
     let dock_chrome = computed({
         let state = state.clone();
-        move || preview_owns_chrome(&state, layout)
+        move || preview_owns_chrome(&state, layout.get())
     });
     let source_state = state.clone();
     let source_visible = computed(move || {
-        if layout.field_overlays() {
+        if layout.get().field_overlays() {
             !source_state.shows_full_preview()
         } else {
             source_width.get() > 0.0
@@ -263,7 +340,7 @@ fn stage(
         .overflow_hidden()
         .bg(move || tokens::palette().column_ground)
         .opacity(move || {
-            if layout.field_overlays() && overlay_open.get() {
+            if layout.get().field_overlays() && overlay_open.get() {
                 Layout::DIMMED
             } else {
                 1.0
@@ -285,7 +362,7 @@ fn stage(
                         .opacity(move || {
                             if !source_visible.get() {
                                 0.0
-                            } else if layout.field_overlays()
+                            } else if layout.get().field_overlays()
                                 && field_overlays_source(&column_state)
                             {
                                 Layout::DIMMED
@@ -306,14 +383,18 @@ fn stage(
             dock_chrome,
         ))
         .child(when(
-            move || preview_track(&divider_state, layout),
+            move || preview_track(&divider_state, layout.get()),
             move || divider(source_width, dragging, language),
         ))
 }
 
 /// A pointer owns the free ratio only while the same tab and its track are
 /// available. The stage can disappear before that pointer reports its end.
-fn divider_touch(state: AppState, layout: Layout, dragging: Signal<bool>) -> impl Fn(&TouchEvent) {
+fn divider_touch(
+    state: AppState,
+    layout: Memo<Layout>,
+    dragging: Signal<bool>,
+) -> impl Fn(&TouchEvent) {
     let captured = Rc::new(Cell::new(None::<(u64, u32, f32)>));
     let finish = {
         let captured = captured.clone();
@@ -333,7 +414,7 @@ fn divider_touch(state: AppState, layout: Layout, dragging: Signal<bool>) -> imp
         let captured = captured.clone();
         let finish = finish.clone();
         move || {
-            let eligible = preview_track(&state, layout);
+            let eligible = preview_track(&state, layout.get());
             let active = state.active.get();
             if let Some((tab, _, _)) = captured.get()
                 && (!eligible || active != Some(tab))
@@ -345,7 +426,7 @@ fn divider_touch(state: AppState, layout: Layout, dragging: Signal<bool>) -> imp
     });
     move |event| {
         let active = state.active.get_untracked();
-        if !untracked(|| preview_track(&state, layout))
+        if !untracked(|| preview_track(&state, layout.get_untracked()))
             || captured
                 .get()
                 .is_some_and(|(tab, _, _)| Some(tab) != active)
@@ -486,7 +567,7 @@ fn divider(
 fn column(
     state: AppState,
     language: Language,
-    layout: Layout,
+    layout: Memo<Layout>,
     status: notices::StatusPresence,
     dock_chrome: Memo<bool>,
 ) -> impl IntoElement {
@@ -529,7 +610,7 @@ fn column(
     view()
         .test_id("column")
         .w_full()
-        .max_w(px(layout.measure() + 2.0 * tokens::COLUMN_GAP))
+        .max_w(move || px(layout.get().measure() + 2.0 * tokens::COLUMN_GAP))
         .h(relative(1.0))
         .flex_col()
         .px(px(tokens::COLUMN_GAP))
@@ -584,6 +665,7 @@ fn column(
             view()
                 .w_full()
                 .max_w(move || {
+                    let layout = layout.get();
                     px(if layout.field_overlays() {
                         (layout.column_width(client_width_now()).min(stage_width())
                             - tokens::COLUMN_GAP)
@@ -658,7 +740,7 @@ fn column_content(
 fn dock(
     state: AppState,
     language: Language,
-    layout: Layout,
+    layout: Memo<Layout>,
     source_width: Memo<f32>,
     opacity: AnimatedValue,
     status: notices::StatusPresence,
@@ -669,9 +751,9 @@ fn dock(
         move || state.shows_full_preview()
     });
     let dock_state = state.clone();
-    let narrow = layout.field_overlays();
     let left = move || {
-        if !narrow {
+        let layout = layout.get();
+        if !layout.field_overlays() {
             source_width.get()
         } else if full_preview.get() {
             0.0
@@ -680,7 +762,8 @@ fn dock(
         }
     };
     let visible = computed(move || {
-        if narrow {
+        let layout = layout.get();
+        if layout.field_overlays() {
             dock_state.surface() != FieldSurface::None
         } else {
             left() < stage_width()
@@ -688,7 +771,7 @@ fn dock(
                     || preview_track(&dock_state, layout))
         }
     });
-    let column_preview = move || narrow && full_preview.get();
+    let column_preview = move || layout.get().field_overlays() && full_preview.get();
     view()
         .test_id("stage-dock")
         .absolute()
@@ -697,7 +780,7 @@ fn dock(
         .left(move || px(left()))
         .w(move || {
             px(if column_preview() {
-                stage_width().min(layout.measure() + 2.0 * tokens::COLUMN_GAP)
+                stage_width().min(layout.get().measure() + 2.0 * tokens::COLUMN_GAP)
             } else {
                 (stage_width() - left()).max(0.0)
             })
@@ -725,7 +808,7 @@ fn dock(
                             .w_full()
                             .max_w(move || {
                                 px(if full_preview.get() {
-                                    layout.measure()
+                                    layout.get().measure()
                                 } else {
                                     tokens::FIELD_READING_MAX_W
                                 })
@@ -746,7 +829,7 @@ fn dock(
 fn field_surface(
     state: AppState,
     language: Language,
-    layout: Layout,
+    layout: Memo<Layout>,
     status: notices::StatusPresence,
     dock_chrome: Memo<bool>,
 ) -> impl IntoElement {
@@ -790,7 +873,7 @@ fn field_surface(
         .child(when(
             move || {
                 preview_state.surface() == FieldSurface::Preview
-                    || (preview_track(&preview_state, layout)
+                    || (preview_track(&preview_state, layout.get())
                         && preview_state.view_track.get() < 1.0)
             },
             {
@@ -2415,45 +2498,364 @@ mod tests {
     }
 
     #[test]
-    fn returning_from_settings_mounts_the_existing_banner_at_its_final_frame() {
+    fn returning_from_settings_keeps_the_room_mounted_in_place() {
         use nsh_core::MountItem;
 
         let mut app = recovery_probe();
         let batches = capture_batches(&mut app);
         press(&mut app, "probe-show-recovery");
         let ids = ["recovery-banner-slot", "document-slot"];
-        let frame_in = |batch: &[MountItem], target| {
-            batch.iter().find_map(|item| match item {
-                MountItem::Frame { id, frame } if *id == target => Some(*frame),
-                _ => None,
-            })
-        };
-        let before: Vec<_> = batches.try_iter().collect();
-        let final_frames = ids.map(|id| {
-            let target = node(&app, id).id;
-            before
-                .iter()
-                .rev()
-                .find_map(|batch| frame_in(batch, target))
-        });
+        let before = ids.map(|id| node(&app, id).id);
+        // Let the banner's entry finish before Settings opens: the return
+        // must not animate it again.
+        app.settle();
+        let _ = batches.try_iter().count();
         press(&mut app, "title-settings");
         press(&mut app, "title-menu-settings");
-        let _ = batches.try_iter().count();
+        app.wait_for("id:settings-page").expect("the Settings page");
         press_and_catch_up(&mut app, "id:settings-close");
+        app.catch_up();
 
-        let targets = ids.map(|id| node(&app, id).id);
+        let after = ids.map(|id| node(&app, id).id);
         let returned: Vec<_> = batches.try_iter().collect();
-        let first = returned
-            .iter()
-            .find(|batch| targets.iter().any(|id| frame_in(batch, *id).is_some()))
-            .expect("workspace remount batch");
         let animated = returned.iter().flatten().any(|item| {
             matches!(item, MountItem::LayoutAnimation(animation) if animation.update.is_some())
         });
+        assert!(
+            before == after && !animated,
+            "returning from Settings must keep the room mounted without reflow: \
+             before={before:?} after={after:?} animated={animated}"
+        );
+    }
+
+    /// The retention fixture: short numbered lines, so the viewport's place
+    /// is readable from a row's y and no crossing re-wraps them.
+    fn retention_path() -> std::path::PathBuf {
+        probe_file("shell-retention", "retention.md", || {
+            let mut text = String::from("# Retention plan\n\n");
+            for index in 0..300 {
+                text.push_str(&format!("line {index}\n"));
+            }
+            text
+        })
+    }
+
+    /// A long document in the app's live shell: the editor-retention proofs
+    /// read a numbered row to place the viewport and plain text to place the
+    /// caret and the selection.
+    #[component]
+    fn RetentionProbe() -> impl IntoElement {
+        let state = AppState::new();
+        state.open_file(retention_path());
+        let presence = notices::StatusPresence::new(state.clone());
+        view()
+            .w_full()
+            .h(relative(1.0))
+            .flex_col()
+            .child(shell_live(state.clone(), Language::English, presence))
+    }
+
+    fn retention_app(width: f32) -> Headless {
+        let mut config = EngineConfig::new(
+            nsh_testing::windowed_root::<RetentionProbe>().tokens(tokens::theme()),
+        );
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).expect("start the retention probe");
+        app.set_viewport(nsh_core::Size::new(Points(width), Points(900.0)))
+            .expect("the retention window");
+        app.wait_for("label:Markdown source")
+            .expect("the source editor");
+        app
+    }
+
+    /// Opens the Settings page through the title row's glyph.
+    fn visit_settings(app: &mut Headless) {
+        press(app, "title-settings");
+        app.wait_for("id:title-menu-settings")
+            .expect("the Settings row");
+        press(app, "title-menu-settings");
+        app.wait_for("id:settings-page").expect("the Settings page");
+    }
+
+    fn leave_settings(app: &mut Headless) {
+        press(app, "settings-close");
+        app.wait_for_gone("id:settings-page", Duration::from_secs(5))
+            .expect("the Settings page closes");
+    }
+
+    /// Waits until the shell is laid out at `width`: the breakpoint's own
+    /// source of truth, measured from the window.
+    fn wait_for_shell_width(app: &mut Headless, width: f32) {
+        app.wait_until(
+            "the shell at the new width",
+            Duration::from_secs(5),
+            |screen| {
+                screen.layout_nodes().iter().any(|node| {
+                    node.test_id.as_deref() == Some("shell")
+                        && (node.bounds.size.width.0 - width).abs() <= 0.5
+                })
+            },
+        )
+        .unwrap_or_else(|why| panic!("the shell at {width}: {why}"));
+    }
+
+    /// The topmost numbered fixture row inside the editor, and its y: the
+    /// viewport's scroll offset in a document whose short lines never wrap.
+    fn top_numbered_row(app: &Headless) -> (String, f32) {
+        let editor = node(app, "source-editor").bounds;
+        let mut rows: Vec<_> = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .filter(|node| {
+                node.text.as_ref().is_some_and(|text| {
+                    text.text.text.strip_prefix("line ").is_some_and(|index| {
+                        !index.is_empty() && index.chars().all(|c| c.is_ascii_digit())
+                    })
+                })
+            })
+            .filter(|node| {
+                node.bounds.origin.y.0 >= editor.origin.y.0 - 0.5
+                    && node.bounds.origin.y.0 < editor.origin.y.0 + editor.size.height.0
+            })
+            .collect();
+        rows.sort_by(|a, b| a.bounds.origin.y.0.total_cmp(&b.bounds.origin.y.0));
+        let row = rows
+            .first()
+            .unwrap_or_else(|| panic!("a numbered row is visible: {:?}", app.screen().texts()));
+        (
+            row.text.as_ref().expect("a text row").text.text.to_string(),
+            row.bounds.origin.y.0,
+        )
+    }
+
+    /// Done-when 5, Settings half: the caret, the selection, the scroll offset
+    /// and the undo history survive opening and closing Settings, on the same
+    /// editor node.
+    #[test]
+    fn settings_round_trip_keeps_the_editor_and_its_state() {
+        let mut app = retention_app(1440.0);
+        let editor = node(&app, "source-editor").id;
+
+        // Line 2 is plain text: no heading or punctuation decoration can
+        // split the row the assertions read.
+        app.press_key("ctrl+home").expect("the document start");
+        app.press_key("down").expect("to the blank line");
+        app.press_key("down").expect("to line 2");
+        app.type_text("id:source-editor", "0123456789")
+            .expect("type at line 2's start");
+        app.press_key("home").expect("the line start");
+        for _ in 0..5 {
+            app.press_key("right").expect("move the caret right");
+        }
+        for _ in 0..2 {
+            app.press_key("shift+right").expect("extend the selection");
+        }
+        app.wait_for("id:source-editor >> text:/^0123456789line 0$/")
+            .expect("the fixture line with the typed prefix");
+
+        visit_settings(&mut app);
         assert_eq!(
-            (animated, targets.map(|id| frame_in(first, id))),
-            (false, final_frames),
-            "returning from Settings must mount the banner and document in place without reflow"
+            node(&app, "source-editor").id,
+            editor,
+            "opening Settings must not rebuild the source editor"
+        );
+        // The covered editor must not take the page's keystrokes.
+        app.press_key("q").expect("a key meant for the page");
+        leave_settings(&mut app);
+        assert_eq!(
+            node(&app, "source-editor").id,
+            editor,
+            "closing Settings must not rebuild the source editor"
+        );
+        app.wait_for("id:source-editor >> text:/^0123456789line 0$/")
+            .expect("the document is unchanged while Settings was open");
+
+        // The selection and the caret survived: typing replaces the selected
+        // `56` in place, leaving `01234X789line 0`.
+        app.type_text("id:source-editor", "X")
+            .expect("type over the selection");
+        app.wait_for("id:source-editor >> text:/^01234X789line 0$/")
+            .expect("the caret and selection survived Settings");
+
+        // The undo history survived: one undo takes the X back.
+        app.press_key("mod+z").expect("undo the edit");
+        app.wait_for("id:source-editor >> text:/^0123456789line 0$/")
+            .expect("the undo history survived Settings");
+
+        // The scroll offset survived: the same row sits at the same y after a
+        // second round trip.
+        app.scroll("id:source-editor", px(700.0))
+            .expect("scroll the editor");
+        let scrolled = top_numbered_row(&app);
+        assert_ne!(
+            scrolled.0, "line 0",
+            "the test must scroll away from the document start"
+        );
+        visit_settings(&mut app);
+        leave_settings(&mut app);
+        assert_eq!(
+            node(&app, "source-editor").id,
+            editor,
+            "the second round trip keeps the same editor"
+        );
+        let returned = top_numbered_row(&app);
+        assert!(
+            returned.0 == scrolled.0 && (returned.1 - scrolled.1).abs() <= 0.5,
+            "the scroll offset survived Settings: {scrolled:?} -> {returned:?}"
+        );
+    }
+
+    /// Done-when 5, breakpoint half: crossing 1280 and 1040 points re-lays
+    /// the room out on the same editor, keeping the caret, the selection, the
+    /// undo history and the scroll offset.
+    #[test]
+    fn crossing_the_breakpoints_keeps_the_editor_and_its_state() {
+        let mut app = retention_app(1440.0);
+        let editor = node(&app, "source-editor").id;
+
+        app.press_key("ctrl+home").expect("the document start");
+        app.press_key("down").expect("to the blank line");
+        app.press_key("down").expect("to line 2");
+        app.type_text("id:source-editor", "ab")
+            .expect("type at line 2's start");
+        app.press_key("home").expect("the line start");
+        app.press_key("right").expect("between a and b");
+        app.press_key("shift+right").expect("select b");
+
+        // Wide -> Medium: across 1280.
+        app.set_viewport(nsh_core::Size::new(Points(1200.0), Points(900.0)))
+            .expect("the 1200 point window");
+        wait_for_shell_width(&mut app, 1200.0);
+        assert_eq!(
+            node(&app, "source-editor").id,
+            editor,
+            "crossing 1280 must not rebuild the source editor"
+        );
+        app.type_text("id:source-editor", "X")
+            .expect("type over the selection");
+        app.wait_for("id:source-editor >> text:/^aXline 0$/")
+            .expect("the selection survived the 1280 crossing");
+        app.press_key("mod+z").expect("undo the edit");
+        app.wait_for("id:source-editor >> text:/^abline 0$/")
+            .expect("the undo history survived the 1280 crossing");
+
+        app.scroll("id:source-editor", px(700.0))
+            .expect("scroll the editor");
+        let scrolled = top_numbered_row(&app);
+        assert_ne!(
+            scrolled.0, "line 0",
+            "the test must scroll away from the document start"
+        );
+
+        // Medium -> Narrow: across 1040.
+        app.set_viewport(nsh_core::Size::new(Points(1000.0), Points(900.0)))
+            .expect("the 1000 point window");
+        wait_for_shell_width(&mut app, 1000.0);
+        assert_eq!(
+            node(&app, "source-editor").id,
+            editor,
+            "crossing 1040 must not rebuild the source editor"
+        );
+        let narrow = top_numbered_row(&app);
+        assert!(
+            narrow.0 == scrolled.0 && (narrow.1 - scrolled.1).abs() <= 0.5,
+            "the scroll offset survived the 1040 crossing: {scrolled:?} -> {narrow:?}"
+        );
+
+        // Narrow -> Wide: across both breakpoints at once.
+        app.set_viewport(nsh_core::Size::new(Points(1300.0), Points(900.0)))
+            .expect("the 1300 point window");
+        wait_for_shell_width(&mut app, 1300.0);
+        assert_eq!(
+            node(&app, "source-editor").id,
+            editor,
+            "crossing 1280 upward must not rebuild the source editor"
+        );
+        let wide = top_numbered_row(&app);
+        assert!(
+            wide.0 == scrolled.0 && (wide.1 - scrolled.1).abs() <= 0.5,
+            "the scroll offset survived the 1280 upward crossing: {scrolled:?} -> {wide:?}"
+        );
+    }
+
+    /// The retention proof's negative control: a row keyed by a generation
+    /// remounts the document, as a re-keyed shell did before this lane.
+    #[component]
+    fn EditorRebuildProbe() -> impl IntoElement {
+        let state = AppState::new();
+        state.open_file(retention_path());
+        let generation = signal(0u64);
+        view()
+            .w_full()
+            .h(relative(1.0))
+            .flex_col()
+            .child(control("probe-rebuild-editor", &state, move |_| {
+                generation.update(|generation| *generation += 1);
+            }))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .flex_col()
+                    .child(each(
+                        move || vec![generation.get()],
+                        |generation| *generation,
+                        {
+                            let state = state.clone();
+                            move |_, _| {
+                                view()
+                                    .w_full()
+                                    .h(relative(1.0))
+                                    .child(document::column(state.clone()))
+                            }
+                        },
+                    )),
+            )
+    }
+
+    /// Sensitivity of the two proofs above: on a rebuilt editor the same
+    /// probes read a lost caret and selection, so the retention tests would
+    /// fail if the shell (or the document row) were re-keyed.
+    #[test]
+    fn a_rebuilt_editor_loses_the_state_the_retention_proofs_watch() {
+        let mut config = EngineConfig::new(
+            nsh_testing::windowed_root::<EditorRebuildProbe>().tokens(tokens::theme()),
+        );
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).expect("start the rebuild probe");
+        app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
+            .expect("the rebuild window");
+        app.wait_for("label:Markdown source")
+            .expect("the source editor");
+        let first = node(&app, "source-editor").id;
+
+        app.press_key("ctrl+home").expect("the document start");
+        app.press_key("down").expect("to the blank line");
+        app.press_key("down").expect("to line 2");
+        app.type_text("id:source-editor", "ab")
+            .expect("type at line 2's start");
+        app.press_key("home").expect("the line start");
+        app.press_key("right").expect("between a and b");
+        app.press_key("shift+right").expect("select b");
+        app.wait_for("id:source-editor >> text:/^abline 0$/")
+            .expect("the caret and selection are placed");
+
+        press(&mut app, "probe-rebuild-editor");
+        app.wait_for("id:source-editor")
+            .expect("the rebuilt source editor");
+        let second = node(&app, "source-editor").id;
+        app.type_text("id:source-editor", "X")
+            .expect("type where the selection was");
+        let replaced = app
+            .screen()
+            .matches("id:source-editor >> text:/^aXline 0$/")
+            .expect("read the rebuilt editor");
+        assert!(
+            first != second && !replaced,
+            "the negative control must rebuild the editor ({first} -> {second}) and lose the \
+             selection the retention proofs watch (replaced: {replaced})"
         );
     }
 
