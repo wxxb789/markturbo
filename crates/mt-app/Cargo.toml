@@ -45,6 +45,9 @@ dirs.workspace = true
 getrandom = "0.4"
 rust-embed.workspace = true
 url.workspace = true
+# The frame-time probe's report (Goal 21 lane 21-E) is JSON. Already in the
+# graph through `mt-core`, so naming it here pulls in no crate.
+serde_json.workspace = true
 
 nsh-core = "=0.8.0"
 # Only the parts the app uses: the editor and the preview's code highlighting.

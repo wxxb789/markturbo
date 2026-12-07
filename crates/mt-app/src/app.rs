@@ -48,6 +48,8 @@ pub fn App() -> impl IntoElement {
             state.open_file(path);
         }
     }
+    // Lane 21-E: inert unless `MT_FRAME_PROBE=1` (see the module).
+    crate::frame_probe::start(&state);
     let tick_state = state.clone();
     let ticker_alive = Rc::new(Cell::new(true));
     let ticker_flag = ticker_alive.clone();

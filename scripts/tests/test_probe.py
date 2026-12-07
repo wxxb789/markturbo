@@ -740,6 +740,113 @@ class ProbeArgumentTests(unittest.TestCase):
                     self.assertEqual(startup.call_args.args[0].exe, executable)
 
 
+class FrameProbeReportTests(unittest.TestCase):
+    def report(self, *, presented: bool = True) -> dict[str, object]:
+        windows = 20
+        intervals = {"p50": 16.7, "p95": 16.8, "max": 16.9}
+        return {
+            "schema": probe.FRAME_PROBE_SCHEMA,
+            "repeats": windows,
+            "layout": "wide",
+            "document": {"lines": 10_000, "view": "split"},
+            "intervals": 240 if presented else 0,
+            "presented": presented,
+            "scenarios": [
+                {
+                    "scenario": name,
+                    "window_ms": 200.0,
+                    "windows": windows,
+                    "windows_with_frames": windows if presented else 0,
+                    "windows_incomplete": 0,
+                    "frames": windows * 12 if presented else 0,
+                    "interval_ms": intervals if presented else {
+                        "p50": None, "p95": None, "max": None,
+                    },
+                    "first_frame_ms": {"p50": 4.0, "p95": 8.0, "max": 9.0},
+                }
+                for name in probe.FRAME_PROBE_SCENARIOS
+            ],
+        }
+
+    def test_a_complete_report_is_usable_and_names_every_scenario(self) -> None:
+        lines, usable = probe.frame_probe_summary(self.report())
+        self.assertTrue(usable)
+        text = "\n".join(lines)
+        for name in probe.FRAME_PROBE_SCENARIOS:
+            self.assertIn(name, text)
+        self.assertIn("p95 16.8", text)
+        self.assertIn("10000 lines, view split", text)
+
+    def test_a_run_without_presented_frames_is_not_a_measurement(self) -> None:
+        lines, usable = probe.frame_probe_summary(self.report(presented=False))
+        self.assertFalse(usable)
+        self.assertIn("presented False", "\n".join(lines))
+
+    def test_a_scenario_missing_a_window_is_not_a_measurement(self) -> None:
+        report = self.report()
+        report["scenarios"][0]["windows_with_frames"] = 19
+        _, usable = probe.frame_probe_summary(report)
+        self.assertFalse(usable)
+
+    def test_a_scenario_with_no_interval_is_not_a_measurement(self) -> None:
+        # One fallback frame per window keeps `windows_with_frames` complete
+        # while no interval proves a second display frame followed the first.
+        report = self.report()
+        report["scenarios"][2]["interval_ms"] = {"p50": None, "p95": None, "max": None}
+        _, usable = probe.frame_probe_summary(report)
+        self.assertFalse(usable)
+
+    def test_an_incomplete_window_is_not_a_measurement(self) -> None:
+        # A window closed by the driver's deadline has no trailing observation;
+        # its closing frame's cost is missing, so it must not be accepted.
+        report = self.report()
+        report["scenarios"][4]["windows_incomplete"] = 1
+        _, usable = probe.frame_probe_summary(report)
+        self.assertFalse(usable)
+
+    def test_a_foreign_identity_or_document_is_not_a_measurement(self) -> None:
+        for mutate in (
+            lambda report: report.update(repeats=0),
+            lambda report: report.update(repeats=1),
+            lambda report: report["document"].update(view="preview"),
+            lambda report: report["document"].update(lines=1000),
+        ):
+            report = self.report()
+            mutate(report)
+            _, usable = probe.frame_probe_summary(report)
+            self.assertFalse(usable)
+
+    def test_a_non_finite_measurement_is_not_a_measurement(self) -> None:
+        for value in (float("nan"), float("inf")):
+            report = self.report()
+            report["scenarios"][0]["interval_ms"]["p95"] = value
+            _, usable = probe.frame_probe_summary(report)
+            self.assertFalse(usable)
+
+    def test_a_blocked_or_other_schema_report_is_not_a_measurement(self) -> None:
+        lines, usable = probe.frame_probe_summary(
+            {"schema": probe.FRAME_PROBE_SCHEMA, "repeats": 20, "blocked": "no_document"}
+        )
+        self.assertFalse(usable)
+        self.assertIn("BLOCKED: no_document", "\n".join(lines))
+        report = self.report()
+        report["schema"] = "markturbo-frame-probe/0"
+        _, usable = probe.frame_probe_summary(report)
+        self.assertFalse(usable)
+
+
+class FrameProbeCompositionTests(unittest.TestCase):
+    def test_a_presenting_desktop_passes(self) -> None:
+        for median_ms in (6.9, 16.7, probe.FRAME_PROBE_MAX_COMPOSITION_MS):
+            self.assertIsNone(probe.frame_composition_failure(median_ms))
+
+    def test_a_throttled_or_unreadable_clock_blocks(self) -> None:
+        throttled = probe.frame_composition_failure(93.09)
+        self.assertIsNotNone(throttled)
+        self.assertIn("93.09ms", throttled)
+        self.assertIsNotNone(probe.frame_composition_failure(None))
+
+
 class StartupQuietEvidenceTests(unittest.TestCase):
     def test_validate_startup_quiet_evidence_rejects_invalid_states(self) -> None:
         checked_at = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)

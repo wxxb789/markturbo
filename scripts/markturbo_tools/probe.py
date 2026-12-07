@@ -19,6 +19,8 @@ from __future__ import annotations
 import argparse
 import ctypes
 import ctypes.wintypes as wt
+import json
+import math
 import os
 import re
 import shutil
@@ -100,6 +102,24 @@ SW_RESTORE = 9
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 VK_F24 = 0x87
+
+FRAME_PROBE_SCHEMA = "markturbo-frame-probe/1"
+FRAME_PROBE_SCENARIOS = (
+    "banner-reveal",
+    "sidebar-collapse",
+    "sidebar-expand",
+    "card-enter",
+    "card-exit",
+)
+# The amendment's repeat count; a report for another count is not its
+# measurement.
+FRAME_PROBE_REPEATS = 20
+# The amendment's fixture is exactly this many lines; a smaller document is not
+# the measurement it names.
+FRAME_PROBE_DOCUMENT_LINES = 10_000
+# A desktop that presents frames composes at least every display refresh; the
+# gate's own absolute bound is one frame above 33 ms.
+FRAME_PROBE_MAX_COMPOSITION_MS = 33.0
 
 if sys.platform == "win32":
     psapi = ctypes.WinDLL("psapi", use_last_error=True)
@@ -1474,6 +1494,195 @@ def cmd_memory(a: argparse.Namespace) -> None:
         kill_and_wait(p)
 
 
+def _frame_number(value: object) -> bool:
+    """Whether `value` is a real, finite measurement (not a bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    )
+
+
+def _frame_count(value: object) -> bool:
+    """Whether `value` is a whole, non-negative count."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def frame_composition_median_ms(waits: int = 24) -> float | None:
+    """Median `DwmFlush` wait: one display composition on a presenting desktop.
+
+    `None` when the platform cannot read it (not Windows, or the call failed).
+    The first waits are dropped: a just-opened session may complete at once
+    before its first full composition.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+        samples: list[float] = []
+        for _ in range(waits):
+            started = time.perf_counter()
+            if dwmapi.DwmFlush() != 0:
+                return None
+            samples.append((time.perf_counter() - started) * 1000)
+    except OSError:
+        return None
+    return median(samples[4:])
+
+
+def frame_composition_failure(median_ms: float | None) -> str | None:
+    """Why a session cannot produce this measurement, `None` when it can."""
+    if median_ms is None:
+        return "the desktop's composition clock could not be read"
+    if median_ms > FRAME_PROBE_MAX_COMPOSITION_MS:
+        return (
+            f"the desktop composes every {median_ms:.2f}ms "
+            f"(limit {FRAME_PROBE_MAX_COMPOSITION_MS:g}ms): the probe would "
+            "measure the session's refresh, not the app's frame cost"
+        )
+    return None
+
+
+def _frame_stats(value: object) -> bool:
+    """Whether one `p50`/`p95`/`max` block holds three measurements."""
+    return isinstance(value, dict) and all(
+        _frame_number(value.get(key)) for key in ("p50", "p95", "max")
+    )
+
+
+def frame_probe_summary(report: dict[str, object]) -> tuple[list[str], bool]:
+    """One frame-probe report as print-ready lines, and whether it is usable.
+
+    Usable means the probe ran on a desktop that presented frames and every
+    scenario closed all its windows with frames. A report without numbers is
+    BLOCKED, never a pass (`docs/verification.md`, Goal 21 lane 21-E).
+    """
+    repeats = report.get("repeats")
+    document = report.get("document")
+    lines = [
+        f"schema {report.get('schema')}  repeats {repeats}  "
+        f"layout {report.get('layout')}  presented {report.get('presented')}"
+    ]
+    if isinstance(document, dict):
+        lines.append(f"document {document.get('lines')} lines, view {document.get('view')}")
+    blocked = report.get("blocked")
+    if blocked:
+        lines.append(f"BLOCKED: {blocked}")
+        return lines, False
+    usable = (
+        report.get("schema") == FRAME_PROBE_SCHEMA
+        and report.get("presented") is True
+        and repeats == FRAME_PROBE_REPEATS
+        and isinstance(document, dict)
+        and document.get("view") == "split"
+        and _frame_number(document.get("lines"))
+        and document.get("lines") >= FRAME_PROBE_DOCUMENT_LINES
+    )
+    scenarios = report.get("scenarios")
+    entries = {
+        entry.get("scenario"): entry
+        for entry in scenarios
+        if isinstance(entry, dict)
+    } if isinstance(scenarios, list) else {}
+    for name in FRAME_PROBE_SCENARIOS:
+        entry = entries.get(name)
+        if not isinstance(entry, dict):
+            lines.append(f"{name:<18} MISSING")
+            usable = False
+            continue
+        windows = entry.get("windows")
+        with_frames = entry.get("windows_with_frames")
+        incomplete = entry.get("windows_incomplete")
+        window_ms = entry.get("window_ms")
+        # An instant scenario has no interval to compare: its measure is the
+        # trigger-to-first-frame latency (amendment 5).
+        animated = _frame_number(window_ms) and window_ms > 0
+        measured = _frame_stats(entry.get("interval_ms" if animated else "first_frame_ms"))
+        complete = (
+            _frame_count(windows)
+            and windows == repeats
+            and _frame_count(with_frames)
+            and with_frames == windows
+            and _frame_count(incomplete)
+            and incomplete == 0
+            and measured
+        )
+        usable = usable and complete
+        interval = entry.get("interval_ms")
+        interval = interval if isinstance(interval, dict) else {}
+        first = entry.get("first_frame_ms")
+        first = first if isinstance(first, dict) else {}
+        lines.append(
+            f"{name:<18} windows {with_frames}/{windows}  frames {entry.get('frames')}  "
+            f"p50 {interval.get('p50')}  p95 {interval.get('p95')}  "
+            f"max {interval.get('max')}  first p95 {first.get('p95')}"
+        )
+    return lines, usable
+
+
+def cmd_frame(a: argparse.Namespace) -> None:
+    """Run the Goal 21 lane 21-E frame probe on a release build.
+
+    The probe drives the amendment's three scenarios itself, 20 times each,
+    against a 10,000-line document in Split; this command only enables it,
+    waits for the report, and refuses to print a run that measured no frames.
+    """
+    if not a.fixture.is_file():
+        sys.exit(f"{a.fixture} not found")
+    composition = frame_composition_median_ms()
+    failure = frame_composition_failure(composition)
+    if failure is not None:
+        sys.exit(f"frame probe BLOCKED: {failure}")
+    print(f"composition median {composition:.2f}ms")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.unlink(missing_ok=True)
+    log = a.log or a.out.with_suffix(".log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    # A fresh profile: the probe's pane and sidebar writes go to a temporary
+    # settings file instead of the user's, and a checkpoint left in the real
+    # data root cannot mount a banner over the layout being measured.
+    with tempfile.TemporaryDirectory(prefix="mt-frame-probe-") as root:
+        data_root = Path(root) / "data"
+        config_root = Path(root) / "config"
+        data_root.mkdir()
+        config_root.mkdir()
+        environment = dict(os.environ)
+        environment["MT_FRAME_PROBE"] = "1"
+        environment["MT_FRAME_PROBE_OUT"] = str(a.out)
+        environment["MARKTURBO_DATA_DIR"] = str(data_root)
+        environment["MARKTURBO_CONFIG_DIR"] = str(config_root)
+        with open(log, "wb") as err:
+            p = subprocess.Popen(
+                [str(a.exe), str(a.fixture)],
+                stdout=subprocess.DEVNULL,
+                stderr=err,
+                env=environment,
+            )
+        try:
+            returncode = p.wait(timeout=a.timeout)
+        except subprocess.TimeoutExpired:
+            sys.exit(f"frame probe did not finish within {a.timeout:g}s; see {log}")
+        finally:
+            if p.poll() is None:
+                kill_and_wait(p)
+        if returncode != 0:
+            sys.exit(f"frame probe exited with {returncode}; see {log}")
+    if not a.out.is_file():
+        sys.exit(f"frame probe wrote no report; see {log}")
+    try:
+        report = json.loads(a.out.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        sys.exit(f"frame probe wrote an unreadable report ({error}); see {log}")
+    if not isinstance(report, dict):
+        sys.exit(f"frame probe wrote a report that is not an object; see {log}")
+    lines, usable = frame_probe_summary(report)
+    print("\n".join(lines))
+    print(f"report {a.out}")
+    if not usable:
+        sys.exit("frame probe: not a measurement (BLOCKED or a scenario without frames)")
+
+
 def cmd_cpu(a: argparse.Namespace) -> None:
     """CPU over a series of windows.
 
@@ -1970,6 +2179,31 @@ def main(argv: list[str] | None = None) -> int:
     cpu.add_argument("--window", type=float, default=5.0, help="seconds per sample")
     cpu.add_argument("--samples", type=int, default=12, help="number of samples")
 
+    frame = sub.add_parser(
+        "frame",
+        help="Goal 21 lane 21-E frame probe: banner, sidebar and card windows",
+    )
+    frame.add_argument("--exe", type=Path, default=DEFAULT_EXE)
+    frame.add_argument(
+        "--fixture",
+        type=Path,
+        default=REPO / "fixtures" / "perf" / "large-10k.md",
+        help="the 10,000-line document open in Split (default: fixtures/perf/large-10k.md)",
+    )
+    frame.add_argument(
+        "--out",
+        type=Path,
+        default=REPO / "target" / "frame-probe.json",
+        help="the JSON report the probe writes",
+    )
+    frame.add_argument("--log", type=Path, help="stderr log; default beside the report")
+    frame.add_argument(
+        "--timeout",
+        type=float,
+        default=180.0,
+        help="seconds before the run is killed (default: 180)",
+    )
+
     quiet = sub.add_parser("quiet", help="host CPU/disk gate for A/B measurements")
     quiet.add_argument("--samples", type=int, default=60, help="number of samples")
     quiet.add_argument("--interval", type=float, default=1.0,
@@ -2028,7 +2262,7 @@ def main(argv: list[str] | None = None) -> int:
     {"startup": cmd_startup, "build-goal04": cmd_build_goal04,
      "decide-goal04": cmd_decide_goal04, "formula": cmd_formula,
      "model-first-use": cmd_model_first_use, "memory": cmd_memory,
-     "cpu": cmd_cpu, "quiet": cmd_quiet, "windows": cmd_windows,
+     "cpu": cmd_cpu, "frame": cmd_frame, "quiet": cmd_quiet, "windows": cmd_windows,
      "shot": cmd_shot}[a.cmd](a)
     return 0
 
