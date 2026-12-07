@@ -335,25 +335,33 @@ fn file_name(state: AppState, language: Language) -> impl IntoElement {
     .gap(px(SPACE_2))
     .flex_shrink(1.0)
     .min_w(px(0.0))
-    .hover(|s| s.text_color(|| tokens::palette().ink).underline())
-    .focus_visible(|s| s.text_color(|| tokens::palette().ink).underline())
+    .group()
     .child(
-        text(move || match folder_state.active_tab() {
-            Some(tab) if !tab.untitled => tab
-                .path
-                .parent()
-                .and_then(|parent| parent.file_name())
-                .and_then(|name| name.to_str())
-                .map(|name| SharedString::from(format!("{name} /")))
-                .unwrap_or_default(),
-            _ => SharedString::from(""),
-        })
-        .font_family(tokens::FONT_UI)
-        .text_size(px(TYPE_UI))
-        .line_height(px(TYPE_UI_LINE))
-        .text_color(move || tokens::palette().ink_caption),
+        // The hover and focus inks belong on the texts: a color set on the
+        // control around them never reaches a child that names its own, and the
+        // step wants the hover token's ease-out.
+        motion::ease_out(
+            text(move || match folder_state.active_tab() {
+                Some(tab) if !tab.untitled => tab
+                    .path
+                    .parent()
+                    .and_then(|parent| parent.file_name())
+                    .and_then(|name| name.to_str())
+                    .map(|name| SharedString::from(format!("{name} /")))
+                    .unwrap_or_default(),
+                _ => SharedString::from(""),
+            })
+            .font_family(tokens::FONT_UI)
+            .text_size(px(TYPE_UI))
+            .line_height(px(TYPE_UI_LINE))
+            .text_color(move || tokens::palette().ink_caption)
+            .transition_colors()
+            .duration(motion::HOVER_MS)
+            .group_hover(|s| s.text_color(|| tokens::palette().ink_rest))
+            .group_focus_visible(|s| s.text_color(|| tokens::palette().ink_rest)),
+        ),
     )
-    .child(
+    .child(motion::ease_out(
         text(move || match name_state.active_tab() {
             Some(tab) => tab.title.clone(),
             None => SharedString::from(""),
@@ -365,8 +373,12 @@ fn file_name(state: AppState, language: Language) -> impl IntoElement {
         .text_color(move || tokens::palette().ink_rest)
         .flex_shrink(1.0)
         .min_w(px(0.0))
+        .transition_colors()
+        .duration(motion::HOVER_MS)
+        .group_hover(|s| s.text_color(|| tokens::palette().ink).underline())
+        .group_focus_visible(|s| s.text_color(|| tokens::palette().ink).underline())
         .truncate(),
-    )
+    ))
     .child(when(
         move || dirty_state.active_tab().is_some_and(|tab| tab.dirty.get()),
         move || {
@@ -425,59 +437,63 @@ fn view_button(state: AppState, language: Language) -> View {
         duration,
     )
     .child(view_glyph(track))
-    .child(
+    .child(motion::ease_out(
         prims::rest(move || view_name(mode.get(), language))
             .transition_colors()
             .duration(move || duration.get())
             .group_hover(|s| s.text_color(|| tokens::palette().ink))
             .group_focus_visible(|s| s.text_color(|| tokens::palette().ink)),
-    )
+    ))
 }
 
 fn view_glyph(track: Signal<f32>) -> View {
     let bounds = tokens::VIEW_GLYPH_W - 2.0 * HAIRLINE;
-    view()
-        .test_id("title-view-glyph")
-        .relative()
-        .w(px(tokens::VIEW_GLYPH_W))
-        .h(px(tokens::VIEW_GLYPH_H))
-        .border(px(HAIRLINE))
-        .border_color(move || tokens::palette().ink_rest)
-        .group_hover(|s| s.border_color(|| tokens::palette().ink))
-        .overflow_hidden()
-        .children([1.0, 2.0].into_iter().map(|segment| {
-            view()
-                .absolute()
-                .left(px(bounds * segment / 3.0))
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .w(px(HAIRLINE))
-                .bg(move || tokens::palette().hairline)
-                .into_element()
-        }))
-        .child(
-            view()
-                .test_id("title-view-fill")
-                .absolute()
-                .left(px(0.0))
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .w(move || px(bounds * track.get()))
-                .bg(move || tokens::palette().ink_at(0.24)),
-        )
-        .child(
-            view()
-                .test_id("title-view-needle")
-                .absolute()
-                .left(move || {
-                    px((bounds * track.get() - tokens::VIEW_NEEDLE_W / 2.0)
-                        .clamp(0.0, bounds - tokens::VIEW_NEEDLE_W))
-                })
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .w(px(tokens::VIEW_NEEDLE_W))
-                .bg(move || tokens::palette().ink),
-        )
+    motion::ease_out(
+        view()
+            .test_id("title-view-glyph")
+            .relative()
+            .w(px(tokens::VIEW_GLYPH_W))
+            .h(px(tokens::VIEW_GLYPH_H))
+            .border(px(HAIRLINE))
+            .border_color(move || tokens::palette().ink_rest)
+            .transition_colors()
+            .duration(motion::HOVER_MS)
+            .group_hover(|s| s.border_color(|| tokens::palette().ink)),
+    )
+    .overflow_hidden()
+    .children([1.0, 2.0].into_iter().map(|segment| {
+        view()
+            .absolute()
+            .left(px(bounds * segment / 3.0))
+            .top(px(0.0))
+            .bottom(px(0.0))
+            .w(px(HAIRLINE))
+            .bg(move || tokens::palette().hairline)
+            .into_element()
+    }))
+    .child(
+        view()
+            .test_id("title-view-fill")
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .bottom(px(0.0))
+            .w(move || px(bounds * track.get()))
+            .bg(move || tokens::palette().ink_at(0.24)),
+    )
+    .child(
+        view()
+            .test_id("title-view-needle")
+            .absolute()
+            .left(move || {
+                px((bounds * track.get() - tokens::VIEW_NEEDLE_W / 2.0)
+                    .clamp(0.0, bounds - tokens::VIEW_NEEDLE_W))
+            })
+            .top(px(0.0))
+            .bottom(px(0.0))
+            .w(px(tokens::VIEW_NEEDLE_W))
+            .bg(move || tokens::palette().ink),
+    )
 }
 
 fn view_name(view: DocumentView, language: Language) -> &'static str {
@@ -947,7 +963,7 @@ fn menu_row(
             .on_press(on_press),
         duration,
     )
-    .child(
+    .child(motion::ease_out(
         text(label)
             .font_family(tokens::FONT_UI)
             .text_size(px(TYPE_UI))
@@ -966,7 +982,7 @@ fn menu_row(
             .duration(move || duration.get())
             .group_hover(|s| s.text_color(|| tokens::palette().ink).underline())
             .group_focus_visible(|s| s.text_color(|| tokens::palette().ink).underline()),
-    )
+    ))
     .children(hint.map(|hint| {
         text(hint)
             .font_family(tokens::FONT_UI)
@@ -986,39 +1002,41 @@ fn row_action(
     on_press: impl Fn() + 'static,
 ) -> View {
     let duration = prims::press_color_duration();
-    let mut label_text = text(label)
-        .font_family(if strong {
-            tokens::FONT_MEDIUM
-        } else {
-            tokens::FONT_UI
-        })
-        .font_weight(if strong {
-            tokens::WEIGHT_MEDIUM
-        } else {
-            tokens::WEIGHT_UI
-        })
-        .text_size(px(TYPE_UI))
-        .line_height(px(TYPE_UI_LINE))
-        .text_color(move || {
-            if strong {
-                tokens::palette().ink
+    let mut label_text = motion::ease_out(
+        text(label)
+            .font_family(if strong {
+                tokens::FONT_MEDIUM
             } else {
-                tokens::palette().ink_rest
-            }
-        })
-        .underline_offset(px(4.0))
-        .transition_colors()
-        .duration(move || duration.get())
-        .group_hover(|s| {
-            s.text_color(|| tokens::palette().ink)
-                .underline()
-                .text_decoration_color(|| tokens::palette().ink)
-        })
-        .group_focus_visible(|s| {
-            s.text_color(|| tokens::palette().ink)
-                .underline()
-                .text_decoration_color(|| tokens::palette().ink)
-        });
+                tokens::FONT_UI
+            })
+            .font_weight(if strong {
+                tokens::WEIGHT_MEDIUM
+            } else {
+                tokens::WEIGHT_UI
+            })
+            .text_size(px(TYPE_UI))
+            .line_height(px(TYPE_UI_LINE))
+            .text_color(move || {
+                if strong {
+                    tokens::palette().ink
+                } else {
+                    tokens::palette().ink_rest
+                }
+            })
+            .underline_offset(px(4.0))
+            .transition_colors()
+            .duration(move || duration.get())
+            .group_hover(|s| {
+                s.text_color(|| tokens::palette().ink)
+                    .underline()
+                    .text_decoration_color(|| tokens::palette().ink)
+            })
+            .group_focus_visible(|s| {
+                s.text_color(|| tokens::palette().ink)
+                    .underline()
+                    .text_decoration_color(|| tokens::palette().ink)
+            }),
+    );
     if strong {
         label_text = label_text
             .underline()
@@ -1134,6 +1152,17 @@ mod tests {
         state.new_document();
         let tab = state.active_tab().expect("the untitled tab");
         state.set_pane(tab.id, Pane::Source);
+        title_row(state, Language::English)
+    }
+
+    /// The title row with a named document on screen.
+    #[component]
+    fn FileNameProbe() -> impl IntoElement {
+        let state = AppState::new();
+        state.new_document();
+        state
+            .tabs
+            .update(|tabs| tabs[0].title = SharedString::from("Plan"));
         title_row(state, Language::English)
     }
 
@@ -1264,6 +1293,60 @@ mod tests {
                 .expect("Review press target"),
             None,
             "a disabled Review cannot be pressed"
+        );
+    }
+
+    /// The file name's hover ink is the label's own: the control around it
+    /// names no color its children would inherit, so the step has to live on
+    /// the texts, over the hover token's ease-out.
+    #[test]
+    fn the_file_name_steps_to_the_hover_ink() {
+        use nsh_core::{platform::ColorScheme, tailwind::state::HOVERED};
+
+        let mut config = EngineConfig::new(
+            nsh_testing::windowed_root::<FileNameProbe>().tokens(tokens::theme()),
+        );
+        config.environment.color_scheme = ColorScheme::Light;
+        // Hover is color-only, so reduced motion keeps the same step.
+        config.environment.reduce_motion = true;
+        let mut app = Headless::start(config).expect("start the title row");
+        app.set_viewport(nsh_core::Size::new(Points(600.0), Points(400.0)))
+            .expect("set the viewport");
+        app.wait_for("id:title-file-name")
+            .expect("the document's name");
+        let name = "id:title-file >> text:Plan";
+        let resting = app
+            .screen()
+            .span_style(name)
+            .expect("the resting file name")
+            .color;
+        let file = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|node| node.test_id.as_deref() == Some("title-file"))
+            .expect("the file control")
+            .id;
+        app.engine().control().set_states(file, HOVERED);
+        app.settle();
+        let hovered = app
+            .screen()
+            .span_style(name)
+            .expect("the hovered file name");
+        assert_eq!(
+            (resting, hovered.color, hovered.decoration.underline),
+            (tokens::LIGHT.ink_rest, tokens::LIGHT.ink, true),
+            "the hover ink reaches the name"
+        );
+        app.engine().control().set_states(file, 0);
+        app.settle();
+        assert_eq!(
+            app.screen()
+                .span_style(name)
+                .expect("the resting file name again")
+                .color,
+            tokens::LIGHT.ink_rest,
+            "the name rests again"
         );
     }
 

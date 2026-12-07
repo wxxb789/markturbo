@@ -446,8 +446,13 @@ fn rows(
                         };
                         effect(move || {
                             if reveal() {
+                                // `J`/`K` stepping stays instant: the docked row
+                                // lands at the reading position in the press's
+                                // own frame, never scrolling behind the steps.
                                 row_ref.reveal(
-                                    RevealOptions::default().vertical(ScrollAlignment::Center),
+                                    RevealOptions::default()
+                                        .vertical(ScrollAlignment::Center)
+                                        .animated(false),
                                 );
                             }
                         });
@@ -2094,6 +2099,108 @@ mod tests {
             docked.origin.y.0 >= rows.origin.y.0
                 && docked.origin.y.0 + docked.size.height.0 <= rows.origin.y.0 + rows.size.height.0,
             "the docked hunk is kept in view: {docked:?} in {rows:?}"
+        );
+    }
+
+    /// `J`/`K` stepping is in the "stays instant" list: the docked hunk takes
+    /// the reading position in the press's own frame, and nothing about the
+    /// view moves afterwards. The reveal asks for no scroll animation; the
+    /// headless host projects a reveal's offset into the same frame either way,
+    /// so this pins the outcome the option exists to keep.
+    #[test]
+    fn stepping_a_hunk_puts_the_dock_in_the_reading_position_at_once() {
+        use std::sync::{Arc, Mutex};
+
+        use nsh_core::{
+            EventKind, EventPayload, MountItem, PayloadValue, ROOT_ID, keymap::Keystroke,
+            platform::Os,
+        };
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ManyHunksProbe>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).expect("start the field");
+        let keymap = Arc::new(Mutex::new(None));
+        app.observe({
+            let keymap = keymap.clone();
+            move |_, batch| {
+                for item in &batch.items {
+                    if let MountItem::Keymap(mounted) = item {
+                        *keymap.lock().expect("keymap record") = Some(mounted.clone());
+                    }
+                }
+            }
+        });
+        app.set_viewport(Size {
+            width: Points(1440.0),
+            height: Points(900.0),
+        })
+        .expect("a 1440x900 window");
+        app.first_render().expect("first render");
+        app.wait_for("id:revision-decisions")
+            .expect("the decision row");
+        for _ in 0..12 {
+            app.press_key("j").expect("press J");
+        }
+
+        // The dock sits at the reading position once the scroll has landed.
+        let off_center = |screen: &nsh_testing::Screen| {
+            let node = |test_id: &str| {
+                screen
+                    .layout_nodes()
+                    .into_iter()
+                    .find(|node| node.test_id.as_deref() == Some(test_id))
+                    .unwrap_or_else(|| panic!("no {test_id} on screen"))
+                    .bounds
+            };
+            let middle =
+                |bounds: nsh_core::Bounds<Points>| bounds.origin.y.0 + bounds.size.height.0 / 2.0;
+            (middle(node("revision-proposal")) - middle(node("revision-rows"))).abs()
+        };
+
+        // Dispatch J as the mounted keymap does and apply the batch, without
+        // letting a frame run.
+        let stroke = Keystroke::parse("j", Os::Windows).expect("the J keystroke");
+        let command = keymap
+            .lock()
+            .expect("keymap record")
+            .as_ref()
+            .expect("the mounted keymap")
+            .bindings()
+            .iter()
+            .rev()
+            .find(|binding| binding.keystroke == stroke)
+            .expect("the J binding")
+            .id;
+        let engine = app.engine().control();
+        engine.dispatch_event(
+            ROOT_ID,
+            EventKind::KeyCommand,
+            EventPayload::Value(PayloadValue::Number(f64::from(command))),
+        );
+        let (sent, received) = std::sync::mpsc::channel();
+        engine.flush(move |_| {
+            let _ = sent.send(());
+        });
+        received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("apply the press");
+        app.catch_up();
+        // Only the docked hunk shows its new text.
+        assert!(
+            app.shows("new 13") && !app.shows("new 12"),
+            "the press docked the next hunk: {:?}",
+            app.screen().texts()
+        );
+        let stepped = off_center(app.screen());
+        assert!(
+            stepped <= 1.0,
+            "the docked hunk is centred in the press's own frame: {stepped:.2} points off"
+        );
+        app.settle();
+        assert_eq!(
+            off_center(app.screen()),
+            stepped,
+            "the rows do not move after the press frame"
         );
     }
 

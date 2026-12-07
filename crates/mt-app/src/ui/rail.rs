@@ -127,7 +127,7 @@ pub(super) fn rail(
                     palette,
                     open,
                     travel,
-                    fade,
+                    visibility,
                     narrow,
                     collapsed,
                 )
@@ -325,7 +325,7 @@ fn panel(
     palette: Palette,
     open: Signal<bool>,
     travel: Signal<f32>,
-    fade: Signal<f32>,
+    visibility: Memo<f32>,
     narrow: bool,
     collapsed: Signal<HashSet<PathBuf>>,
 ) -> impl IntoElement {
@@ -345,13 +345,12 @@ fn panel(
                 -(SIDEBAR_W - RAIL_W) * (1.0 - travel.get())
             })
         })
-        .opacity(move || {
-            if motion::reduced_motion() {
-                fade.get()
-            } else {
-                1.0
-            }
-        })
+        // The panel's light follows its own travel, so a collapse fades the
+        // labels out as the panel slides away instead of cutting them at the
+        // clip's edge; a retarget reverses both from the frame on screen. Under
+        // reduced motion the same signal carries the reduced crossfade while
+        // the width jumps.
+        .opacity(move || visibility.get())
         .pointer_events(move || {
             if open.get() {
                 PointerEvents::Auto
@@ -668,19 +667,26 @@ fn row_name(
     title: impl IntoReactive<SharedString>,
     selected: impl Fn() -> bool + 'static,
 ) -> impl IntoElement {
-    text(title)
-        .font_family(FONT_UI)
-        .text_size(px(TYPE_UI))
-        .line_height(px(TYPE_UI_LINE))
-        .text_color(move || {
-            if selected() {
-                tokens::palette().ink
-            } else {
-                tokens::palette().ink_rest
-            }
-        })
-        .group_hover(|s| s.text_color(|| tokens::palette().ink))
-        .truncate()
+    // The hover ink belongs on the text: a color set on the row around it
+    // never reaches a child that names its own, and the step wants the hover
+    // token's ease-out.
+    motion::ease_out(
+        text(title)
+            .font_family(FONT_UI)
+            .text_size(px(TYPE_UI))
+            .line_height(px(TYPE_UI_LINE))
+            .text_color(move || {
+                if selected() {
+                    tokens::palette().ink
+                } else {
+                    tokens::palette().ink_rest
+                }
+            })
+            .transition_colors()
+            .duration(motion::HOVER_MS)
+            .group_hover(|s| s.text_color(|| tokens::palette().ink))
+            .truncate(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -760,27 +766,38 @@ fn file_line(
             move || {
                 let state = state.clone();
                 let title = close_title.clone();
-                press_row(
-                    "rail-close",
-                    move || SharedString::from(format!("{} {}", s(S::Close, language), title())),
-                    move || open.get(),
+                // The appearance step is the hover token's ease-out; the focus
+                // ring still lands in 0 ms.
+                motion::ease_out(
+                    press_row(
+                        "rail-close",
+                        move || {
+                            SharedString::from(format!("{} {}", s(S::Close, language), title()))
+                        },
+                        move || open.get(),
+                    )
+                    .w(px(SPACE_3))
+                    .h(px(SPACE_3))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .opacity(0.0)
+                    .group_hover(|s| s.opacity(1.0))
+                    .focus_visible(|s| s.opacity(1.0).border_color(|| tokens::palette().ink))
+                    .transition_opacity()
+                    .duration(motion::HOVER_MS)
+                    .on_press(move || {
+                        if let Some(id) = tab() {
+                            state.request_close_tab(id);
+                            state.focus_editor();
+                        }
+                    })
+                    .child(motion::ease_out(
+                        prims::faint("×")
+                            .transition_colors()
+                            .duration(motion::HOVER_MS)
+                            .group_hover(|s| s.text_color(|| tokens::palette().ink)),
+                    )),
                 )
-                .w(px(SPACE_3))
-                .h(px(SPACE_3))
-                .flex_shrink_0()
-                .justify_center()
-                .opacity(0.0)
-                .group_hover(|s| s.opacity(1.0))
-                .focus_visible(|s| s.opacity(1.0).border_color(|| tokens::palette().ink))
-                .transition_opacity()
-                .duration(motion::HOVER_MS)
-                .on_press(move || {
-                    if let Some(id) = tab() {
-                        state.request_close_tab(id);
-                        state.focus_editor();
-                    }
-                })
-                .child(prims::faint("×").group_hover(|s| s.text_color(|| tokens::palette().ink)))
             },
         ))
 }
@@ -1087,12 +1104,12 @@ fn palette_rows(state: AppState, language: Language, palette: Palette) -> impl I
                         .px(px(SPACE_2))
                         .py(px(SPACE_1))
                         .cursor_pointer()
-                        .hover(|s| s.text_color(|| tokens::palette().ink))
+                        .group()
                         .on_press(move |_event: &PressEvent| {
                             palette.close(&open_state);
                             open_state.open_file(path.clone());
                         })
-                        .child(
+                        .child(motion::ease_out(
                             text(row.label.clone())
                                 .font_family(FONT_UI)
                                 .text_size(px(TYPE_UI))
@@ -1104,16 +1121,22 @@ fn palette_rows(state: AppState, language: Language, palette: Palette) -> impl I
                                         tokens::palette().ink_rest
                                     }
                                 })
+                                .transition_colors()
+                                .duration(motion::HOVER_MS)
+                                .group_hover(|s| s.text_color(|| tokens::palette().ink))
                                 .truncate(),
-                        )
-                        .child(
+                        ))
+                        .child(motion::ease_out(
                             text(row.detail.clone())
                                 .font_family(FONT_UI)
                                 .text_size(px(TYPE_UI))
                                 .line_height(px(TYPE_UI_LINE))
                                 .text_color(move || tokens::palette().ink_caption)
+                                .transition_colors()
+                                .duration(motion::HOVER_MS)
+                                .group_hover(|s| s.text_color(|| tokens::palette().ink_rest))
                                 .truncate(),
-                        )
+                        ))
                 },
             )),
     )
@@ -1244,6 +1267,50 @@ mod tests {
             .span_style("id:sidebar-panel >> text:Inactive")
             .expect("the hovered inactive rail name style")
             .color
+    }
+
+    /// The probe's app in the light appearance, at the narrow layout the strip
+    /// and its overlay belong to.
+    fn palette_app(reduce_motion: bool) -> Headless {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<PaletteProbe>().tokens(tokens::theme()));
+        config.environment.color_scheme = ColorScheme::Light;
+        config.environment.idiom = Idiom::Desktop;
+        config.environment.os = Os::Windows;
+        config.environment.reduce_motion = reduce_motion;
+        let mut app = Headless::start(config).expect("start the palette probe");
+        app.set_viewport(nsh_core::Size::new(Points(640.0), Points(400.0)))
+            .expect("set the viewport");
+        app.wait_for("id:sidebar-strip")
+            .expect("the collapsed sidebar");
+        app
+    }
+
+    /// The hover ink belongs on the label: a color the row around it names
+    /// never reaches a text that names its own, and the step is the hover
+    /// token's ease-out, not a snap. Hover is color-only, so reduced motion
+    /// keeps the same ink.
+    #[test]
+    fn a_hovered_sidebar_row_steps_its_label_to_the_hover_ink() {
+        for reduce_motion in [true, false] {
+            let mut app = palette_app(reduce_motion);
+            app.press_key("mod+b").expect("open the sidebar panel");
+            app.wait_for("id:sidebar-panel >> text:Inactive")
+                .expect("the inactive rail name");
+            let name = "id:sidebar-panel >> text:Inactive";
+            let resting = app
+                .screen()
+                .span_style(name)
+                .expect("the resting rail name style")
+                .color;
+            app.hover(name).expect("hover the inactive rail name");
+            app.settle();
+            assert_eq!(
+                (resting, rail_name_color(&app)),
+                (tokens::LIGHT.ink_rest, tokens::LIGHT.ink),
+                "the row's ink steps to the hover ink (reduced motion: {reduce_motion})"
+            );
+        }
     }
 
     #[test]

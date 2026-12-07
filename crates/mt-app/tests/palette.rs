@@ -123,7 +123,15 @@ fn an_open_title_menu_keeps_the_keyboard_from_a_finishing_load() {
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 fn start_app(fixture: &support::AppFixture, workspace: &Path) -> Headless {
-    let mut app = fixture.start();
+    start_app_with(fixture, workspace, support::Start::new())
+}
+
+fn start_app_with(
+    fixture: &support::AppFixture,
+    workspace: &Path,
+    start: support::Start,
+) -> Headless {
+    let mut app = fixture.start_with(start);
     app.wait_for("id:welcome-open-folder")
         .expect("the welcome's next action");
     app.on_pick_paths(vec![workspace.to_path_buf()])
@@ -142,6 +150,43 @@ fn submit_search(app: &mut Headless, query: &str) {
     app.type_text("id:palette-input", query)
         .expect("type the query");
     app.submit("id:palette-input").expect("run the search");
+}
+
+/// The row's hover ink lives on its labels: a color the row around them names
+/// never reaches a text that names its own.
+#[test]
+fn a_hovered_palette_row_steps_its_label_to_the_hover_ink() {
+    use mt_app::ui::tokens;
+    use nsh_core::platform::{Idiom, Os};
+
+    let fixture = support::AppFixture::new();
+    let workspace = workspace_with_two_documents();
+    let mut app = start_app_with(
+        &fixture,
+        workspace.path(),
+        support::Start::new().os(Os::Windows).idiom(Idiom::Desktop),
+    );
+    app.press_key("mod+p").expect("open the palette");
+    app.wait_for("id:palette-rows").expect("the rows");
+    let name = "id:palette-row >> text:second.md";
+    let resting = app
+        .screen()
+        .span_style(name)
+        .expect("the resting row label")
+        .color;
+    app.hover(name).expect("hover the row");
+    app.settle();
+    assert_eq!(
+        (
+            resting,
+            app.screen()
+                .span_style(name)
+                .expect("the hovered row label")
+                .color
+        ),
+        (tokens::LIGHT.ink_rest, tokens::LIGHT.ink),
+        "the row's labels take the hover ink"
+    );
 }
 
 fn workspace_with_two_documents() -> tempfile::TempDir {

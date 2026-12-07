@@ -265,6 +265,92 @@ fn ctrl_b_remembers_the_collapsed_sidebar() {
     wait_for_sidebar_width(&mut restarted, COLLAPSED);
 }
 
+/// The panel's light follows its travel, so a collapse fades the labels while
+/// the panel slides away instead of cutting them at the clip's edge, and a
+/// press that reverses it retargets both from the frame on screen.
+#[test]
+fn collapsing_the_sidebar_fades_the_panel_and_retargets_midway() {
+    let fixture = Fixture::notes();
+    let (mut app, trace) = traced_document(&fixture, false);
+    wait_for_sidebar_width(&mut app, tokens::SIDEBAR_W);
+    assert_eq!(sidebar_opacity(&app), 1.0, "the open panel is fully lit");
+
+    dispatch_shortcut(&mut app, &trace, "mod+b");
+    support::advance(&mut app, Duration::from_millis(48)).expect("advance into the collapse");
+    let width = bounds(app.screen(), "sidebar").size.width.0;
+    assert!(
+        width > COLLAPSED && width < tokens::SIDEBAR_W,
+        "the collapse is in flight at {width} points"
+    );
+    let travel = (width - COLLAPSED) / (tokens::SIDEBAR_W - COLLAPSED);
+    let opacity = sidebar_opacity(&app);
+    assert!(
+        (opacity - travel).abs() < 0.02,
+        "the panel's light follows its travel: {opacity} against {travel}"
+    );
+
+    // Reverse mid-collapse: the width and its light both continue from where
+    // they are, without a jump to either end.
+    dispatch_shortcut(&mut app, &trace, "mod+b");
+    let resumed = bounds(app.screen(), "sidebar").size.width.0;
+    assert!(
+        (resumed - width).abs() < 0.5,
+        "the retarget starts on the collapse's frame: {width} -> {resumed}"
+    );
+    assert!(
+        (sidebar_opacity(&app) - opacity).abs() < 0.01,
+        "and so does its light"
+    );
+    support::advance(&mut app, Duration::from_millis(400)).expect("finish the expansion");
+    wait_for_sidebar_width(&mut app, tokens::SIDEBAR_W);
+    assert_eq!(
+        sidebar_opacity(&app),
+        1.0,
+        "the expanded panel ends fully lit"
+    );
+}
+
+/// Reduced motion replaces the slide with light: the width lands in the
+/// press's own frame while the panel crossfades out over the reduced
+/// crossfade, then unmounts.
+#[test]
+fn reduced_motion_collapses_the_sidebar_by_opacity_only() {
+    let fixture = Fixture::notes();
+    let (mut app, trace) = traced_document(&fixture, true);
+    wait_for_sidebar_width(&mut app, tokens::SIDEBAR_W);
+    assert_eq!(sidebar_opacity(&app), 1.0, "the open panel is fully lit");
+
+    dispatch_shortcut(&mut app, &trace, "mod+b");
+    assert_eq!(
+        bounds(app.screen(), "sidebar").size.width.0,
+        COLLAPSED,
+        "the width lands in the press's own frame"
+    );
+    assert_eq!(
+        sidebar_opacity(&app),
+        1.0,
+        "the crossfade starts on this frame"
+    );
+
+    support::advance(&mut app, Duration::from_millis(48)).expect("advance into the crossfade");
+    let opacity = sidebar_opacity(&app);
+    assert!(
+        opacity > 0.0 && opacity < 1.0,
+        "the panel is fading through an intermediate light: {opacity}"
+    );
+    assert_eq!(
+        bounds(app.screen(), "sidebar").size.width.0,
+        COLLAPSED,
+        "and nothing slides"
+    );
+
+    support::advance(&mut app, Duration::from_millis(120)).expect("finish the crossfade");
+    assert!(
+        node(app.screen(), "sidebar-panel").is_none(),
+        "the faded panel unmounts"
+    );
+}
+
 #[test]
 fn the_narrow_layout_collapses_the_sidebar_and_overlays_it_without_pushing() {
     let fixture = Fixture::notes();
@@ -454,8 +540,9 @@ fn traced_document(fixture: &Fixture, reduce_motion: bool) -> (Headless, Arc<Mut
 
 /// Dispatch the mounted shortcut as the native keymap does, but don't let
 /// Headless's normal `press_key` settle advance the manual clock to the stop.
-fn cycle_without_advancing(app: &mut Headless, trace: &Mutex<MountTrace>) {
-    let stroke = Keystroke::parse("mod+e", Os::Windows).expect("Ctrl+E keystroke");
+fn dispatch_shortcut(app: &mut Headless, trace: &Mutex<MountTrace>, keys: &str) {
+    let stroke = Keystroke::parse(keys, Os::Windows)
+        .unwrap_or_else(|why| panic!("`{keys}` is a keystroke: {why}"));
     let id = trace
         .lock()
         .expect("mount trace")
@@ -466,7 +553,7 @@ fn cycle_without_advancing(app: &mut Headless, trace: &Mutex<MountTrace>) {
         .iter()
         .rev()
         .find(|binding| binding.keystroke == stroke)
-        .expect("Ctrl+E binding")
+        .unwrap_or_else(|| panic!("the `{keys}` binding"))
         .id;
     let engine = app.engine().control();
     engine.dispatch_event(
@@ -480,6 +567,19 @@ fn cycle_without_advancing(app: &mut Headless, trace: &Mutex<MountTrace>) {
     });
     received.recv_timeout(WAIT).expect("apply the shortcut");
     app.catch_up();
+}
+
+fn cycle_without_advancing(app: &mut Headless, trace: &Mutex<MountTrace>) {
+    dispatch_shortcut(app, trace, "mod+e");
+}
+
+/// The sidebar panel's own opacity.
+fn sidebar_opacity(app: &Headless) -> f32 {
+    app.screen()
+        .view_style("id:sidebar-panel")
+        .expect("the sidebar panel selector")
+        .expect("the sidebar panel on screen")
+        .opacity
 }
 
 #[test]
