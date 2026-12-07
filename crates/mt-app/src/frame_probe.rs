@@ -667,6 +667,10 @@ mod tests {
         // Frames at 16, 32, …, 224 ms: fourteen, so thirteen intervals.
         assert_eq!(closed[0].intervals_ms.len(), 13);
         assert!(
+            closed[0].complete,
+            "the trailing frame measured the closing frame"
+        );
+        assert!(
             closed[0]
                 .intervals_ms
                 .iter()
