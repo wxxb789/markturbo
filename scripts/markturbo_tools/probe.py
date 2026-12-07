@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import ctypes.wintypes as wt
+import json
 import os
 import re
 import shutil
@@ -100,6 +101,15 @@ SW_RESTORE = 9
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 VK_F24 = 0x87
+
+FRAME_PROBE_SCHEMA = "markturbo-frame-probe/1"
+FRAME_PROBE_SCENARIOS = (
+    "banner-reveal",
+    "sidebar-collapse",
+    "sidebar-expand",
+    "card-enter",
+    "card-exit",
+)
 
 if sys.platform == "win32":
     psapi = ctypes.WinDLL("psapi", use_last_error=True)
@@ -1474,6 +1484,90 @@ def cmd_memory(a: argparse.Namespace) -> None:
         kill_and_wait(p)
 
 
+def frame_probe_summary(report: dict[str, object]) -> tuple[list[str], bool]:
+    """One frame-probe report as print-ready lines, and whether it is usable.
+
+    Usable means the probe ran on a desktop that presented frames and every
+    scenario closed all its windows with frames. A report without numbers is
+    BLOCKED, never a pass (`docs/verification.md`, Goal 21 lane 21-E).
+    """
+    repeats = report.get("repeats")
+    document = report.get("document")
+    lines = [
+        f"schema {report.get('schema')}  repeats {repeats}  "
+        f"layout {report.get('layout')}  presented {report.get('presented')}"
+    ]
+    if isinstance(document, dict):
+        lines.append(f"document {document.get('lines')} lines, view {document.get('view')}")
+    blocked = report.get("blocked")
+    if blocked:
+        lines.append(f"BLOCKED: {blocked}")
+        return lines, False
+    usable = report.get("schema") == FRAME_PROBE_SCHEMA and report.get("presented") is True
+    scenarios = report.get("scenarios")
+    entries = {
+        entry.get("scenario"): entry
+        for entry in scenarios
+        if isinstance(entry, dict)
+    } if isinstance(scenarios, list) else {}
+    for name in FRAME_PROBE_SCENARIOS:
+        entry = entries.get(name)
+        if not isinstance(entry, dict):
+            lines.append(f"{name:<18} MISSING")
+            usable = False
+            continue
+        windows = entry.get("windows")
+        with_frames = entry.get("windows_with_frames")
+        complete = windows == repeats and with_frames == windows
+        usable = usable and complete
+        interval = entry.get("interval_ms")
+        interval = interval if isinstance(interval, dict) else {}
+        first = entry.get("first_frame_ms")
+        first = first if isinstance(first, dict) else {}
+        lines.append(
+            f"{name:<18} windows {with_frames}/{windows}  frames {entry.get('frames')}  "
+            f"p50 {interval.get('p50')}  p95 {interval.get('p95')}  "
+            f"max {interval.get('max')}  first p95 {first.get('p95')}"
+        )
+    return lines, usable
+
+
+def cmd_frame(a: argparse.Namespace) -> None:
+    """Run the Goal 21 lane 21-E frame probe on a release build.
+
+    The probe drives the amendment's three scenarios itself, 20 times each,
+    against a 10,000-line document in Split; this command only enables it,
+    waits for the report, and refuses to print a run that measured no frames.
+    """
+    if not a.fixture.is_file():
+        sys.exit(f"{a.fixture} not found")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.unlink(missing_ok=True)
+    log = a.log or a.out.with_suffix(".log")
+    environment = dict(os.environ)
+    environment["MT_FRAME_PROBE"] = "1"
+    environment["MT_FRAME_PROBE_OUT"] = str(a.out)
+    with open(log, "wb") as err:
+        p = subprocess.Popen(
+            [str(a.exe), str(a.fixture)],
+            stdout=subprocess.DEVNULL,
+            stderr=err,
+            env=environment,
+        )
+    try:
+        p.wait(timeout=a.timeout)
+    except subprocess.TimeoutExpired:
+        kill_and_wait(p)
+        sys.exit(f"frame probe did not finish within {a.timeout:g}s; see {log}")
+    if not a.out.is_file():
+        sys.exit(f"frame probe wrote no report; see {log}")
+    lines, usable = frame_probe_summary(json.loads(a.out.read_text(encoding="utf-8")))
+    print("\n".join(lines))
+    print(f"report {a.out}")
+    if not usable:
+        sys.exit("frame probe: not a measurement (BLOCKED or a scenario without frames)")
+
+
 def cmd_cpu(a: argparse.Namespace) -> None:
     """CPU over a series of windows.
 
@@ -1970,6 +2064,31 @@ def main(argv: list[str] | None = None) -> int:
     cpu.add_argument("--window", type=float, default=5.0, help="seconds per sample")
     cpu.add_argument("--samples", type=int, default=12, help="number of samples")
 
+    frame = sub.add_parser(
+        "frame",
+        help="Goal 21 lane 21-E frame probe: banner, sidebar and card windows",
+    )
+    frame.add_argument("--exe", type=Path, default=DEFAULT_EXE)
+    frame.add_argument(
+        "--fixture",
+        type=Path,
+        default=REPO / "fixtures" / "perf" / "large-10k.md",
+        help="the 10,000-line document open in Split (default: fixtures/perf/large-10k.md)",
+    )
+    frame.add_argument(
+        "--out",
+        type=Path,
+        default=REPO / "target" / "frame-probe.json",
+        help="the JSON report the probe writes",
+    )
+    frame.add_argument("--log", type=Path, help="stderr log; default beside the report")
+    frame.add_argument(
+        "--timeout",
+        type=float,
+        default=180.0,
+        help="seconds before the run is killed (default: 180)",
+    )
+
     quiet = sub.add_parser("quiet", help="host CPU/disk gate for A/B measurements")
     quiet.add_argument("--samples", type=int, default=60, help="number of samples")
     quiet.add_argument("--interval", type=float, default=1.0,
@@ -2028,7 +2147,7 @@ def main(argv: list[str] | None = None) -> int:
     {"startup": cmd_startup, "build-goal04": cmd_build_goal04,
      "decide-goal04": cmd_decide_goal04, "formula": cmd_formula,
      "model-first-use": cmd_model_first_use, "memory": cmd_memory,
-     "cpu": cmd_cpu, "quiet": cmd_quiet, "windows": cmd_windows,
+     "cpu": cmd_cpu, "frame": cmd_frame, "quiet": cmd_quiet, "windows": cmd_windows,
      "shot": cmd_shot}[a.cmd](a)
     return 0
 

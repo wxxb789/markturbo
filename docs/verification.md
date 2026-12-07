@@ -146,6 +146,79 @@ per-PR jobs restore from the default branch instead of each paying a cache save.
 Retained acceptance, ablation, and measurement evidence is indexed in
 [`evidence/`](evidence/README.md).
 
+## Frame-time probe (Goal 21 lane 21-E)
+
+`crates/mt-app/src/frame_probe.rs` is lane 21-E's content-free instrument, for
+Done-when 6 and contract amendment 3 of
+[Goal 21](goals/21-apple-grade-motion.md): the frame cost of a banner reveal, a
+sidebar collapse and expand, and a card enter and exit, measured on a
+production-profile build with a 10,000-line document open in Split, 20 triggers
+per scenario.
+
+The probe does nothing unless both variables are set when the app starts:
+
+| Variable | Value |
+| --- | --- |
+| `MT_FRAME_PROBE` | `1` runs the sweep; any other value leaves the app untouched |
+| `MT_FRAME_PROBE_OUT` | the report's path (parent directories are made) |
+
+```sh
+cargo build --release --locked -p mt-app --bin markturbo
+uv run --locked --project scripts scripts/mt.py probe frame
+```
+
+`mt.py probe frame` starts the release executable with the two variables, the
+fixture and a timeout, then prints one line per scenario; it exits non-zero when
+the report is BLOCKED, is not this schema, or has a scenario without all 20
+windows. The same run by hand:
+
+```sh
+MT_FRAME_PROBE=1 MT_FRAME_PROBE_OUT=target/frame-probe.json \
+    target/release/markturbo.exe fixtures/perf/large-10k.md
+```
+
+The app opens the fixture, switches to Split, waits for its first layout, and
+runs the sweep: 20 banner reveals, 20 sidebar collapses and 20 expands, and 20
+card enters and exits. Each trigger writes the state its user action writes:
+the active tab's `conflict` flag, `AppState::set_sidebar_open` (or
+`sidebar_overlay` below the layout breakpoint), and the close-tab guard request
+closed by `guard_cancel`. The report is written when the sweep ends and the app
+closes. A desktop without a compositor presents no frames: the banner and card
+windows then hold only the frames their animation deadlines run, the sidebar's
+drawing-only tween holds none, and the report's `presented` is `false` with
+`null` percentiles. It is never a pass. The probe reports `blocked` and no
+numbers when no document is open, Split did not apply, or the document is
+shorter than 9,000 lines.
+
+How a frame is measured: `request_animation_frame` runs once per display frame
+the platform posts from the compositor (`DwmFlush` on Windows) with that
+frame's own time. A window opens at the trigger instant and closes on the first
+frame at or after the motion token's duration (`ENTER_MS` 200 ms, `EXIT_MS`
+150 ms, `RAIL_WIDEN_MS` 160 ms). The reported interval is between consecutive
+frames presented inside that window, so a skipped present is one long interval
+and one missing sample instead of two short ones. `first_frame_ms` is the
+trigger-to-first-frame latency: for an instant scenario that frame is the one
+that shows the change, so it is amendment 5's toggle latency less the OS input
+dispatch the probe cannot see. If a lane makes a scenario instant, add a
+real-input measurement (the native harness) to that number before comparing it.
+Every scenario is reported on its own; nothing is pooled across scenarios.
+
+The report (`schema`: `markturbo-frame-probe/1`) holds `repeats`, `layout`, the
+window size in points, the document's line count and view (no path, title or
+text), and per scenario `windows`, `windows_with_frames`, `frames`,
+`interval_ms` and `first_frame_ms` as `p50`, `p95` and `max`. Percentiles use
+the nearest-rank rule of `scripts/markturbo_tools/metrics.py`. Top-level
+`intervals` counts every interval measured and `presented` is whether any
+exists. The numbers are recorded in [goal-21-acceptance.md](goal-21-acceptance.md).
+
+Pass conditions, per scenario (amendment 3): after `p95 ≤ before p95 + 1 ms`,
+and no frame above 33 ms inside an after-build animation window. Because the
+probe measures the machine, run it on an idle desktop and never read a run
+whose `presented` is `false` or whose `windows_with_frames` is below `repeats`.
+The 2026-12-08 capture ran on a throttled remote-desktop session (~10.7 Hz
+`DwmFlush`) and is therefore not a measurement; the live capture, with its
+preflight, is [Goal 24](goals/24-gui-e2e-verification.md).
+
 ## Native harness status
 
 The goal-02/03/06/07 harnesses (`scripts/markturbo_tools/native/`) are ported
