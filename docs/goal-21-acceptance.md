@@ -10,7 +10,7 @@ Contract: [Apple-grade motion](goals/21-apple-grade-motion.md).
 | 21-E | Frame-time probe and the `before` baseline | probe landed; baseline capture deferred to [Goal 24](goals/24-gui-e2e-verification.md) |
 | 21-A | Emission (`glow.rs`, `motion.rs` Heat, rail dot, stale drain) | not started |
 | 21-C | Pointer and keyboard motion (sidebar, prims, titlebar) | not started |
-| 21-D | Editor retention | merged in PR #123 |
+| 21-D | Editor retention | PR #123 |
 
 ## Frame-cost gate (Done when 6, amendments 3 and 5)
 
@@ -95,23 +95,30 @@ re-keys the shell when the language changes, but a breakpoint is a value the
 mounted shell reads (`Layout::of(shell::client_width_now())`); the rail is the
 only surface keyed by it. Crossing 1040 or 1280 re-lays the room out on the
 same editor. Settings mounts as an opaque layer over the still-mounted room
-instead of replacing it (`ui/shell.rs`); because the page covers the editor,
+instead of replacing it (`ui/shell.rs`); the covered room takes no presses or
+keyboard focus and is hidden from assistive technologies, and
 `AppState::open_settings` blurs the source editor so a keystroke meant for the
-page cannot edit the hidden document.
+page cannot edit the hidden document. The dock and the conflict banner unmount
+under Settings, as they did when the whole room was replaced, so their
+shortcuts and WebView never run behind the page.
 
 Proof tests (Headless, `crates/mt-app/src/ui/shell.rs`):
 
 - `settings_round_trip_keeps_the_editor_and_its_state` types on a plain line,
-  places the caret and a two-character selection, opens and closes Settings,
-  and proves the same editor node still replaces exactly the selected
-  characters, that one `mod+z` undoes the edit, and that a scrolled viewport
-  returns to the same row at the same y. A `q` typed while the page is open
-  leaves the document unchanged.
+  places the caret and a selection, opens and closes Settings, and proves the
+  same editor node still replaces exactly the selected character, that two
+  `mod+z` presses take back the post-Settings edit and the edit typed before it
+  (the old undo stack crossed), and that a scrolled viewport returns to the
+  same row at the same y. A `q` typed while the page is open leaves the
+  document unchanged, and the covered editor takes no press.
 - `crossing_the_breakpoints_keeps_the_editor_and_its_state` does the same
   across 1440 → 1200 (the 1280 boundary), 1200 → 1000 (the 1040 boundary) and
   1000 → 1300 (both at once): the editor node id never changes, the selection
-  still replaces in place, the undo history still reverts the edit, and the
-  scrolled viewport keeps its row and y.
+  still replaces in place, two undos take back both the post-crossing and the
+  pre-crossing edit, and the scrolled viewport keeps its row and y.
+- `a_rebuilt_editor_loses_the_state_the_retention_proofs_watch` is the
+  negative control: a generation-keyed row rebuilds the document, and the same
+  probes read the selection and the scroll offset as lost.
 - `returning_from_settings_keeps_the_room_mounted_in_place` keeps the recovery
   banner and the document slot mounted with no layout animation across the
   Settings round trip.
@@ -128,3 +135,11 @@ place — the undo history did not cross.
 Keeping every open tab mounted would need one editor and native input per tab
 and a hand-off of the single `attach_source_editor` owner, which this lane did
 not take on; the limit is recorded here rather than claimed as preserved.
+
+**Second limit: a language switch inside Settings.** `app.rs` still re-keys the
+shell on a language change, because the app's copy is read at build time; a
+language switch therefore rebuilds the source editor, even from inside
+Settings. Opening and closing Settings without a language change, and crossing
+the breakpoints, keep the editor as the proofs above show. Making the copy
+reactive would remove the re-key and is the next step if the owner wants this
+limit closed.

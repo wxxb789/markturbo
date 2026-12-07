@@ -73,9 +73,10 @@ fn shell_for(
         }
     });
     // The room's own shortcuts are one table behind one gate
-    // ([`crate::ui::room::bind_room_keys`]); they are bound with the rail row
-    // below, the only surface keyed by the breakpoint they follow.
+    // ([`crate::ui::room::bind_room_keys`]); they read the breakpoint's memo at
+    // keypress time, so a crossing never rebinds them.
     let palette = rail::Palette::new(&state);
+    room::bind_room_keys(&state, room::RoomKeys::new(palette, layout));
     let body_state = state.clone();
     let capture_state = state.clone();
     let drag_state = state.clone();
@@ -212,15 +213,17 @@ fn workspace(
     palette: rail::Palette,
 ) -> impl IntoElement {
     let rail_state = state.clone();
-    let keys_state = state.clone();
     let hidden_state = state.clone();
+    let disabled_state = state.clone();
     view()
         .test_id("workspace")
         .flex_1()
         .w_full()
         .min_h(px(0.0))
         .flex_row()
-        // Settings covers the room; assistive technologies hear only the page.
+        // Settings covers the room: the covered controls take no presses and
+        // no keyboard focus, and assistive technologies hear only the page.
+        .disabled(move || settings::is_open(&disabled_state))
         .accessibility_elements_hidden(move || settings::is_open(&hidden_state))
         // The rail is the one surface keyed by the breakpoint: it is rebuilt
         // when the layout changes (as it was when `app.rs` re-keyed the whole
@@ -230,17 +233,6 @@ fn workspace(
             |layout: &Layout| layout_code(*layout),
             move |row: ReadSignal<Layout>, _| {
                 let layout = row.get_untracked();
-                // The room's own shortcuts are one table behind one gate.
-                // They read the rail's open signal, so they rebind with the
-                // breakpoint the rail is drawn at.
-                room::bind_room_keys(
-                    &keys_state,
-                    room::RoomKeys::new(
-                        palette,
-                        layout.field_overlays(),
-                        rail::open_signal(&keys_state, layout),
-                    ),
-                );
                 rail::rail(rail_state.clone(), language, layout, palette)
             },
         ))
@@ -704,13 +696,28 @@ fn column_content(
             move || {
                 let test = conflict_state.clone();
                 let draw = conflict_banner_state.clone();
+                let open = conflict_banner_state.clone();
                 let content_reflow = on_reflow.clone();
                 banner_slot(
                     "conflict-banner-slot",
                     "banner-fade",
                     move || notices::has_conflict(&test),
                     move || {
-                        notices::conflict_banner(draw.clone(), language, content_reflow.clone())
+                        let draw = draw.clone();
+                        let open = open.clone();
+                        let content_reflow = content_reflow.clone();
+                        // Its J/K comparison shortcuts stay with the covered
+                        // room, as they did when the room unmounted.
+                        when(
+                            move || !settings::is_open(&open),
+                            move || {
+                                notices::conflict_banner(
+                                    draw.clone(),
+                                    language,
+                                    content_reflow.clone(),
+                                )
+                            },
+                        )
                     },
                     on_reflow.clone(),
                 )
@@ -751,6 +758,7 @@ fn dock(
         move || state.shows_full_preview()
     });
     let dock_state = state.clone();
+    let content_state = state.clone();
     let left = move || {
         let layout = layout.get();
         if !layout.field_overlays() {
@@ -789,7 +797,9 @@ fn dock(
         .overflow_hidden()
         .bind_opacity(&opacity)
         .child(when(
-            move || visible.get(),
+            // Settings covers the room: the field's keyboard shortcuts and
+            // any WebView go with it, as they did when the room unmounted.
+            move || visible.get() && !settings::is_open(&content_state),
             move || {
                 view()
                     .w_full()
@@ -2642,16 +2652,13 @@ mod tests {
         app.press_key("ctrl+home").expect("the document start");
         app.press_key("down").expect("to the blank line");
         app.press_key("down").expect("to line 2");
-        app.type_text("id:source-editor", "0123456789")
+        app.type_text("id:source-editor", "P")
             .expect("type at line 2's start");
         app.press_key("home").expect("the line start");
-        for _ in 0..5 {
-            app.press_key("right").expect("move the caret right");
-        }
-        for _ in 0..2 {
-            app.press_key("shift+right").expect("extend the selection");
-        }
-        app.wait_for("id:source-editor >> text:/^0123456789line 0$/")
+        app.press_key("right").expect("after the typed character");
+        app.press_key("shift+right")
+            .expect("select the fixture line's first character");
+        app.wait_for("id:source-editor >> text:/^Pline 0$/")
             .expect("the fixture line with the typed prefix");
 
         visit_settings(&mut app);
@@ -2659,6 +2666,10 @@ mod tests {
             node(&app, "source-editor").id,
             editor,
             "opening Settings must not rebuild the source editor"
+        );
+        assert!(
+            app.press("id:source-editor").is_err(),
+            "the covered editor must take no press under Settings"
         );
         // The covered editor must not take the page's keystrokes.
         app.press_key("q").expect("a key meant for the page");
@@ -2668,20 +2679,24 @@ mod tests {
             editor,
             "closing Settings must not rebuild the source editor"
         );
-        app.wait_for("id:source-editor >> text:/^0123456789line 0$/")
+        app.wait_for("id:source-editor >> text:/^Pline 0$/")
             .expect("the document is unchanged while Settings was open");
 
         // The selection and the caret survived: typing replaces the selected
-        // `56` in place, leaving `01234X789line 0`.
+        // `l` in place, leaving `PXine 0`.
         app.type_text("id:source-editor", "X")
             .expect("type over the selection");
-        app.wait_for("id:source-editor >> text:/^01234X789line 0$/")
+        app.wait_for("id:source-editor >> text:/^PXine 0$/")
             .expect("the caret and selection survived Settings");
 
-        // The undo history survived: one undo takes the X back.
+        // The undo history survived: one undo takes the X back, and a second
+        // takes back the P typed before Settings — the old stack crossed.
         app.press_key("mod+z").expect("undo the edit");
-        app.wait_for("id:source-editor >> text:/^0123456789line 0$/")
-            .expect("the undo history survived Settings");
+        app.wait_for("id:source-editor >> text:/^Pline 0$/")
+            .expect("the first undo survived Settings");
+        app.press_key("mod+z").expect("undo the pre-Settings edit");
+        app.wait_for("id:source-editor >> text:/^line 0$/")
+            .expect("the pre-Settings undo history survived");
 
         // The scroll offset survived: the same row sits at the same y after a
         // second round trip.
@@ -2717,11 +2732,12 @@ mod tests {
         app.press_key("ctrl+home").expect("the document start");
         app.press_key("down").expect("to the blank line");
         app.press_key("down").expect("to line 2");
-        app.type_text("id:source-editor", "ab")
+        app.type_text("id:source-editor", "P")
             .expect("type at line 2's start");
         app.press_key("home").expect("the line start");
-        app.press_key("right").expect("between a and b");
-        app.press_key("shift+right").expect("select b");
+        app.press_key("right").expect("after the typed character");
+        app.press_key("shift+right")
+            .expect("select the fixture line's first character");
 
         // Wide -> Medium: across 1280.
         app.set_viewport(nsh_core::Size::new(Points(1200.0), Points(900.0)))
@@ -2734,11 +2750,14 @@ mod tests {
         );
         app.type_text("id:source-editor", "X")
             .expect("type over the selection");
-        app.wait_for("id:source-editor >> text:/^aXline 0$/")
+        app.wait_for("id:source-editor >> text:/^PXine 0$/")
             .expect("the selection survived the 1280 crossing");
         app.press_key("mod+z").expect("undo the edit");
-        app.wait_for("id:source-editor >> text:/^abline 0$/")
-            .expect("the undo history survived the 1280 crossing");
+        app.wait_for("id:source-editor >> text:/^Pline 0$/")
+            .expect("the first undo survived the 1280 crossing");
+        app.press_key("mod+z").expect("undo the pre-crossing edit");
+        app.wait_for("id:source-editor >> text:/^line 0$/")
+            .expect("the pre-crossing undo history survived");
 
         app.scroll("id:source-editor", px(700.0))
             .expect("scroll the editor");
@@ -2816,8 +2835,8 @@ mod tests {
     }
 
     /// Sensitivity of the two proofs above: on a rebuilt editor the same
-    /// probes read a lost caret and selection, so the retention tests would
-    /// fail if the shell (or the document row) were re-keyed.
+    /// probes read a lost caret, selection and scroll offset, so the retention
+    /// tests would fail if the shell (or the document row) were re-keyed.
     #[test]
     fn a_rebuilt_editor_loses_the_state_the_retention_proofs_watch() {
         let mut config = EngineConfig::new(
@@ -2834,28 +2853,39 @@ mod tests {
         app.press_key("ctrl+home").expect("the document start");
         app.press_key("down").expect("to the blank line");
         app.press_key("down").expect("to line 2");
-        app.type_text("id:source-editor", "ab")
+        app.type_text("id:source-editor", "P")
             .expect("type at line 2's start");
         app.press_key("home").expect("the line start");
-        app.press_key("right").expect("between a and b");
-        app.press_key("shift+right").expect("select b");
-        app.wait_for("id:source-editor >> text:/^abline 0$/")
+        app.press_key("right").expect("after the typed character");
+        app.press_key("shift+right")
+            .expect("select the fixture line's first character");
+        app.wait_for("id:source-editor >> text:/^Pline 0$/")
             .expect("the caret and selection are placed");
+        let top = top_numbered_row(&app);
+        app.scroll("id:source-editor", px(700.0))
+            .expect("scroll the editor");
+        let scrolled = top_numbered_row(&app);
+        assert!(
+            scrolled.0 != top.0,
+            "the test must scroll away from the document start"
+        );
 
         press(&mut app, "probe-rebuild-editor");
         app.wait_for("id:source-editor")
             .expect("the rebuilt source editor");
         let second = node(&app, "source-editor").id;
+        let reset = top_numbered_row(&app);
         app.type_text("id:source-editor", "X")
             .expect("type where the selection was");
         let replaced = app
             .screen()
-            .matches("id:source-editor >> text:/^aXline 0$/")
+            .matches("id:source-editor >> text:/^PXine 0$/")
             .expect("read the rebuilt editor");
         assert!(
-            first != second && !replaced,
+            first != second && reset.0 == top.0 && !replaced,
             "the negative control must rebuild the editor ({first} -> {second}) and lose the \
-             selection the retention proofs watch (replaced: {replaced})"
+             selection and scroll offset the retention proofs watch \
+             (top row: {top:?} -> {reset:?}, replaced: {replaced})"
         );
     }
 

@@ -1220,7 +1220,7 @@ mod tests {
         // here as the shell binds them (the shell is not in this scene).
         crate::ui::room::bind_room_keys(
             &state,
-            crate::ui::room::RoomKeys::new(palette, true, state.sidebar_overlay),
+            crate::ui::room::RoomKeys::new(palette, computed(|| Layout::Narrow)),
         );
         view()
             .w(px(640.0))
