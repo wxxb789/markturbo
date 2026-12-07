@@ -2,8 +2,10 @@
 //! ran, and a search ticket keeps a stale answer from landing over a newer one.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use nsh_core::MountItem;
 use nsh_testing::Headless;
 
 mod support;
@@ -153,7 +155,8 @@ fn submit_search(app: &mut Headless, query: &str) {
 }
 
 /// The row's hover ink lives on its labels: a color the row around them names
-/// never reaches a text that names its own.
+/// never reaches a text that names its own. The pointer eases over the hover
+/// token; the keyboard's highlight step lands at once.
 #[test]
 fn a_hovered_palette_row_steps_its_label_to_the_hover_ink() {
     use mt_app::ui::tokens;
@@ -166,6 +169,16 @@ fn a_hovered_palette_row_steps_its_label_to_the_hover_ink() {
         workspace.path(),
         support::Start::new().os(Os::Windows).idiom(Idiom::Desktop),
     );
+    let batches = Arc::new(Mutex::new(Vec::<MountItem>::new()));
+    app.observe({
+        let batches = batches.clone();
+        move |_, batch| {
+            batches
+                .lock()
+                .expect("batch record")
+                .extend(batch.items.iter().cloned());
+        }
+    });
     app.press_key("mod+p").expect("open the palette");
     app.wait_for("id:palette-rows").expect("the rows");
     let name = "id:palette-row >> text:second.md";
@@ -187,6 +200,44 @@ fn a_hovered_palette_row_steps_its_label_to_the_hover_ink() {
         (tokens::LIGHT.ink_rest, tokens::LIGHT.ink),
         "the row's labels take the hover ink"
     );
+    assert_eq!(
+        label_transition(&batches, "second.md"),
+        (mt_app::ui::motion::HOVER_MS, [0.23, 1.0, 0.32, 1.0]),
+        "the ink steps over the hover token's ease-out"
+    );
+
+    // The keyboard's highlight step is in the "stays instant" list.
+    app.press_key("down").expect("step the highlight");
+    app.settle();
+    assert_eq!(
+        label_transition(&batches, "second.md").0,
+        0.0,
+        "stepping the highlight lands the ink at once"
+    );
+}
+
+/// The latest colour transition mounted on the text whose content is
+/// `content`, as its duration and curve.
+fn label_transition(batches: &Arc<Mutex<Vec<MountItem>>>, content: &str) -> (f32, [f32; 4]) {
+    let batches = batches.lock().expect("batch record");
+    let label = batches
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == content => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the `{content}` label"));
+    batches
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == label => {
+                style.transition.map(|t| (t.duration, t.easing))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the `{content}` label's colour transition"))
 }
 
 fn workspace_with_two_documents() -> tempfile::TempDir {

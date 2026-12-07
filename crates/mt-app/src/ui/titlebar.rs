@@ -313,7 +313,10 @@ fn file_name(state: AppState, language: Language) -> impl IntoElement {
     let label_state = state.clone();
     let dirty_state = state.clone();
     let press_state = state.clone();
-    prims::press_feedback(
+    // One timing for the plate, the folder and the name: a theme switch lands
+    // all three at once, and the ink eases under the pointer.
+    let duration = prims::press_color_duration();
+    prims::press_feedback_with_duration(
         view()
             .test_id("title-file")
             .role(AccessibilityRole::Button)
@@ -329,6 +332,7 @@ fn file_name(state: AppState, language: Language) -> impl IntoElement {
                 press_state.toggle_context();
                 press_state.focus_editor();
             }),
+        duration,
     )
     .flex_row()
     .items_center()
@@ -356,7 +360,7 @@ fn file_name(state: AppState, language: Language) -> impl IntoElement {
             .line_height(px(TYPE_UI_LINE))
             .text_color(move || tokens::palette().ink_caption)
             .transition_colors()
-            .duration(motion::HOVER_MS)
+            .duration(move || duration.get())
             .group_hover(|s| s.text_color(|| tokens::palette().ink_rest))
             .group_focus_visible(|s| s.text_color(|| tokens::palette().ink_rest)),
         ),
@@ -374,7 +378,7 @@ fn file_name(state: AppState, language: Language) -> impl IntoElement {
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .transition_colors()
-        .duration(motion::HOVER_MS)
+        .duration(move || duration.get())
         .group_hover(|s| s.text_color(|| tokens::palette().ink).underline())
         .group_focus_visible(|s| s.text_color(|| tokens::palette().ink).underline())
         .truncate(),
@@ -436,7 +440,7 @@ fn view_button(state: AppState, language: Language) -> View {
             .on_press(move || cycle_view(&state)),
         duration,
     )
-    .child(view_glyph(track))
+    .child(view_glyph(track, duration))
     .child(motion::ease_out(
         prims::rest(move || view_name(mode.get(), language))
             .transition_colors()
@@ -446,7 +450,7 @@ fn view_button(state: AppState, language: Language) -> View {
     ))
 }
 
-fn view_glyph(track: Signal<f32>) -> View {
+fn view_glyph(track: Signal<f32>, duration: Signal<f32>) -> View {
     let bounds = tokens::VIEW_GLYPH_W - 2.0 * HAIRLINE;
     motion::ease_out(
         view()
@@ -457,8 +461,9 @@ fn view_glyph(track: Signal<f32>) -> View {
             .border(px(HAIRLINE))
             .border_color(move || tokens::palette().ink_rest)
             .transition_colors()
-            .duration(motion::HOVER_MS)
-            .group_hover(|s| s.border_color(|| tokens::palette().ink)),
+            .duration(move || duration.get())
+            .group_hover(|s| s.border_color(|| tokens::palette().ink))
+            .group_focus_visible(|s| s.border_color(|| tokens::palette().ink)),
     )
     .overflow_hidden()
     .children([1.0, 2.0].into_iter().map(|segment| {
@@ -1155,15 +1160,28 @@ mod tests {
         title_row(state, Language::English)
     }
 
-    /// The title row with a named document on screen.
+    /// The title row with a named document in a folder on screen, mounted on
+    /// demand so its first transition is on the record.
     #[component]
     fn FileNameProbe() -> impl IntoElement {
         let state = AppState::new();
         state.new_document();
-        state
-            .tabs
-            .update(|tabs| tabs[0].title = SharedString::from("Plan"));
-        title_row(state, Language::English)
+        state.tabs.update(|tabs| {
+            let tab = &mut tabs[0];
+            tab.title = SharedString::from("Plan");
+            tab.path = std::path::PathBuf::from("workspace").join("plan.md");
+            tab.untitled = false;
+        });
+        let shown = signal(false);
+        view()
+            .flex_col()
+            .child(prims::quiet_action("file-name-show", "Show", move || {
+                shown.set(true)
+            }))
+            .child(when(
+                move || shown.get(),
+                move || title_row(state.clone(), Language::English),
+            ))
     }
 
     #[component]
@@ -1298,10 +1316,13 @@ mod tests {
 
     /// The file name's hover ink is the label's own: the control around it
     /// names no color its children would inherit, so the step has to live on
-    /// the texts, over the hover token's ease-out.
+    /// the texts, over the hover token's ease-out — and a theme switch lands
+    /// both inks at once.
     #[test]
     fn the_file_name_steps_to_the_hover_ink() {
-        use nsh_core::{platform::ColorScheme, tailwind::state::HOVERED};
+        use std::sync::{Arc, Mutex};
+
+        use nsh_core::{MountItem, platform::ColorScheme, tailwind::state::HOVERED};
 
         let mut config = EngineConfig::new(
             nsh_testing::windowed_root::<FileNameProbe>().tokens(tokens::theme()),
@@ -1312,13 +1333,32 @@ mod tests {
         let mut app = Headless::start(config).expect("start the title row");
         app.set_viewport(nsh_core::Size::new(Points(600.0), Points(400.0)))
             .expect("set the viewport");
+        let batches = Arc::new(Mutex::new(Vec::<MountItem>::new()));
+        app.observe({
+            let batches = batches.clone();
+            move |_, batch| {
+                batches
+                    .lock()
+                    .expect("batch record")
+                    .extend(batch.items.iter().cloned());
+            }
+        });
+        app.wait_for("id:file-name-show")
+            .expect("the probe's button");
+        app.press("id:file-name-show").expect("mount the title row");
         app.wait_for("id:title-file-name")
             .expect("the document's name");
         let name = "id:title-file >> text:Plan";
+        let folder = "id:title-file >> text:workspace /";
         let resting = app
             .screen()
             .span_style(name)
             .expect("the resting file name")
+            .color;
+        let resting_folder = app
+            .screen()
+            .span_style(folder)
+            .expect("the resting folder")
             .color;
         let file = app
             .screen()
@@ -1334,10 +1374,44 @@ mod tests {
             .span_style(name)
             .expect("the hovered file name");
         assert_eq!(
-            (resting, hovered.color, hovered.decoration.underline),
-            (tokens::LIGHT.ink_rest, tokens::LIGHT.ink, true),
-            "the hover ink reaches the name"
+            (
+                resting,
+                resting_folder,
+                hovered.color,
+                hovered.decoration.underline,
+                app.screen()
+                    .span_style(folder)
+                    .expect("the hovered folder")
+                    .color,
+            ),
+            (
+                tokens::LIGHT.ink_rest,
+                tokens::LIGHT.ink_caption,
+                tokens::LIGHT.ink,
+                true,
+                tokens::LIGHT.ink_rest,
+            ),
+            "the hover ink reaches the folder and the name"
         );
+        for label in ["Plan", "workspace /"] {
+            assert_eq!(
+                label_transition(&batches, label),
+                (motion::HOVER_MS, [0.23, 1.0, 0.32, 1.0]),
+                "`{label}` steps over the hover token's ease-out"
+            );
+        }
+        app.set_environment("system appearance becomes dark", |env| {
+            env.color_scheme = ColorScheme::Dark;
+        })
+        .expect("report OS appearance");
+        app.settle();
+        for label in ["Plan", "workspace /"] {
+            assert_eq!(
+                label_transition(&batches, label).0,
+                0.0,
+                "a theme switch lands `{label}` at once"
+            );
+        }
         app.engine().control().set_states(file, 0);
         app.settle();
         assert_eq!(
@@ -1345,9 +1419,36 @@ mod tests {
                 .span_style(name)
                 .expect("the resting file name again")
                 .color,
-            tokens::LIGHT.ink_rest,
+            tokens::DARK.ink_rest,
             "the name rests again"
         );
+    }
+
+    /// The latest colour transition mounted on the text whose content is
+    /// `content`, as its duration and curve.
+    fn label_transition(
+        batches: &std::sync::Arc<std::sync::Mutex<Vec<nsh_core::MountItem>>>,
+        content: &str,
+    ) -> (f32, [f32; 4]) {
+        let batches = batches.lock().expect("batch record");
+        let label = batches
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                nsh_core::MountItem::Text { id, text, .. } if text.text == content => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the `{content}` label"));
+        batches
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                nsh_core::MountItem::ViewStyle { id, style } if *id == label => {
+                    style.transition.map(|t| (t.duration, t.easing))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the `{content}` label's colour transition"))
     }
 
     #[test]

@@ -2103,29 +2103,41 @@ mod tests {
     }
 
     /// `J`/`K` stepping is in the "stays instant" list: the docked hunk takes
-    /// the reading position in the press's own frame, and nothing about the
-    /// view moves afterwards. The reveal asks for no scroll animation; the
-    /// headless host projects a reveal's offset into the same frame either way,
-    /// so this pins the outcome the option exists to keep.
+    /// the reading position in the press's own frame, the scroll it asks for is
+    /// not animated (nsh would otherwise trail it over `300 ms`), and nothing
+    /// about the view moves afterwards.
     #[test]
     fn stepping_a_hunk_puts_the_dock_in_the_reading_position_at_once() {
         use std::sync::{Arc, Mutex};
 
         use nsh_core::{
-            EventKind, EventPayload, MountItem, PayloadValue, ROOT_ID, keymap::Keystroke,
-            platform::Os,
+            Command, EventKind, EventPayload, MountItem, NodeId, PayloadValue, ROOT_ID,
+            keymap::Keystroke, platform::Os,
         };
 
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<ManyHunksProbe>());
         config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
         let mut app = Headless::start(config).expect("start the field");
         let keymap = Arc::new(Mutex::new(None));
+        // Every scroll the field asks for, by the view it moves.
+        let scrolls = Arc::new(Mutex::new(Vec::<(NodeId, bool)>::new()));
         app.observe({
             let keymap = keymap.clone();
+            let scrolls = scrolls.clone();
             move |_, batch| {
                 for item in &batch.items {
-                    if let MountItem::Keymap(mounted) = item {
-                        *keymap.lock().expect("keymap record") = Some(mounted.clone());
+                    match item {
+                        MountItem::Keymap(mounted) => {
+                            *keymap.lock().expect("keymap record") = Some(mounted.clone());
+                        }
+                        MountItem::Command {
+                            id,
+                            command: Command::ScrollTo { animated, .. },
+                        } => scrolls
+                            .lock()
+                            .expect("scroll record")
+                            .push((*id, *animated)),
+                        _ => {}
                     }
                 }
             }
@@ -2138,6 +2150,14 @@ mod tests {
         app.first_render().expect("first render");
         app.wait_for("id:revision-decisions")
             .expect("the decision row");
+        let rows = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|node| node.test_id.as_deref() == Some("revision-rows"))
+            .expect("the rows' scroll view")
+            .id;
+        scrolls.lock().expect("scroll record").clear();
         for _ in 0..12 {
             app.press_key("j").expect("press J");
         }
@@ -2195,6 +2215,17 @@ mod tests {
         assert!(
             stepped <= 1.0,
             "the docked hunk is centred in the press's own frame: {stepped:.2} points off"
+        );
+        let issued: Vec<bool> = scrolls
+            .lock()
+            .expect("scroll record")
+            .iter()
+            .filter(|(id, _)| *id == rows)
+            .map(|(_, animated)| *animated)
+            .collect();
+        assert!(
+            !issued.is_empty() && issued.iter().all(|animated| !animated),
+            "the rows' scroll is asked for unanimated: {issued:?}"
         );
         app.settle();
         assert_eq!(

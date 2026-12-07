@@ -454,15 +454,13 @@ pub(crate) fn press_feedback<T: PressControl<Kind>, Kind>(control: T) -> T {
     press_feedback_with_duration(control, press_color_duration())
 }
 
+/// One control's colour-transition timing: [`HOVER_MS`], [`PRESS_RELEASE_MS`]
+/// around a press, and `0` on the frame a theme switch lands, so a stationary
+/// hovered plate, border or label snaps to the new palette instead of
+/// crossfading (the "theme switches stay instant" rule). The control's label
+/// shares the same signal, so ink and plate always move together.
 pub(crate) fn press_color_duration() -> Signal<f32> {
-    signal(HOVER_MS)
-}
-
-pub(crate) fn press_feedback_with_duration<T: PressControl<Kind>, Kind>(
-    control: T,
-    duration: Signal<f32>,
-) -> T {
-    let pressed = signal(false);
+    let duration = signal(HOVER_MS);
     let appearance = Cell::new(None::<bool>);
     effect(move || {
         let is_dark = tokens::palette().is_dark;
@@ -473,6 +471,31 @@ pub(crate) fn press_feedback_with_duration<T: PressControl<Kind>, Kind>(
             duration.set(0.0);
         }
     });
+    duration
+}
+
+/// The timing of a label whose colour follows both the pointer and state that
+/// must stay instant: [`HOVER_MS`] for the pointer, `0` on the frame `state`
+/// changes (a keyboard highlight, the active row, the theme), so stepping a
+/// list never crossfades. The control around it restores [`HOVER_MS`] on
+/// pointer enter and leave through [`press_feedback_with_duration`].
+pub(crate) fn hover_duration(state: impl Fn() + 'static) -> Signal<f32> {
+    let duration = signal(HOVER_MS);
+    effect(move || {
+        state();
+        let _ = tokens::palette().is_dark;
+        // The frame the state changes in, and a theme switch, both land at
+        // once; the pointer's own enter and leave put the hover token back.
+        duration.set(0.0);
+    });
+    duration
+}
+
+pub(crate) fn press_feedback_with_duration<T: PressControl<Kind>, Kind>(
+    control: T,
+    duration: Signal<f32>,
+) -> T {
+    let pressed = signal(false);
     motion::ease_out(control.transition_colors().duration(move || duration.get()))
         .feedback_on(EventKind::MouseEnter, move |_| {
             if !pressed.get() {

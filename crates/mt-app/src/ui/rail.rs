@@ -345,12 +345,16 @@ fn panel(
                 -(SIDEBAR_W - RAIL_W) * (1.0 - travel.get())
             })
         })
-        // The panel's light follows its own travel, so a collapse fades the
-        // labels out as the panel slides away instead of cutting them at the
-        // clip's edge; a retarget reverses both from the frame on screen. Under
-        // reduced motion the same signal carries the reduced crossfade while
-        // the width jumps.
-        .opacity(move || visibility.get())
+        // Goal 22's Shoji surface stays opaque while it slides
+        // (amendment 6); only reduced motion turns the movement into light,
+        // over the reduced crossfade, while the width lands at once.
+        .opacity(move || {
+            if motion::reduced_motion() {
+                visibility.get()
+            } else {
+                1.0
+            }
+        })
         .pointer_events(move || {
             if open.get() {
                 PointerEvents::Auto
@@ -559,29 +563,37 @@ fn tree(
                     let path = entry.path.clone();
                     let expanded =
                         computed(move || collapsed.with(|folders| !folders.contains(&path)));
-                    press_row("sidebar-folder", title.clone(), move || open.get())
-                        .w_full()
-                        .h(px(SIDEBAR_ROW_H))
-                        .pl(px(indentation(entry.depth)))
-                        .gap(px(SPACE_2))
-                        .accessibility_state(move || AccessibilityState {
-                            expanded: Some(expanded.get()),
-                            ..Default::default()
+                    let duration = prims::press_color_duration();
+                    press_row_with_duration(
+                        "sidebar-folder",
+                        title.clone(),
+                        move || open.get(),
+                        duration,
+                    )
+                    .w_full()
+                    .h(px(SIDEBAR_ROW_H))
+                    .pl(px(indentation(entry.depth)))
+                    .gap(px(SPACE_2))
+                    .accessibility_state(move || AccessibilityState {
+                        expanded: Some(expanded.get()),
+                        ..Default::default()
+                    })
+                    .on_press(move || {
+                        collapsed.update(|folders| {
+                            if !folders.remove(&entry.path) {
+                                folders.insert(entry.path.clone());
+                            }
                         })
-                        .on_press(move || {
-                            collapsed.update(|folders| {
-                                if !folders.remove(&entry.path) {
-                                    folders.insert(entry.path.clone());
-                                }
-                            })
-                        })
-                        .child(
-                            mark_slot().child(prims::faint(move || {
+                    })
+                    .child(
+                        mark_slot().child(prims::faint(
+                            move || {
                                 if expanded.get() { "▾" } else { "▸" }
-                            })),
-                        )
-                        .child(row_name(title, || false))
-                        .into_element()
+                            },
+                        )),
+                    )
+                    .child(row_name(title, || false, duration))
+                    .into_element()
                 } else {
                     let path = entry.path.clone();
                     let tab = computed(move || open_files.with(|open| open.get(&path).copied()));
@@ -638,7 +650,18 @@ fn press_row(
     label: impl IntoReactive<SharedString>,
     enabled: impl Fn() -> bool + Clone + 'static,
 ) -> View {
-    prims::press_feedback(view())
+    press_row_with_duration(id, label, enabled, prims::press_color_duration())
+}
+
+/// A row whose control and labels share one colour-transition timing, so ink,
+/// plate and border move together and a theme switch lands all of them at once.
+fn press_row_with_duration(
+    id: &str,
+    label: impl IntoReactive<SharedString>,
+    enabled: impl Fn() -> bool + Clone + 'static,
+    duration: Signal<f32>,
+) -> View {
+    prims::press_feedback_with_duration(view(), duration)
         .test_id(id)
         .role(AccessibilityRole::Button)
         .label(label)
@@ -666,10 +689,12 @@ fn mark_slot() -> View {
 fn row_name(
     title: impl IntoReactive<SharedString>,
     selected: impl Fn() -> bool + 'static,
+    duration: Signal<f32>,
 ) -> impl IntoElement {
     // The hover ink belongs on the text: a color set on the row around it
     // never reaches a child that names its own, and the step wants the hover
-    // token's ease-out.
+    // token's ease-out. The row's selection is instant, so `duration` carries
+    // the timing (see [`prims::hover_duration`]).
     motion::ease_out(
         text(title)
             .font_family(FONT_UI)
@@ -683,8 +708,9 @@ fn row_name(
                 }
             })
             .transition_colors()
-            .duration(motion::HOVER_MS)
+            .duration(move || duration.get())
             .group_hover(|s| s.text_color(|| tokens::palette().ink))
+            .group_focus_visible(|s| s.text_color(|| tokens::palette().ink))
             .truncate(),
     )
 }
@@ -703,6 +729,11 @@ fn file_line(
     on_press: impl Fn() + 'static,
 ) -> View {
     let selected = move || tab().is_some_and(|id| active.get() == Some(id));
+    // The row's ink eases under the pointer and lands at once when the active
+    // tab changes or the theme switches.
+    let duration = prims::hover_duration(move || {
+        let _ = selected();
+    });
     let min_height = if folder.is_some() {
         SIDEBAR_ROW_H + TYPE_UI_LINE
     } else {
@@ -717,7 +748,7 @@ fn file_line(
         .pr(px(SPACE_2))
         .group()
         .child(
-            press_row(id, title.clone(), move || open.get())
+            press_row_with_duration(id, title.clone(), move || open.get(), duration)
                 .accessibility_state(move || AccessibilityState {
                     selected: selected(),
                     ..Default::default()
@@ -750,7 +781,7 @@ fn file_line(
                         .min_w(px(0.0))
                         .flex_1()
                         .flex_col()
-                        .child(row_name(title, selected))
+                        .child(row_name(title, selected, duration))
                         .children(folder.map(|folder| {
                             text(folder)
                                 .font_family(FONT_UI)
@@ -766,38 +797,38 @@ fn file_line(
             move || {
                 let state = state.clone();
                 let title = close_title.clone();
-                // The appearance step is the hover token's ease-out; the focus
-                // ring still lands in 0 ms.
-                motion::ease_out(
-                    press_row(
-                        "rail-close",
-                        move || {
-                            SharedString::from(format!("{} {}", s(S::Close, language), title()))
-                        },
-                        move || open.get(),
-                    )
-                    .w(px(SPACE_3))
-                    .h(px(SPACE_3))
-                    .flex_shrink_0()
-                    .justify_center()
-                    .opacity(0.0)
-                    .group_hover(|s| s.opacity(1.0))
-                    .focus_visible(|s| s.opacity(1.0).border_color(|| tokens::palette().ink))
-                    .transition_opacity()
-                    .duration(motion::HOVER_MS)
-                    .on_press(move || {
-                        if let Some(id) = tab() {
-                            state.request_close_tab(id);
-                            state.focus_editor();
-                        }
-                    })
-                    .child(motion::ease_out(
-                        prims::faint("×")
-                            .transition_colors()
-                            .duration(motion::HOVER_MS)
-                            .group_hover(|s| s.text_color(|| tokens::palette().ink)),
-                    )),
+                // The control fades in with the row's hover, so it owns the
+                // opacity transition as well as the plate's colours; both run
+                // on one timing that a theme switch lands at once.
+                let duration = prims::press_color_duration();
+                press_row_with_duration(
+                    "rail-close",
+                    move || SharedString::from(format!("{} {}", s(S::Close, language), title())),
+                    move || open.get(),
+                    duration,
                 )
+                .w(px(SPACE_3))
+                .h(px(SPACE_3))
+                .flex_shrink_0()
+                .justify_center()
+                .opacity(0.0)
+                .group_hover(|s| s.opacity(1.0))
+                .focus_visible(|s| s.opacity(1.0).border_color(|| tokens::palette().ink))
+                .transition_all()
+                .duration(move || duration.get())
+                .on_press(move || {
+                    if let Some(id) = tab() {
+                        state.request_close_tab(id);
+                        state.focus_editor();
+                    }
+                })
+                .child(motion::ease_out(
+                    prims::faint("×")
+                        .transition_colors()
+                        .duration(move || duration.get())
+                        .group_hover(|s| s.text_color(|| tokens::palette().ink))
+                        .group_focus_visible(|s| s.text_color(|| tokens::palette().ink)),
+                ))
             },
         ))
 }
@@ -1095,7 +1126,12 @@ fn palette_rows(state: AppState, language: Language, palette: Palette) -> impl I
                     // element with its index read once, so an index would
                     // point at whatever moved into that place.
                     let key = row.key.clone();
-                    prims::press_feedback(view())
+                    // Pointer hover eases; the keyboard's highlight step and a
+                    // theme switch land at once (the "stays instant" rows).
+                    let duration = prims::hover_duration(move || {
+                        let _ = highlight.get();
+                    });
+                    prims::press_feedback_with_duration(view(), duration)
                         .test_id("palette-row")
                         .w_full()
                         .flex_row()
@@ -1122,8 +1158,9 @@ fn palette_rows(state: AppState, language: Language, palette: Palette) -> impl I
                                     }
                                 })
                                 .transition_colors()
-                                .duration(motion::HOVER_MS)
+                                .duration(move || duration.get())
                                 .group_hover(|s| s.text_color(|| tokens::palette().ink))
+                                .group_focus_visible(|s| s.text_color(|| tokens::palette().ink))
                                 .truncate(),
                         ))
                         .child(motion::ease_out(
@@ -1133,7 +1170,7 @@ fn palette_rows(state: AppState, language: Language, palette: Palette) -> impl I
                                 .line_height(px(TYPE_UI_LINE))
                                 .text_color(move || tokens::palette().ink_caption)
                                 .transition_colors()
-                                .duration(motion::HOVER_MS)
+                                .duration(move || duration.get())
                                 .group_hover(|s| s.text_color(|| tokens::palette().ink_rest))
                                 .truncate(),
                         ))
@@ -1222,7 +1259,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use nsh_core::{
-        MountItem, Points,
+        MountItem, Points, TransitionProps,
         platform::{ColorScheme, Idiom, Os},
     };
     use nsh_engine::EngineConfig;
@@ -1289,7 +1326,7 @@ mod tests {
     /// The hover ink belongs on the label: a color the row around it names
     /// never reaches a text that names its own, and the step is the hover
     /// token's ease-out, not a snap. Hover is color-only, so reduced motion
-    /// keeps the same ink.
+    /// keeps the same ink. A theme switch lands the ink at once.
     #[test]
     fn a_hovered_sidebar_row_steps_its_label_to_the_hover_ink() {
         for reduce_motion in [true, false] {
@@ -1298,6 +1335,16 @@ mod tests {
             app.wait_for("id:sidebar-panel >> text:Inactive")
                 .expect("the inactive rail name");
             let name = "id:sidebar-panel >> text:Inactive";
+            let batches = Arc::new(Mutex::new(Vec::<MountItem>::new()));
+            app.observe({
+                let batches = batches.clone();
+                move |_, batch| {
+                    batches
+                        .lock()
+                        .expect("batch record")
+                        .extend(batch.items.iter().cloned());
+                }
+            });
             let resting = app
                 .screen()
                 .span_style(name)
@@ -1310,7 +1357,69 @@ mod tests {
                 (tokens::LIGHT.ink_rest, tokens::LIGHT.ink),
                 "the row's ink steps to the hover ink (reduced motion: {reduce_motion})"
             );
+            assert_eq!(
+                label_transition(&batches, "Inactive"),
+                (motion::HOVER_MS, [0.23, 1.0, 0.32, 1.0]),
+                "the ink steps over the hover token's ease-out"
+            );
+            // The close control fades in with the row and still eases its
+            // plate: the opacity transition must not drop the colours.
+            let close = node_with(&app, "rail-close");
+            let close_transition = batches
+                .lock()
+                .expect("batch record")
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    MountItem::ViewStyle { id, style } if *id == close => style.transition,
+                    _ => None,
+                })
+                .expect("the close control's transition");
+            assert!(
+                close_transition.properties.has(TransitionProps::COLORS)
+                    && close_transition.properties.has(TransitionProps::OPACITY),
+                "the close control eases its plate and its appearance: {close_transition:?}"
+            );
+            assert_eq!(
+                close_transition.duration,
+                motion::HOVER_MS,
+                "on the row's own timing"
+            );
+            app.set_environment("system appearance becomes dark", |env| {
+                env.color_scheme = ColorScheme::Dark;
+            })
+            .expect("report OS appearance");
+            app.settle();
+            assert_eq!(
+                label_transition(&batches, "Inactive").0,
+                0.0,
+                "a theme switch lands the hovered ink at once"
+            );
         }
+    }
+
+    /// The latest colour transition mounted on the text whose content is
+    /// `content`, as its duration and curve.
+    fn label_transition(batches: &Arc<Mutex<Vec<MountItem>>>, content: &str) -> (f32, [f32; 4]) {
+        let batches = batches.lock().expect("batch record");
+        let label = batches
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == content => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the `{content}` label"));
+        batches
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == label => {
+                    style.transition.map(|t| (t.duration, t.easing))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the `{content}` label's colour transition"))
     }
 
     #[test]

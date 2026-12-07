@@ -265,11 +265,12 @@ fn ctrl_b_remembers_the_collapsed_sidebar() {
     wait_for_sidebar_width(&mut restarted, COLLAPSED);
 }
 
-/// The panel's light follows its travel, so a collapse fades the labels while
-/// the panel slides away instead of cutting them at the clip's edge, and a
-/// press that reverses it retargets both from the frame on screen.
+/// The collapse and expand are Goal 22's Shoji motion, kept opaque (amendment
+/// 6): the width travels over `RAIL_WIDEN_MS` with the rail's ease-out, and a
+/// press that reverses it retargets from the frame on screen instead of
+/// snapping to either end.
 #[test]
-fn collapsing_the_sidebar_fades_the_panel_and_retargets_midway() {
+fn collapsing_the_sidebar_retargets_from_the_frame_on_screen() {
     let fixture = Fixture::notes();
     let (mut app, trace) = traced_document(&fixture, false);
     wait_for_sidebar_width(&mut app, tokens::SIDEBAR_W);
@@ -282,24 +283,19 @@ fn collapsing_the_sidebar_fades_the_panel_and_retargets_midway() {
         width > COLLAPSED && width < tokens::SIDEBAR_W,
         "the collapse is in flight at {width} points"
     );
-    let travel = (width - COLLAPSED) / (tokens::SIDEBAR_W - COLLAPSED);
-    let opacity = sidebar_opacity(&app);
-    assert!(
-        (opacity - travel).abs() < 0.02,
-        "the panel's light follows its travel: {opacity} against {travel}"
+    assert_eq!(
+        sidebar_opacity(&app),
+        1.0,
+        "the Shoji surface stays opaque while it slides"
     );
 
-    // Reverse mid-collapse: the width and its light both continue from where
-    // they are, without a jump to either end.
+    // Reverse mid-collapse: the width continues from where it is, without a
+    // jump to either end.
     dispatch_shortcut(&mut app, &trace, "mod+b");
     let resumed = bounds(app.screen(), "sidebar").size.width.0;
     assert!(
         (resumed - width).abs() < 0.5,
         "the retarget starts on the collapse's frame: {width} -> {resumed}"
-    );
-    assert!(
-        (sidebar_opacity(&app) - opacity).abs() < 0.01,
-        "and so does its light"
     );
     support::advance(&mut app, Duration::from_millis(400)).expect("finish the expansion");
     wait_for_sidebar_width(&mut app, tokens::SIDEBAR_W);
