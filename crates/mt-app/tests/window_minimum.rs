@@ -128,3 +128,54 @@ fn the_minimum_window_keeps_the_title_row_and_the_editor_undo_usable() {
     app.wait_for_gone("id:status-action", Duration::from_secs(5))
         .expect("the Undo is spent");
 }
+
+/// Goal 21 lane 21-B: a modal card keeps a margin at the minimum window, so
+/// the scrim still frames it and nothing touches the window edge.
+#[test]
+fn the_close_guard_keeps_a_margin_at_the_minimum_window() {
+    let fixture = support::AppFixture::new();
+
+    let mut app = fixture.start();
+    app.wait_for("id:welcome").expect("welcome");
+    app.press("label:New file").expect("new draft");
+    app.wait_for("label:Markdown source")
+        .expect("the draft editor");
+    app.type_text("label:Markdown source", "Draft")
+        .expect("edit the draft");
+    app.wait_for("id:title-dirty").expect("the dirty mark");
+
+    app.set_viewport(nsh_core::Size::new(
+        Points(mt_app::ui::tokens::WINDOW_MIN_W),
+        Points(mt_app::ui::tokens::WINDOW_MIN_H),
+    ))
+    .expect("the minimum viewport");
+    app.settle();
+    app.press_key("mod+w").expect("press Ctrl+W");
+    app.wait_for("id:guard-card").expect("the close guard");
+    app.settle();
+
+    let margin = mt_app::ui::tokens::SPACE_5;
+    let height = mt_app::ui::tokens::WINDOW_MIN_H;
+    // At the declared minimum the card reaches its maximum width; a narrower
+    // viewport proves it shrinks with the window instead of overflowing.
+    for width in [mt_app::ui::tokens::WINDOW_MIN_W, 700.0] {
+        app.set_viewport(nsh_core::Size::new(Points(width), Points(height)))
+            .expect("a viewport at or below the minimum width");
+        app.settle();
+        let card = bounds(&app, "guard-card");
+        let expected = mt_app::ui::tokens::CONSENT_CARD_MAX_W.min(width - 2.0 * margin);
+        assert!(
+            (card.size.width.0 - expected).abs() < 0.5,
+            "the guard card is {expected} wide at {width}: {card:?}"
+        );
+        assert!(
+            card.origin.x.0 >= margin - 0.5
+                && card.origin.x.0 + card.size.width.0 <= width - margin + 0.5,
+            "the guard card sits inside the window's margins at {width}: {card:?}"
+        );
+        assert!(
+            card.origin.y.0 >= -0.5 && card.origin.y.0 + card.size.height.0 <= height + 0.5,
+            "the guard card fits the minimum height: {card:?}"
+        );
+    }
+}

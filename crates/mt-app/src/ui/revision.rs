@@ -2292,7 +2292,11 @@ mod tests {
             .child(when(
                 move || crate::ui::notices::has_conflict(&conflict_state),
                 move || {
-                    crate::ui::notices::conflict_banner(banner_state.clone(), Language::English)
+                    crate::ui::notices::conflict_banner(
+                        banner_state.clone(),
+                        Language::English,
+                        |_| {},
+                    )
                 },
             ))
             .child(text(move || {

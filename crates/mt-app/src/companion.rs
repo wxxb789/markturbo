@@ -52,7 +52,7 @@ pub enum CompanionFailure {
     Removal,
 }
 
-const PROGRESS_TICK: Duration = Duration::from_millis(150);
+const PROGRESS_TICK: Duration = Duration::from_millis(crate::ui::motion::PROGRESS_TICK_MS);
 
 struct RunningDownload {
     control: Arc<DownloadControl>,

@@ -478,7 +478,8 @@ fn guard_card(
         .test_id("guard-card")
         .focusable(true)
         .element_ref(&card)
-        .w(px(GUARD_CARD_W))
+        .w_full()
+        .max_w(px(GUARD_CARD_W))
         .flex_col()
         .gap(px(SPACE_4))
         .p(px(SPACE_5))
@@ -1280,7 +1281,7 @@ mod tests {
             .child(text(move || format!("tabs:{}", tabs.get().len())))
             .child(when(
                 move || has_conflict(&banner_state),
-                move || conflict_banner(state.clone(), Language::English),
+                move || conflict_banner(state.clone(), Language::English, |_| {}),
             ))
     }
 

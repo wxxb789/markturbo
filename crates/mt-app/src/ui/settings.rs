@@ -810,9 +810,15 @@ pub(crate) fn cjk_font_section(companion: Companion, language: Language) -> impl
             )
             .child(when(
                 move || {
+                    // The disclosure stays while the download runs: collapsing
+                    // it would pull the action row up under the pointer that
+                    // started it.
                     matches!(
                         disclosure.action(),
                         Some(CompanionAction::Download | CompanionAction::Retry)
+                    ) || matches!(
+                        status.get(),
+                        CompanionStatus::Downloading(_) | CompanionStatus::Applying
                     )
                 },
                 move || {
