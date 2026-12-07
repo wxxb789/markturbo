@@ -22,6 +22,9 @@ pub(super) struct Session {
     pub(super) cancelled: bool,
     /// Whether the run has been waiting long enough for the seconds hint.
     pub(super) slow: bool,
+    /// Whether the shown result went stale: its emitters drain once, with the
+    /// column's afterimage, and never ignite again.
+    pub(super) stale: bool,
 }
 
 /// What takes the keyboard focus once, when its state is entered: the field
@@ -170,10 +173,17 @@ pub(super) fn observe(state: &AppState, session: Signal<Session>) {
             _ => true,
         };
         if !arrival {
+            // The same result moved on: the first edit drains the field's
+            // light with the column's afterimage, once.
+            if starts_drain(&known, view.as_ref()) {
+                drain_emitters(&emitters().get_untracked());
+                session.update(|session| session.stale = true);
+            }
             return;
         }
         let next = Session {
             view: view.clone(),
+            stale: view.as_ref().is_some_and(|view| view.stale),
             ..Session::default()
         };
         let emitters = emitters();
@@ -197,15 +207,19 @@ pub(super) fn observe(state: &AppState, session: Signal<Session>) {
                         .collect(),
                 });
                 emitters.set(built.clone());
-                built.goal.ignite();
-                for (slot, index) in order.iter().enumerate() {
-                    let Some(heat) = built.questions.get(slot).copied() else {
-                        continue;
-                    };
-                    if Some(*index) == current {
-                        ignite_hold(heat);
-                    } else {
-                        heat.ignite();
+                // A result that arrives already stale is drawn at the
+                // afterimage from the first frame: nothing ignites.
+                if !view.stale {
+                    built.goal.ignite();
+                    for (slot, index) in order.iter().enumerate() {
+                        let Some(heat) = built.questions.get(slot).cloned() else {
+                            continue;
+                        };
+                        if Some(*index) == current {
+                            heat.ignite_hold();
+                        } else {
+                            heat.ignite();
+                        }
                     }
                 }
                 // Nothing is focused yet: the question is the one HOT item
@@ -326,12 +340,12 @@ pub(super) fn step_finding(state: &AppState, session: Signal<Session>, delta: i3
     let heats = emitters().get_untracked().findings;
     if let Some(from) = from
         && from != to
-        && let Some(heat) = heats.get(from).copied()
+        && let Some(heat) = heats.get(from).cloned()
     {
         heat.cool();
     }
-    if let Some(heat) = heats.get(to).copied() {
-        ignite_hold(heat);
+    if let Some(heat) = heats.get(to).cloned() {
+        heat.ignite_hold();
     }
 }
 
@@ -347,16 +361,51 @@ fn level_finding(state: &AppState, tab_id: Option<u64>, finding: usize, animated
     }
 }
 
-/// Ignites `heat` and holds it HOT: a plain [`Heat::ignite`] would cool to
-/// ember, and the one current item must stay hot.
-pub(super) fn ignite_hold(heat: Heat) {
-    let value = heat.value();
-    value.stop();
-    if reduced_motion() {
-        value.timing_with(1.0, Timing::new(REDUCED_CROSSFADE_MS, EASE_IN_OUT));
-        return;
+/// Whether this observation starts the field's drain: the shown result went
+/// stale, and it has not drained yet — a later edit never drains it again.
+fn starts_drain(known: &Session, view: Option<&ReviewView>) -> bool {
+    view.is_some_and(|view| view.stale) && !known.stale
+}
+
+/// Drains every emitter of the shown result: the field's light leaves with
+/// the column's afterimage when the source moves on.
+fn drain_emitters(emitters: &Emitters) {
+    emitters.goal.drain();
+    for heat in &emitters.questions {
+        heat.drain();
     }
-    value.timing_with(1.0, Timing::new(IGNITE_MS, LINEAR));
+    for heat in &emitters.findings {
+        heat.drain();
+    }
 }
 
 // ─── the body, by state ──────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_field_drains_once_when_the_result_goes_stale() {
+        let fresh = Session::default();
+        let live = ReviewView::default();
+        let stale = ReviewView {
+            stale: true,
+            ..ReviewView::default()
+        };
+        assert!(!starts_drain(&fresh, None), "no result, no drain");
+        assert!(
+            !starts_drain(&fresh, Some(&live)),
+            "a live result does not drain"
+        );
+        assert!(starts_drain(&fresh, Some(&stale)), "the first edit drains");
+        let drained = Session {
+            stale: true,
+            ..Session::default()
+        };
+        assert!(
+            !starts_drain(&drained, Some(&stale)),
+            "a drained result never drains again"
+        );
+    }
+}

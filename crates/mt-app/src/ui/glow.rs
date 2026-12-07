@@ -48,8 +48,8 @@ use crate::{
     state::{AppState, ReviewFindingView, ReviewView, Tab},
     ui::{
         motion::{
-            AFTERIMAGE_MS, COOL_MS, COOL_TAU_MS, EMBER, HEAT_TICK_MS, HEAT_WATCH_MS, IGNITE_MS,
-            REDUCED_CROSSFADE_MS, reduced_motion,
+            self, AFTERIMAGE_MS, COOL_MS, EMBER, HEAT_TICK_MS, HEAT_WATCH_MS, IGNITE_MS,
+            REDUCED_CROSSFADE_MS, normalized_cool, reduced_motion,
         },
         tokens::{self, Palette, with_alpha},
     },
@@ -67,16 +67,23 @@ struct Emission {
     /// with no anchor in this document (document-wide, another file).
     anchors: Vec<Option<Anchor>>,
     arrived: Option<Instant>,
-    /// The finding whose words are HOT, and when it took the focus, in ms
-    /// from the arrival.
+    /// The finding whose words are HOT, when it took the focus (in ms from
+    /// the arrival) and the heat it had then: its ignition rises from the
+    /// value on screen, so stepping back to a cooled finding never drops it
+    /// to `0.0` first.
     focus: Option<usize>,
     focus_ms: f32,
-    /// When each finding began cooling after losing the focus, in ms from
-    /// the arrival.
-    cooling_since: Vec<Option<f32>>,
-    /// When the emission went stale, in ms from the arrival; the afterimage
-    /// drains from then.
+    focus_from: f32,
+    /// When each finding began cooling after losing the focus, and from
+    /// what heat, in ms from the arrival.
+    cooling_since: Vec<Option<Cooling>>,
+    /// When the emission went stale, in ms from the arrival (the edit), the
+    /// frame the pre-drain light is sampled at, and how long that drain takes
+    /// as the setting was then: a later reduced-motion toggle never brings
+    /// the light back.
     stale_ms: Option<f32>,
+    stale_sampled_ms: f32,
+    drain_ms: f32,
     /// Everything has settled by this time (ms from the arrival).
     motion_until_ms: f32,
     /// The appearance the styles were built under
@@ -104,6 +111,15 @@ struct Anchor {
     stated: bool,
 }
 
+/// A finding losing the focus: the heat it showed when the focus left, and
+/// when. Cooling begins at that heat — never at ignition's first frame — and
+/// never rises to [`EMBER`] if the heat was already below it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cooling {
+    since: f32,
+    from: f32,
+}
+
 /// The emission of this window.
 fn emission() -> Signal<Emission> {
     global::<Emission>()
@@ -112,6 +128,40 @@ fn emission() -> Signal<Emission> {
 /// Whether the stepped clock is running, and its pending step's handle.
 fn ticker_running() -> Signal<bool> {
     global::<bool>()
+}
+
+/// Whether the appearance watcher is installed for this window.
+#[derive(Clone, Default, PartialEq)]
+struct AppearanceWatch(bool);
+
+fn appearance_watch() -> Signal<AppearanceWatch> {
+    global::<AppearanceWatch>()
+}
+
+/// Repaint the column on the frame the OS switches appearance. Decorations
+/// carry resolved colours, so a theme flip must re-run the decorations the
+/// way the clock's steps do: waiting for the next [`HEAT_WATCH_MS`] step
+/// would leave the lit words in the old palette for up to a quarter second.
+fn watch_appearance() {
+    let installed = appearance_watch();
+    if installed.get_untracked().0 {
+        return;
+    }
+    installed.set(AppearanceWatch(true));
+    Owner::detached().run(|| {
+        effect(|| {
+            let dark = tokens::palette().is_dark;
+            let signal = emission();
+            let e = signal.get_untracked();
+            if e.view.is_some() && e.appearance != dark {
+                signal.update(|e| {
+                    e.appearance = dark;
+                    e.pulse = !e.pulse;
+                    e.now_ms = elapsed_ms(e);
+                });
+            }
+        });
+    });
 }
 
 /// The stepped clock's pending step. `global` keys on the type, so this
@@ -142,9 +192,12 @@ pub(crate) fn tick_count() -> u64 {
 
 /// Register the visible result from an effect; never write emission state during render.
 pub fn observe(view: Option<&ReviewView>, tab: Option<&Tab>) {
+    watch_appearance();
     let signal = emission();
     let current = signal.get_untracked();
-    let reduced = reduced_motion();
+    // The result's start is imperative: reading the setting tracked would
+    // re-run the field's effect on a reduced-motion toggle.
+    let reduced = motion::reduced_now();
     let Some(view) = view else {
         if current.view.is_some() {
             signal.set(Emission::default());
@@ -158,9 +211,18 @@ pub fn observe(view: Option<&ReviewView>, tab: Option<&Tab>) {
     {
         if view.stale && current.stale_ms.is_none() {
             let at = elapsed_ms(&current);
+            // The drain carries the frame on screen: the same repaint the
+            // field's drain runs in, not up to HEAT_WATCH_MS later, and not
+            // one step of it already gone.
+            let painted = current.now_ms;
+            let drain_ms = afterimage_ms(reduced);
             signal.update(|e| {
                 e.stale_ms = Some(at);
-                e.motion_until_ms = e.motion_until_ms.max(at + afterimage_ms(reduced));
+                e.stale_sampled_ms = painted;
+                e.drain_ms = drain_ms;
+                e.motion_until_ms = e.motion_until_ms.max(at + drain_ms);
+                e.now_ms = at;
+                e.pulse = !e.pulse;
             });
             ensure_ticker();
         }
@@ -180,13 +242,16 @@ pub fn observe(view: Option<&ReviewView>, tab: Option<&Tab>) {
     } else {
         resolve_anchors(view, &tab.text.get_untracked())
     };
-    let motion_until = if anchors.is_empty() {
+    // A stale arrival draws no light (one afterimage), so its column is
+    // still from the first frame.
+    let motion_until = if view.stale || anchors.iter().all(Option::is_none) {
         0.0
     } else {
         ignition_ms(reduced) + cooling_ms(reduced)
     };
     // A result that arrives already stale is drained from the start.
-    let stale_ms = view.stale.then_some(-afterimage_ms(reduced));
+    let drain_ms = afterimage_ms(reduced);
+    let stale_ms = view.stale.then_some(-drain_ms);
     signal.set(Emission {
         view: Some(view.clone()),
         tab_id: Some(tab.id),
@@ -194,8 +259,11 @@ pub fn observe(view: Option<&ReviewView>, tab: Option<&Tab>) {
         arrived: Some(now()),
         focus: None,
         focus_ms: 0.0,
+        focus_from: 0.0,
         cooling_since: vec![None; view.findings_anchored.len()],
         stale_ms,
+        stale_sampled_ms: 0.0,
+        drain_ms,
         motion_until_ms: motion_until,
         appearance: tokens::palette().is_dark,
         pulse: false,
@@ -208,7 +276,7 @@ pub fn observe(view: Option<&ReviewView>, tab: Option<&Tab>) {
 /// it cools, and the column repaints on the stepped clock.
 pub fn focus_finding(finding: Option<usize>) {
     let signal = emission();
-    let reduced = reduced_motion();
+    let reduced = motion::reduced_now();
     let at = {
         let e = signal.get_untracked();
         if e.view.is_none() {
@@ -216,26 +284,43 @@ pub fn focus_finding(finding: Option<usize>) {
         }
         elapsed_ms(&e)
     };
-    let mut heating = false;
+    let mut moving = false;
     signal.update(|e| {
         if e.focus == finding {
             return;
         }
-        if let Some(previous) = e.focus
-            && let Some(since) = e.cooling_since.get_mut(previous)
-        {
-            *since = Some(at);
+        // Every retarget starts from the frame on screen, not from a value
+        // half a step ahead of it: a mid-ignite word keeps the heat it was
+        // drawn at on the frame the focus changes.
+        let painted = e.now_ms;
+        if let Some(previous) = e.focus {
+            let cooling = cooling_from(e, previous, at, painted, reduced);
+            // A heat below EMBER holds still, so only a real cooling needs
+            // the clock: a focus held for a while must still repaint the
+            // finding it leaves until that cooling settles.
+            if cooling.from > EMBER {
+                moving = true;
+                e.motion_until_ms = e.motion_until_ms.max(at + cooling_ms(reduced));
+            }
+            if let Some(slot) = e.cooling_since.get_mut(previous) {
+                *slot = Some(cooling);
+            }
         }
+        // The heat the new focus shows now: its ignition rises from there.
+        let from = finding.map_or(0.0, |index| heat_at(e, index, painted, reduced));
+        e.focus_from = from;
         e.focus = finding;
         e.focus_ms = at;
+        e.now_ms = at;
+        e.pulse = !e.pulse;
         if finding.is_some() {
-            heating = true;
+            moving = true;
             e.motion_until_ms = e
                 .motion_until_ms
                 .max(at + ignition_ms(reduced) + cooling_ms(reduced));
         }
     });
-    if heating {
+    if moving {
         ensure_ticker();
     }
 }
@@ -286,9 +371,7 @@ pub fn document_decorations(_state: &AppState, tab: &Tab) -> Vec<EditorDecoratio
     let palette = tokens::palette();
     // Once the drain has run, the light is gone but the afterimage stays:
     // neutral ink on a ghost plate, at the positions the findings held.
-    let drained = e
-        .stale_ms
-        .is_some_and(|stale| now >= stale + afterimage_ms(reduced));
+    let drained = e.stale_ms.is_some_and(|stale| now >= stale + e.drain_ms);
     let mut out = Vec::new();
     for (index, slot) in e.anchors.iter().enumerate() {
         let Some(anchor) = slot else { continue };
@@ -463,31 +546,44 @@ fn afterimage_ms(reduced: bool) -> f32 {
 /// `e`'s clock, in ms from its arrival.
 fn elapsed_ms(e: &Emission) -> f32 {
     e.arrived.map_or(0.0, |arrived| {
-        now().duration_since(arrived).as_millis() as f32
+        now().saturating_duration_since(arrived).as_secs_f32() * 1000.0
     })
+}
+
+/// The light of finding `index` at `at` before any stale drain: the one
+/// current item's ignition, a finding's cooling, or the arrival's own rise.
+fn live_at(e: &Emission, index: usize, at: f32, reduced: bool) -> f32 {
+    if e.anchors.get(index).and_then(Option::as_ref).is_none() {
+        return 0.0;
+    }
+    if e.focus == Some(index) {
+        // The ignition rises from the heat the finding showed when it took
+        // the focus, like the field's `Heat::ignite_hold`: stepping back to
+        // a cooled finding never drops it to 0 first.
+        e.focus_from + (1.0 - e.focus_from) * rise(at - e.focus_ms, reduced)
+    } else if let Some(cooling) = e.cooling_since.get(index).copied().flatten() {
+        // It was on screen and lost the focus: it cools from the heat it
+        // showed, not from the arrival's own curve, and never jumps upward.
+        cool_from(cooling.from, at - cooling.since, reduced)
+    } else {
+        cooling(at, reduced)
+    }
 }
 
 /// The heat of finding `index` at `now`: `1.0` HOT, [`EMBER`] cooled,
 /// `0.0` not emitting.
 fn heat_at(e: &Emission, index: usize, now: f32, reduced: bool) -> f32 {
-    if e.anchors.get(index).and_then(Option::as_ref).is_none() {
-        return 0.0;
-    }
-    let live = if e.focus == Some(index) {
-        rise(now - e.focus_ms, reduced)
-    } else if let Some(since) = e.cooling_since.get(index).copied().flatten() {
-        // It was HOT and lost the focus: it cools from there, not from the
-        // arrival's own curve.
-        cooling(now - since, reduced)
-    } else {
-        cooling(now, reduced)
-    };
     match e.stale_ms {
+        // The drain carries the light that was there when the source moved
+        // on: a word still rising under it can neither brighten at the flip
+        // nor outlive its afterimage. The field's drain starts from its own
+        // level on the same frame.
         Some(stale) => {
-            let drain = ((now - stale) / afterimage_ms(reduced)).clamp(0.0, 1.0);
-            live * (1.0 - drain)
+            let at_stale = live_at(e, index, e.stale_sampled_ms, reduced);
+            let drain = ((now - stale) / e.drain_ms).clamp(0.0, 1.0);
+            at_stale * (1.0 - drain)
         }
-        None => live,
+        None => live_at(e, index, now, reduced),
     }
 }
 
@@ -500,28 +596,46 @@ fn rise(elapsed: f32, reduced: bool) -> f32 {
     }
 }
 
+/// The cooling a finding enters when the focus leaves it at `since`: the heat
+/// painted on the last step, so the first cooling frame is the frame already
+/// on screen (Amendment 2).
+fn cooling_from(e: &Emission, index: usize, since: f32, painted: f32, reduced: bool) -> Cooling {
+    Cooling {
+        since,
+        from: heat_at(e, index, painted, reduced),
+    }
+}
+
+/// Cooling from a known heat: monotonically down to the lower of [`EMBER`]
+/// and that heat. A finding that lost the focus below [`EMBER`] stays where
+/// it is; it never rises to [`EMBER`] (Amendment 4).
+fn cool_from(from: f32, elapsed: f32, reduced: bool) -> f32 {
+    let target = from.min(EMBER);
+    if target == from {
+        return from;
+    }
+    if reduced {
+        // One 100ms crossfade, the same fallback every class takes.
+        let u = (elapsed / REDUCED_CROSSFADE_MS).clamp(0.0, 1.0);
+        return from + (target - from) * u;
+    }
+    from + (target - from) * normalized_cool(elapsed)
+}
+
 /// The ignition and its cooling to [`EMBER`]: [`rise`] for the first
 /// [`IGNITE_MS`], then the same sampled curve [`Heat`] plays — the
 /// exponential `e^(-t/420ms)`, normalised over [`COOL_MS`] so it lands
 /// exactly on [`EMBER`] — because the column and the field must cool
-/// together.
+/// together. Reduced motion crossfades straight to [`EMBER`]: no flash.
 fn cooling(elapsed: f32, reduced: bool) -> f32 {
-    if elapsed < ignition_ms(reduced) {
-        return rise(elapsed, reduced);
-    }
     if reduced {
-        return EMBER;
+        return EMBER * (elapsed / REDUCED_CROSSFADE_MS).clamp(0.0, 1.0);
+    }
+    if elapsed < IGNITE_MS {
+        return rise(elapsed, reduced);
     }
     let cooled = normalized_cool(elapsed - IGNITE_MS);
     1.0 - (1.0 - EMBER) * cooled
-}
-
-/// The cooling curve, normalised to reach exactly `1.0` at [`COOL_MS`]: the
-/// shape of `nsh-base`'s `COOL_STOPS`, whose samples [`Heat`] plays.
-fn normalized_cool(elapsed: f32) -> f32 {
-    let t = elapsed.clamp(0.0, COOL_MS) / COOL_TAU_MS;
-    let span = COOL_MS / COOL_TAU_MS;
-    (1.0 - (-t).exp()) / (1.0 - (-span).exp())
 }
 
 /// A heat as its two levels: how much it emits (`0` nothing, `1` emitting)
@@ -533,10 +647,15 @@ fn levels(heat: f32) -> (f32, f32) {
     (live, temperature)
 }
 
-/// Keeps the stepped clock running while the column moves.
+/// Keeps the stepped clock running while the column moves. A settled column
+/// is watched on a slow step; starting a motion replaces it with a moving
+/// step now, so the frame that starts the motion is drawn at once.
 fn ensure_ticker() {
     let running = ticker_running();
     if running.get_untracked() {
+        let step = Owner::detached().run(|| set_timeout(Duration::from_millis(HEAT_TICK_MS), tick));
+        // Replacing the handle drops the pending watch step.
+        ticker_step().set(TickerStep(Some(step)));
         return;
     }
     running.set(true);
@@ -558,9 +677,11 @@ fn tick() {
     let at = elapsed_ms(&e);
     let settled = !moving(&e, at);
     let appearance = tokens::palette().is_dark;
-    // A repaint happens for a moving column, and once for a new appearance:
-    // a settled column never repaints.
-    if !settled || appearance != e.appearance {
+    // A repaint happens for a moving column, once for the frame that ends the
+    // motion (a settled step drops its own repaint, and the end state would
+    // otherwise never be drawn), and once for a new appearance: a settled
+    // column never repaints.
+    if !settled || painting_end(&e, at) || appearance != e.appearance {
         signal.update(|e| {
             e.appearance = appearance;
             e.pulse = !e.pulse;
@@ -579,6 +700,12 @@ fn tick() {
 /// Whether anything in the column is still changing at `now`.
 fn moving(e: &Emission, now: f32) -> bool {
     e.view.is_some() && now < e.motion_until_ms
+}
+
+/// Whether this step paints the motion's last frame: the first one at or
+/// past its end, when nothing has painted since before it.
+fn painting_end(e: &Emission, now: f32) -> bool {
+    now >= e.motion_until_ms && e.now_ms < e.motion_until_ms
 }
 
 // ─── the colours ─────────────────────────────────────────────────────────
@@ -833,8 +960,11 @@ mod tests {
             arrived: Some(now()),
             focus: None,
             focus_ms: 0.0,
+            focus_from: 0.0,
             cooling_since: vec![None, None],
             stale_ms: None,
+            stale_sampled_ms: 0.0,
+            drain_ms: AFTERIMAGE_MS,
             motion_until_ms: 0.0,
             appearance: true,
             pulse: false,
@@ -849,15 +979,245 @@ mod tests {
         e.focus = Some(1);
         e.focus_ms = 1000.0;
         assert_eq!(heat_at(&e, 1, 1000.0 + IGNITE_MS + COOL_MS, false), 1.0);
-        e.cooling_since[0] = Some(1000.0);
-        let losing = heat_at(&e, 0, 1000.0 + IGNITE_MS + COOL_TAU_MS, false);
+        e.cooling_since[0] = Some(Cooling {
+            since: 1000.0,
+            from: 1.0,
+        });
+        let losing = heat_at(&e, 0, 1000.0 + crate::ui::motion::COOL_TAU_MS, false);
         assert!(losing < 0.5 && losing > EMBER, "cooling from hot: {losing}");
         e.stale_ms = Some(2000.0);
+        e.stale_sampled_ms = 2000.0;
+        e.drain_ms = AFTERIMAGE_MS;
         assert_eq!(heat_at(&e, 1, 2000.0 + AFTERIMAGE_MS + 1.0, false), 0.0);
         e.stale_ms = None;
         e.focus = None;
         let stepped = heat_at(&e, 1, REDUCED_CROSSFADE_MS + 1.0, true);
         assert_eq!(stepped, EMBER);
+    }
+
+    /// A live result over `findings` stated findings, each anchored to "q",
+    /// with nothing focused and nothing drained.
+    fn live(findings: usize) -> Emission {
+        let view = ReviewView {
+            findings_anchored: vec![stated("q", 0, 1); findings],
+            ..ReviewView::default()
+        };
+        Emission {
+            anchors: resolve_anchors(&view, "q"),
+            view: Some(view),
+            tab_id: Some(1),
+            arrived: Some(now()),
+            focus: None,
+            focus_ms: 0.0,
+            focus_from: 0.0,
+            cooling_since: vec![None; findings],
+            stale_ms: None,
+            stale_sampled_ms: 0.0,
+            drain_ms: AFTERIMAGE_MS,
+            motion_until_ms: 0.0,
+            appearance: true,
+            pulse: false,
+            now_ms: 0.0,
+        }
+    }
+
+    /// The heat of `e`'s finding `index` at each of `times`, asserting that
+    /// it only ever falls from `from`, never above it and never below
+    /// `floor`.
+    fn assert_cools(e: &Emission, index: usize, times: [f32; 6], floor: f32) {
+        let mut last = heat_at(e, index, times[0], false);
+        for at in times[1..].iter().copied() {
+            let heat = heat_at(e, index, at, false);
+            assert!(heat <= last + 1e-6, "cooling rose: {heat} after {last}");
+            assert!(heat >= floor - 1e-6, "cooling fell below {floor}: {heat}");
+            last = heat;
+        }
+    }
+
+    #[test]
+    fn a_lit_finding_cools_from_hot_and_never_rises() {
+        // Amendment 2, first case: ignition finished, so the focus left the
+        // finding at 1.0 and cooling begins there.
+        let mut e = live(1);
+        e.focus = Some(0);
+        e.focus_ms = 500.0;
+        assert_eq!(heat_at(&e, 0, 1000.0, false), 1.0);
+        let cooling = cooling_from(&e, 0, 1000.0, 1000.0, false);
+        assert_eq!(
+            cooling,
+            Cooling {
+                since: 1000.0,
+                from: 1.0
+            }
+        );
+        e.focus = None;
+        e.cooling_since[0] = Some(cooling);
+        assert!(
+            heat_at(&e, 0, 1001.0, false) > 0.95,
+            "the first frame after the focus leaves is still hot"
+        );
+        assert_cools(
+            &e,
+            0,
+            [1000.0, 1001.0, 1016.0, 1100.0, 1420.0, 2260.0],
+            EMBER,
+        );
+        assert!(
+            (heat_at(&e, 0, 1000.0 + COOL_MS, false) - EMBER).abs() < 0.001,
+            "a lit finding ends at EMBER"
+        );
+    }
+
+    #[test]
+    fn a_finding_losing_the_focus_mid_ignite_cools_from_its_partial_heat() {
+        // Amendment 2, second case: the focus leaves half way up the rise, so
+        // cooling starts at 0.5 — not at 1.0, and not from the rise again.
+        let mut e = live(1);
+        e.focus = Some(0);
+        e.focus_ms = 955.0;
+        assert!((heat_at(&e, 0, 1000.0, false) - 0.5).abs() < 1e-3);
+        let cooling = cooling_from(&e, 0, 1000.0, 1000.0, false);
+        assert!((cooling.from - 0.5).abs() < 1e-3, "{cooling:?}");
+        e.focus = None;
+        e.cooling_since[0] = Some(cooling);
+        assert!(heat_at(&e, 0, 1000.0 + IGNITE_MS / 2.0, false) <= 0.5 + 1e-6);
+        assert_cools(
+            &e,
+            0,
+            [1000.0, 1001.0, 1016.0, 1100.0, 1420.0, 2260.0],
+            EMBER,
+        );
+        assert!(
+            (heat_at(&e, 0, 1000.0 + COOL_MS, false) - EMBER).abs() < 0.01,
+            "it cools to EMBER, never through it"
+        );
+    }
+
+    #[test]
+    fn a_finding_losing_the_focus_below_ember_stays_where_it_is() {
+        // Amendment 4: 9ms into the rise the heat is 0.10, and cooling's
+        // target is min(0.10, EMBER) — it never rises to EMBER.
+        let mut e = live(1);
+        e.focus = Some(0);
+        e.focus_ms = 991.0;
+        let below = heat_at(&e, 0, 1000.0, false);
+        assert!((below - 0.1).abs() < 1e-3, "{below}");
+        let cooling = cooling_from(&e, 0, 1000.0, 1000.0, false);
+        assert!((cooling.from - below).abs() < 1e-6);
+        e.focus = None;
+        e.cooling_since[0] = Some(cooling);
+        for at in [1000.0, 1001.0, 1016.0, 1100.0, 1420.0, 2260.0] {
+            assert!(
+                (heat_at(&e, 0, at, false) - below).abs() < 1e-6,
+                "a heat below EMBER never moves: {} at {at}",
+                heat_at(&e, 0, at, false)
+            );
+        }
+    }
+
+    #[test]
+    fn a_finding_taking_the_focus_again_ignites_from_the_heat_it_shows() {
+        // The field rises from its current heat; the column does too, so
+        // stepping back to a cooled finding never drops it to 0 first.
+        let mut e = live(1);
+        e.focus = Some(0);
+        e.focus_ms = 1000.0;
+        e.focus_from = EMBER;
+        assert!((heat_at(&e, 0, 1000.0, false) - EMBER).abs() < 1e-6);
+        let halfway = heat_at(&e, 0, 1000.0 + IGNITE_MS / 2.0, false);
+        assert!(
+            (halfway - (EMBER + (1.0 - EMBER) * 0.5)).abs() < 1e-4,
+            "it rises from EMBER: {halfway}"
+        );
+        assert!((heat_at(&e, 0, 1000.0 + IGNITE_MS, false) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_stale_drain_never_brightens_a_still_rising_word() {
+        let mut e = live(1);
+        e.stale_ms = Some(20.0);
+        e.stale_sampled_ms = 20.0;
+        e.drain_ms = AFTERIMAGE_MS;
+        let at_flip = heat_at(&e, 0, 20.0, false);
+        assert!((at_flip - 20.0 / IGNITE_MS).abs() < 1e-4);
+        // The arrival's rise would have reached 40/90 here; the drain
+        // carries the light that was there at 20ms instead.
+        let after = heat_at(&e, 0, 40.0, false);
+        assert!(
+            after < at_flip,
+            "the drain only falls: {after} after {at_flip}"
+        );
+        assert!((after - at_flip * (1.0 - 20.0 / AFTERIMAGE_MS)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_stale_flip_starts_from_the_frame_on_screen_however_old_it_is() {
+        // The result settled a minute ago: the last painted frame is old,
+        // and the edit is now. The drain samples that frame and starts now —
+        // the column must not snap to the afterimage because the sample
+        // time is older than the drain.
+        let mut e = live(1);
+        e.now_ms = 60_000.0;
+        e.stale_ms = Some(60_050.0);
+        e.stale_sampled_ms = 60_000.0;
+        e.drain_ms = AFTERIMAGE_MS;
+        let displayed = heat_at(&e, 0, 60_000.0, false);
+        let at_flip = heat_at(&e, 0, 60_050.0, false);
+        assert!(
+            (at_flip - displayed).abs() < 1e-6,
+            "the flip frame is the frame on screen: {at_flip} vs {displayed}"
+        );
+        // The drain runs from the edit, not from the older sample.
+        assert_eq!(heat_at(&e, 0, 60_050.0 + AFTERIMAGE_MS, false), 0.0);
+        assert!(heat_at(&e, 0, 60_050.0 + AFTERIMAGE_MS / 2.0, false) > 0.0);
+        assert!(
+            heat_at(&e, 0, 60_000.0 + AFTERIMAGE_MS, false) > 0.0,
+            "the drain ends after the edit, not after the sample"
+        );
+    }
+
+    #[test]
+    fn the_clock_paints_one_frame_at_the_end_of_a_motion() {
+        let mut e = live(1);
+        e.motion_until_ms = 1000.0;
+        e.now_ms = 984.0;
+        assert!(painting_end(&e, 1017.0), "the step past the end paints it");
+        e.now_ms = 1017.0;
+        assert!(
+            !painting_end(&e, 1050.0),
+            "a settled column stops repainting"
+        );
+        e.motion_until_ms = 0.0;
+        assert!(!painting_end(&e, 5000.0), "no motion, no end frame");
+    }
+
+    #[test]
+    fn the_reduced_motion_cooling_crossfades_and_never_rises() {
+        // The spec's fallback for this class: one 100ms crossfade from the
+        // heat on screen to the lower of EMBER and that heat.
+        assert_eq!(cool_from(1.0, 0.0, true), 1.0);
+        let mut last = 1.0;
+        for ms in [1.0, 16.0, 50.0, REDUCED_CROSSFADE_MS] {
+            let heat = cool_from(1.0, ms, true);
+            assert!(heat <= last + 1e-6, "the crossfade only falls");
+            last = heat;
+        }
+        assert!((last - EMBER).abs() < 1e-6, "it lands on EMBER: {last}");
+        // Below EMBER the fallback holds the heat it has, as the full
+        // motion does (Amendment 4).
+        assert_eq!(cool_from(0.1, REDUCED_CROSSFADE_MS, true), 0.1);
+    }
+
+    #[test]
+    fn the_reduced_arrival_crossfades_to_ember_without_a_flash() {
+        // The reduced fallback for this class: one 100ms crossfade straight
+        // to the ember level, never a rise to HOT first.
+        let e = live(1);
+        assert_eq!(heat_at(&e, 0, 0.0, true), 0.0);
+        assert!(heat_at(&e, 0, REDUCED_CROSSFADE_MS / 4.0, true) <= EMBER);
+        let mid = heat_at(&e, 0, REDUCED_CROSSFADE_MS / 2.0, true);
+        assert!((mid - EMBER / 2.0).abs() < 1e-4, "half way to ember: {mid}");
+        assert_eq!(heat_at(&e, 0, REDUCED_CROSSFADE_MS + 1.0, true), EMBER);
     }
 
     #[test]

@@ -40,7 +40,7 @@ use crate::{
     },
     ui::{
         glow,
-        motion::{EASE_IN_OUT, Heat, IGNITE_MS, LINEAR, REDUCED_CROSSFADE_MS, reduced_motion},
+        motion::Heat,
         prims, room,
         tokens::{
             self, FOCUS_RING, FOCUS_RING_OFFSET, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5,
@@ -330,7 +330,7 @@ fn intent(
             SPACE_4
         }))
         .child(prims::rest(s(S::Understood, language)))
-        .child(voice(goal, emitters.goal, language, drained(stale)));
+        .child(voice(goal, &emitters.goal, language, drained(stale)));
     if !sections.is_empty() {
         let mut disclosure = view()
             .flex_col()
@@ -407,7 +407,7 @@ fn docked(
     let heat = emitters
         .findings
         .get(index)
-        .copied()
+        .cloned()
         .unwrap_or_else(Heat::default);
     // The reviewed document's text: `lines N–M` is that document's, and
     // another tab's text would name the wrong lines.
@@ -440,11 +440,10 @@ fn docked(
                             .into_element(),
                     ),
             )
-            .child(voice(finding.text, heat, language, drained(stale))),
+            .child(voice(finding.text, &heat, language, drained(stale))),
     );
-    if !stale {
-        block = block.child(prims::bloom(heat, 6.0));
-    }
+    // The bloom follows the heat, so a stale drain fades it with the rest.
+    block = block.child(prims::bloom(heat, 6.0));
     Some(block.into_element())
 }
 
@@ -474,7 +473,7 @@ fn questions(
     {
         let heat = question_heat(emitters, order, index);
         block = block.child(current_question_block(
-            state, language, session, order, question, index, heat, stale,
+            state, language, session, order, question, index, &heat, stale,
         ));
     }
     let others: Vec<usize> = order
@@ -502,7 +501,7 @@ fn questions(
                         .test_id("review-question-line")
                         .w_full()
                         .child(cooled_row(
-                            &text, priority, heat, language, stale, answered, skipped,
+                            &text, priority, &heat, language, stale, answered, skipped,
                         ));
                     if stale {
                         return row.into_element();
@@ -536,9 +535,9 @@ fn current_question_block(
     order: &[usize],
     question: ReviewQuestionView,
     index: usize,
-    heat: Heat,
+    heat: &Heat,
     stale: bool,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let answer = state
         .revision_questions
         .get()
@@ -571,7 +570,13 @@ fn current_question_block(
                 .font_weight(tokens::WEIGHT_MEDIUM)
                 .text_color(move || tokens::palette().ink)
                 .bind_color(&heat.glyph(
-                    tokens::adaptive_color(|palette| palette.ember),
+                    // Stale: the afterimage is the cold level, so the label
+                    // drains with the question's words.
+                    if stale {
+                        tokens::adaptive_color(|palette| palette.afterimage_ink)
+                    } else {
+                        tokens::adaptive_color(|palette| palette.ember)
+                    },
                     tokens::adaptive_color(|palette| palette.ember),
                     tokens::adaptive_color(|palette| palette.hot),
                 )),
@@ -624,12 +629,12 @@ fn current_question_block(
 fn cooled_row(
     text: &str,
     priority: &str,
-    heat: Heat,
+    heat: &Heat,
     language: Language,
     stale: bool,
     answered: bool,
     skipped: bool,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let mut row = view()
         .flex_row()
         .items_center()
@@ -648,7 +653,14 @@ fn cooled_row(
 /// Makes a cooled question the current one again, its answer as it was left.
 fn reopen_question(session: Signal<Session>, order: &[usize], index: usize) {
     let emitters = emitters().get_untracked();
-    let previous = current_question(&session.get_untracked(), order);
+    let known = session.get_untracked();
+    let previous = current_question(&known, order);
+    // The finding it takes the focus from cools with the column's words.
+    if let Some(finding) = known.focus
+        && let Some(heat) = emitters.findings.get(finding)
+    {
+        heat.cool();
+    }
     session.update(|session| {
         session.answered.retain(|answered| *answered != index);
         session.skipped.retain(|skipped| *skipped != index);
@@ -660,7 +672,7 @@ fn reopen_question(session: Signal<Session>, order: &[usize], index: usize) {
     {
         question_heat(&emitters, order, previous).cool();
     }
-    ignite_hold(question_heat(&emitters, order, index));
+    question_heat(&emitters, order, index).ignite_hold();
     glow::focus_finding(None);
     focus_request().set(Some(Focus::Answer(index)));
 }
@@ -714,7 +726,7 @@ fn advance_question(session: Signal<Session>, order: &[usize], index: usize) {
     question_heat(&emitters, order, index).cool();
     let next = current_question(&session.get_untracked(), order);
     if let Some(next) = next {
-        ignite_hold(question_heat(&emitters, order, next));
+        question_heat(&emitters, order, next).ignite_hold();
     }
     // The next thing to do takes the focus: the next answer field, or
     // `Prepare revision` once every question is done.
@@ -1094,7 +1106,7 @@ fn question_heat(emitters: &Emitters, order: &[usize], index: usize) -> Heat {
     order
         .iter()
         .position(|slot| *slot == index)
-        .and_then(|slot| emitters.questions.get(slot).copied())
+        .and_then(|slot| emitters.questions.get(slot).cloned())
         .unwrap_or_default()
 }
 
@@ -1104,13 +1116,14 @@ fn drained(stale: bool) -> Option<AdaptiveColor> {
 }
 
 /// The model's voice: 22/30, and 1.75 line height for Chinese. With
-/// `drained`, the colour is the afterimage's neutral ink instead of heat.
-fn voice(
-    content: impl IntoReactive<SharedString>,
-    heat: Heat,
+/// `drained`, the afterimage is the heat's cold level: the words keep the
+/// colour their heat gives them and drain with the column's afterimage.
+fn voice<T: IntoReactive<SharedString>>(
+    content: T,
+    heat: &Heat,
     language: Language,
     drained: Option<AdaptiveColor>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<T> {
     #[cfg(test)]
     let optics = global::<Option<tokens::CjkOptics>>()
         .get_untracked()
@@ -1118,7 +1131,14 @@ fn voice(
     #[cfg(not(test))]
     let optics = tokens::CJK_OPTICS;
     let (ink, ember, hot) = match drained {
-        Some(afterimage) => (afterimage, afterimage, afterimage),
+        // Stale: the emitters drain to nothing, so a glyph keeps the colour
+        // its heat gives it and falls with the column's words — EMBER stays
+        // EMBER until the drain passes it, then the afterimage.
+        Some(afterimage) => (
+            afterimage,
+            tokens::adaptive_color(|palette| palette.ember),
+            tokens::adaptive_color(|palette| palette.hot),
+        ),
         None => (
             tokens::adaptive_color(|palette| palette.ink),
             tokens::adaptive_color(|palette| palette.ember),
@@ -1138,16 +1158,22 @@ fn voice(
 /// matters:` line and the cooled question lines. `one_line` pins a cooled
 /// question's words to one row, giving way when the row needs the room for
 /// its state marker.
-fn heat_line(
-    content: impl IntoReactive<SharedString>,
-    heat: Heat,
+fn heat_line<T: IntoReactive<SharedString>>(
+    content: T,
+    heat: &Heat,
     language: Language,
     drained: bool,
     one_line: bool,
-) -> impl IntoElement {
+) -> impl IntoElement + use<T> {
     let (ink, ember, hot) = if drained {
+        // Stale: the afterimage is the cold level, so the drain runs from
+        // HOT through EMBER to it, with the column's words.
         let afterimage = tokens::adaptive_color(|palette| palette.afterimage_ink);
-        (afterimage, afterimage, afterimage)
+        (
+            afterimage,
+            tokens::adaptive_color(|palette| palette.ember),
+            tokens::adaptive_color(|palette| palette.hot),
+        )
     } else {
         (
             tokens::adaptive_color(|palette| palette.ink),
@@ -2309,6 +2335,63 @@ mod tests {
             glow::observe(Some(&view), Some(&tab));
             state.review_view.set(Some(view));
         });
+    }
+
+    /// A live review on the camera fixture, through the field's own result
+    /// watcher, with one control that turns it stale: the column's clock test
+    /// needs a result, a tab and the watcher, not a rendered field.
+    #[component]
+    fn StaleColumnProbe() -> impl IntoElement {
+        let state = AppState::new();
+        state.open_file(camera_fixture().to_path_buf());
+        state.review_open.set(true);
+        observe(&state, session());
+        load_result(state.clone());
+        let stale_state = state.clone();
+        view()
+            .test_id("stale-column")
+            .w(px(400.0))
+            .h(px(200.0))
+            .child(
+                view()
+                    .test_id("column-go-stale")
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .on_press(move || {
+                        let mut view = stale_state
+                            .review_view
+                            .get_untracked()
+                            .expect("a result to drain");
+                        view.stale = true;
+                        stale_state.review_view.set(Some(view));
+                    }),
+            )
+    }
+
+    #[test]
+    fn a_stale_edit_wakes_the_settled_columns_clock_at_once() {
+        use crate::ui::motion::{COOL_MS, IGNITE_MS};
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<StaleColumnProbe>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
+        let mut app = Headless::start(config).expect("start the column probe");
+        app.wait_for("id:stale-column").expect("the probe");
+        // The arrival settles: the clock is now watching on HEAT_WATCH_MS.
+        app.run_for(std::time::Duration::from_millis(
+            (IGNITE_MS + COOL_MS) as u64 + 100,
+        ))
+        .expect("the arrival settles");
+        let before = crate::test_vault::glow_ticks();
+        app.press("id:column-go-stale")
+            .expect("the source moves on");
+        // 40ms is inside the watch step and past a moving step: only a clock
+        // that rescheduled on the edit repaints this frame.
+        app.run_for(std::time::Duration::from_millis(40))
+            .expect("the drain's first step");
+        let after = crate::test_vault::glow_ticks();
+        assert!(
+            after > before,
+            "the column woke on the stale edit (ticks {before} -> {after})"
+        );
     }
 
     /// A live review and one control that steps through findings exactly as
