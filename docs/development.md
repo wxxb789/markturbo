@@ -48,8 +48,9 @@ in about two minutes instead of after the workspace has compiled. Windows 11 x64
 run --locked --cargo-profile ci -p mt-app --lib --bins --test suite`, plus
 `-p mt-core --features model-transport,test-support`); the separate
 `macos-15` arm64 job
-builds the release executable and verifies the Mach-O arm64 slice only. The
-macOS behavior suite and the release-profile app suite no longer run per PR:
+runs the `mt-core` suite under `cargo nextest`, builds the release executable
+and verifies the Mach-O arm64 slice. The macOS app suites and the
+release-profile app suite no longer run per PR:
 `.github/workflows/nightly.yml` (schedule plus manual dispatch) reruns the
 combined `check ci` on `ubuntu-24.04`, the workspace suites under
 `cargo nextest` and
