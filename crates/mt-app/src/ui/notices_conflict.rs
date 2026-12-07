@@ -1,6 +1,7 @@
 //! The external-change banner, its comparison and its editor decorations.
 
 use super::*;
+use crate::ui::settings;
 
 /// How many lines of a disk difference the comparison shows before it
 /// summarises the rest.
@@ -125,7 +126,10 @@ pub fn conflict_banner(
     effect({
         let keys_state = state.clone();
         move || {
-            if compare_open(&keys_state).is_some() {
+            // Settings covers the comparison: its keys must not be bound at
+            // all, or a no-op binding would swallow the page's Escape and
+            // J/K.
+            if !settings::is_open(&keys_state) && compare_open(&keys_state).is_some() {
                 bind_compare_keys(&keys_state);
             }
         }

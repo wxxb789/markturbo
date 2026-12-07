@@ -12,9 +12,10 @@
 //!
 //! The page obeys the Afterglow rule: nothing here emits light.
 //!
-//! Reactions: the page is rebuilt when the language changes (`app.rs` re-keys
-//! the shell), so its labels are read once; a layout breakpoint only re-lays it
-//! out in place. Everything that must follow the state itself — the choices,
+//! Reactions: the page is rebuilt when the language changes (the window root,
+//! `shell_root` in `ui/shell.rs`, re-keys the shell), so its labels are read
+//! once; a layout breakpoint only re-lays it out in place. Everything that
+//! must follow the state itself — the choices,
 //! the validation line, the usage counts, the credential status — reads its
 //! signal inside the binding that draws it.
 

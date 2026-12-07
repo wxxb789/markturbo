@@ -21,7 +21,7 @@ struct RoomKey {
     key: &'static str,
     action: fn(&AppState, &RoomKeys),
     /// The page keeps the shortcut: the document commands work while the
-    /// rail — and with it the palette and the tab strip — is replaced.
+    /// rail — and with it the palette and the tab strip — is covered.
     in_settings: bool,
 }
 

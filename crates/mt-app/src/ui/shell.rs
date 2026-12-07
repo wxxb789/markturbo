@@ -41,7 +41,7 @@ pub fn shell(state: AppState, language: Language, layout: Layout) -> impl IntoEl
 /// [`client_width_now`]), never a key it is rebuilt by: the source editor is
 /// outside every breakpoint-keyed row, so its caret, selection, scroll offset
 /// and undo history survive crossing 1040 or 1280 (Goal 21's owner decision).
-pub(crate) fn shell_live(
+fn shell_live(
     state: AppState,
     language: Language,
     status: notices::StatusPresence,
@@ -52,6 +52,37 @@ pub(crate) fn shell_live(
         computed(move || Layout::of(client_width_now())),
         status,
     )
+}
+
+/// The app's window root: the shell keyed by the language, so its copy is
+/// rebuilt when the language changes. The layout is a value the mounted shell
+/// reacts to, never a key.
+pub(crate) fn shell_root(state: AppState, status: notices::StatusPresence) -> impl IntoElement {
+    let shell_state = state.clone();
+    view()
+        .flex_1()
+        .h(relative(1.0))
+        .w_full()
+        .bg(move || tokens::palette().room)
+        .text_color(move || tokens::palette().ink)
+        .child(each(
+            move || vec![shell_state.settings.get().language],
+            |key: &Language| language_code(*key),
+            {
+                let state = state.clone();
+                move |key: ReadSignal<Language>, _| {
+                    let language = key.get();
+                    shell_live(state.clone(), language, status).into_element()
+                }
+            },
+        ))
+}
+
+fn language_code(language: Language) -> u8 {
+    match language {
+        Language::English => 0,
+        Language::Chinese => 1,
+    }
 }
 
 fn shell_for(
@@ -66,7 +97,11 @@ fn shell_for(
         let state = state.clone();
         move || {
             let layout = layout.get();
-            log::debug!("layout: {:?} at {} wide", layout, client_width_now());
+            log::debug!(
+                "layout: {:?} at {} wide",
+                layout,
+                untracked(client_width_now)
+            );
             if !layout.field_overlays() {
                 state.sidebar_overlay.set(false);
             }
@@ -147,8 +182,8 @@ fn shell_for(
 
 /// The Settings page over the still-mounted room: an opaque layer, so the
 /// editor under it keeps its caret, selection, scroll offset and undo history.
-/// `AppState::open_settings` blurs that editor, so a keystroke meant for the
-/// page never edits the covered document.
+/// `AppState::open_settings` blurs that editor and it is read-only while the
+/// page covers it, so a keystroke meant for the page never edits the document.
 fn settings_layer(
     state: AppState,
     language: Language,
@@ -158,6 +193,7 @@ fn settings_layer(
         .test_id("settings-layer")
         .absolute()
         .inset_0()
+        .z_index(1)
         .flex_col()
         .bg(move || tokens::palette().room)
         .child(settings::page(state, language, status))
@@ -213,8 +249,8 @@ fn workspace(
     palette: rail::Palette,
 ) -> impl IntoElement {
     let rail_state = state.clone();
-    let hidden_state = state.clone();
-    let disabled_state = state.clone();
+    let covered = state.clone();
+    let open = move || settings::is_open(&covered);
     view()
         .test_id("workspace")
         .flex_1()
@@ -223,8 +259,21 @@ fn workspace(
         .flex_row()
         // Settings covers the room: the covered controls take no presses and
         // no keyboard focus, and assistive technologies hear only the page.
-        .disabled(move || settings::is_open(&disabled_state))
-        .accessibility_elements_hidden(move || settings::is_open(&hidden_state))
+        .disabled(open.clone())
+        .accessibility_elements_hidden(open.clone())
+        // CSS `visibility: hidden` keeps the frames (and the editor's model)
+        // while the platform's own focus, Tab and wheel machinery skips the
+        // subtree: Win32's wheel latch and macOS's key view loop read only
+        // this, not an ancestor's pointer-events or disabled flag, and a
+        // control that held the focus drops it.
+        .style_when(open.clone(), |style| style.invisible())
+        .pointer_events(move || {
+            if open() {
+                PointerEvents::None
+            } else {
+                PointerEvents::Auto
+            }
+        })
         // The rail is the one surface keyed by the breakpoint: it is rebuilt
         // when the layout changes (as it was when `app.rs` re-keyed the whole
         // shell), while the document stage beside it stays mounted.
@@ -408,8 +457,12 @@ fn divider_touch(
         move || {
             let eligible = preview_track(&state, layout.get());
             let active = state.active.get();
+            // Settings covers the stage: a drag already underway is snapped
+            // here, because the covered stage stops sending the pointer's
+            // moves and its release.
+            let covered = settings::is_open(&state);
             if let Some((tab, _, _)) = captured.get()
-                && (!eligible || active != Some(tab))
+                && (covered || !eligible || active != Some(tab))
             {
                 finish();
                 dragging.set(false);
@@ -417,6 +470,13 @@ fn divider_touch(
         }
     });
     move |event| {
+        // Settings covers the stage: a gesture already underway must not keep
+        // resizing or commit the covered panes.
+        if state.settings_open.get_untracked() {
+            finish();
+            dragging.set(false);
+            return;
+        }
         let active = state.active.get_untracked();
         if !untracked(|| preview_track(&state, layout.get_untracked()))
             || captured
@@ -696,7 +756,6 @@ fn column_content(
             move || {
                 let test = conflict_state.clone();
                 let draw = conflict_banner_state.clone();
-                let open = conflict_banner_state.clone();
                 let content_reflow = on_reflow.clone();
                 banner_slot(
                     "conflict-banner-slot",
@@ -704,20 +763,12 @@ fn column_content(
                     move || notices::has_conflict(&test),
                     move || {
                         let draw = draw.clone();
-                        let open = open.clone();
                         let content_reflow = content_reflow.clone();
-                        // Its J/K comparison shortcuts stay with the covered
-                        // room, as they did when the room unmounted.
-                        when(
-                            move || !settings::is_open(&open),
-                            move || {
-                                notices::conflict_banner(
-                                    draw.clone(),
-                                    language,
-                                    content_reflow.clone(),
-                                )
-                            },
-                        )
+                        // It stays mounted under Settings, hidden with the
+                        // room: its comparison and focus survive the page,
+                        // and its J/K/Escape bindings are unbound while the
+                        // page covers them.
+                        notices::conflict_banner(draw.clone(), language, content_reflow.clone())
                     },
                     on_reflow.clone(),
                 )
@@ -1098,6 +1149,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Instant;
 
+    use nsh_core::NodeId;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::{Headless, LayoutNode};
 
@@ -2562,7 +2614,7 @@ mod tests {
             .w_full()
             .h(relative(1.0))
             .flex_col()
-            .child(shell_live(state.clone(), Language::English, presence))
+            .child(shell_root(state.clone(), presence))
     }
 
     fn retention_app(width: f32) -> Headless {
@@ -2639,6 +2691,39 @@ mod tests {
         )
     }
 
+    /// Whether the editor lays out `want` as a row's whole text. A covered
+    /// editor is hidden with `visibility`, so Headless leaves it out of the
+    /// showing texts; its laid-out rows stay.
+    fn laid_out_text(app: &Headless, want: &str) -> bool {
+        let nodes = app.screen().layout_nodes();
+        let Some(editor) = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some("source-editor"))
+        else {
+            return false;
+        };
+        nodes.iter().any(|node| {
+            node.text
+                .as_ref()
+                .is_some_and(|text| text.text.text == want)
+                && inside(&nodes, node.id, editor.id)
+        })
+    }
+
+    /// Whether `id` sits anywhere under `ancestor`.
+    fn inside(nodes: &[LayoutNode], mut id: NodeId, ancestor: NodeId) -> bool {
+        while let Some(node) = nodes.iter().find(|node| node.id == id) {
+            if node.parent == ancestor {
+                return true;
+            }
+            if node.parent == id {
+                return false;
+            }
+            id = node.parent;
+        }
+        false
+    }
+
     /// Done-when 5, Settings half: the caret, the selection, the scroll offset
     /// and the undo history survive opening and closing Settings, on the same
     /// editor node.
@@ -2667,12 +2752,27 @@ mod tests {
             editor,
             "opening Settings must not rebuild the source editor"
         );
-        assert!(
-            app.press("id:source-editor").is_err(),
-            "the covered editor must take no press under Settings"
-        );
-        // The covered editor must not take the page's keystrokes.
+        // The covered editor is read-only under the page: the driver may
+        // still reach it, but its text and undo history must not change.
+        // The page's own keystroke is checked first, while its focus is
+        // certain.
         app.press_key("q").expect("a key meant for the page");
+        assert!(
+            laid_out_text(&app, "Pline 0"),
+            "the page's keystroke reached the covered document"
+        );
+        // Either the driver declines to reach a hidden editor or the
+        // read-only refusal stops the edit; both must leave the text alone.
+        let _ = app.type_text("id:source-editor", "q");
+        assert!(
+            laid_out_text(&app, "Pline 0"),
+            "an injection into the covered editor changed the document"
+        );
+        app.press_key("mod+z").expect("an undo meant for the page");
+        assert!(
+            laid_out_text(&app, "Pline 0"),
+            "an undo meant for the page changed the covered document"
+        );
         leave_settings(&mut app);
         assert_eq!(
             node(&app, "source-editor").id,
@@ -2728,6 +2828,7 @@ mod tests {
     fn crossing_the_breakpoints_keeps_the_editor_and_its_state() {
         let mut app = retention_app(1440.0);
         let editor = node(&app, "source-editor").id;
+        let wide_origin = node(&app, "source-editor").bounds.origin.x.0;
 
         app.press_key("ctrl+home").expect("the document start");
         app.press_key("down").expect("to the blank line");
@@ -2759,6 +2860,28 @@ mod tests {
         app.wait_for("id:source-editor >> text:/^line 0$/")
             .expect("the pre-crossing undo history survived");
 
+        // A pre-1040 edit at the caret and the selection the crossing must
+        // carry; the undos that take them back happen after the crossing.
+        // The edit's row is read from the layout, so the proof does not
+        // depend on where the previous undo left the caret.
+        app.type_text("id:source-editor", "Z")
+            .expect("type before the 1040 crossing");
+        let nodes = app.screen().layout_nodes();
+        let editor_node = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some("source-editor"))
+            .expect("the source editor");
+        let marked = nodes
+            .iter()
+            .filter(|node| inside(&nodes, node.id, editor_node.id))
+            .filter_map(|node| node.text.as_ref().map(|text| text.text.text.clone()))
+            .find(|text| text.contains('Z') && !text.contains('\n'))
+            .expect("the pre-1040 edit on screen");
+        app.press_key("home").expect("the line start");
+        app.press_key("right").expect("after the first character");
+        app.press_key("shift+right")
+            .expect("select the second character");
+
         app.scroll("id:source-editor", px(700.0))
             .expect("scroll the editor");
         let scrolled = top_numbered_row(&app);
@@ -2776,10 +2899,50 @@ mod tests {
             editor,
             "crossing 1040 must not rebuild the source editor"
         );
+        let narrow_origin = node(&app, "source-editor").bounds.origin.x.0;
+        assert!(
+            (narrow_origin - wide_origin).abs() > 1.0,
+            "the breakpoint must re-lay the editor out: x {wide_origin} -> {narrow_origin}"
+        );
         let narrow = top_numbered_row(&app);
         assert!(
             narrow.0 == scrolled.0 && (narrow.1 - scrolled.1).abs() <= 0.5,
             "the scroll offset survived the 1040 crossing: {scrolled:?} -> {narrow:?}"
+        );
+
+        // The caret, the selection and the undo history crossed 1040: the
+        // selection placed before the crossing replaces in place without
+        // moving the caret, and the two undos take back this edit and the
+        // edit typed before the crossing.
+        let original: String = marked
+            .chars()
+            .filter(|character| *character != 'Z')
+            .collect();
+        app.type_text("id:source-editor", "N")
+            .expect("type over the selection");
+        assert!(
+            !laid_out_text(&app, &marked),
+            "the pre-1040 selection replaced in place: {marked:?}"
+        );
+        app.press_key("mod+z").expect("undo the 1040 edit");
+        assert!(
+            laid_out_text(&app, &marked),
+            "the post-crossing undo restored {marked:?}"
+        );
+        app.press_key("mod+z").expect("undo the pre-1040 edit");
+        assert!(
+            laid_out_text(&app, &original),
+            "the pre-1040 undo history crossed: {original:?}"
+        );
+
+        // The typing moved the caret's line; scroll again and take this as
+        // the offset the last crossing must keep.
+        app.scroll("id:source-editor", px(700.0))
+            .expect("scroll the editor again");
+        let rescrolled = top_numbered_row(&app);
+        assert_ne!(
+            rescrolled.0, "line 0",
+            "the test must scroll away from the document start again"
         );
 
         // Narrow -> Wide: across both breakpoints at once.
@@ -2793,8 +2956,8 @@ mod tests {
         );
         let wide = top_numbered_row(&app);
         assert!(
-            wide.0 == scrolled.0 && (wide.1 - scrolled.1).abs() <= 0.5,
-            "the scroll offset survived the 1280 upward crossing: {scrolled:?} -> {wide:?}"
+            wide.0 == rescrolled.0 && (wide.1 - rescrolled.1).abs() <= 0.5,
+            "the scroll offset survived the 1280 upward crossing: {rescrolled:?} -> {wide:?}"
         );
     }
 
@@ -2881,11 +3044,17 @@ mod tests {
             .screen()
             .matches("id:source-editor >> text:/^PXine 0$/")
             .expect("read the rebuilt editor");
+        app.press_key("mod+z")
+            .expect("an undo on the rebuilt editor");
+        let undone = app
+            .screen()
+            .matches("id:source-editor >> text:/^line 0$/")
+            .expect("read the rebuilt editor after the undo");
         assert!(
-            first != second && reset.0 == top.0 && !replaced,
+            first != second && reset.0 == top.0 && !replaced && !undone,
             "the negative control must rebuild the editor ({first} -> {second}) and lose the \
-             selection and scroll offset the retention proofs watch \
-             (top row: {top:?} -> {reset:?}, replaced: {replaced})"
+             selection, scroll offset and undo history the retention proofs watch \
+             (top row: {top:?} -> {reset:?}, replaced: {replaced}, undone: {undone})"
         );
     }
 

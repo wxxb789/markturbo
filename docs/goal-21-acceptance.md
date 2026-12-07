@@ -90,17 +90,28 @@ or non-presenting run is `probe.frame_probe_summary` with tests in
 
 ## Lane 21-D: editor retention (Done when 5)
 
-The window is no longer re-keyed by the layout breakpoint. `app.rs` still
-re-keys the shell when the language changes, but a breakpoint is a value the
-mounted shell reads (`Layout::of(shell::client_width_now())`); the rail is the
-only surface keyed by it. Crossing 1040 or 1280 re-lays the room out on the
-same editor. Settings mounts as an opaque layer over the still-mounted room
-instead of replacing it (`ui/shell.rs`); the covered room takes no presses or
-keyboard focus and is hidden from assistive technologies, and
-`AppState::open_settings` blurs the source editor so a keystroke meant for the
-page cannot edit the hidden document. The dock and the conflict banner unmount
-under Settings, as they did when the whole room was replaced, so their
-shortcuts and WebView never run behind the page.
+The window is no longer re-keyed by the layout breakpoint. The window root
+(`shell_root`, `ui/shell.rs`, called from `app.rs`) re-keys the shell when the
+language changes, but a breakpoint is a value the mounted shell reads
+(`Layout::of(shell::client_width_now())`); the rail is the only surface keyed
+by it. Crossing 1040 or 1280 re-lays the room out on the same editor. Settings
+mounts as an opaque layer over the still-mounted room
+instead of replacing it (`ui/shell.rs`). `AppState::open_settings` blurs the
+source editor, and the covered source editor is read-only, so an edit or an
+undo typed for the page cannot change the hidden document; a divider drag
+already underway is snapped and ignored. The docked field (and with it the
+WebView) unmounts under Settings, as it did when the whole room was replaced,
+so its shortcuts and WebView never run behind the page. The conflict banner
+stays mounted — its comparison and focus survive the page — with its
+J/K/Escape bindings unbound while the page covers them.
+
+**Covered input, one mechanism.** The covered workspace is `visibility:
+hidden` as well as `disabled` and out of hit testing. nsh 0.8 keeps a hidden
+subtree's frames (and a scroll view's offset), so the editor's model is
+untouched, while the platform drops the focus held inside it, prunes it from
+Tab traversal, its wheel latch and hit testing, and hides it from assistive
+technologies on Win32, AppKit and GTK 4. Windows 11 x64 remains the
+public-quality target; the Headless proofs run there.
 
 Proof tests (Headless, `crates/mt-app/src/ui/shell.rs`):
 
@@ -109,19 +120,29 @@ Proof tests (Headless, `crates/mt-app/src/ui/shell.rs`):
   same editor node still replaces exactly the selected character, that two
   `mod+z` presses take back the post-Settings edit and the edit typed before it
   (the old undo stack crossed), and that a scrolled viewport returns to the
-  same row at the same y. A `q` typed while the page is open leaves the
-  document unchanged, and the covered editor takes no press.
+  same row at the same y. A `q` typed for the page, a direct text injection
+  into the covered editor and a `mod+z` while the page is open all leave the
+  document unchanged.
 - `crossing_the_breakpoints_keeps_the_editor_and_its_state` does the same
   across 1440 → 1200 (the 1280 boundary), 1200 → 1000 (the 1040 boundary) and
-  1000 → 1300 (both at once): the editor node id never changes, the selection
-  still replaces in place, two undos take back both the post-crossing and the
-  pre-crossing edit, and the scrolled viewport keeps its row and y.
+  1000 → 1300 (both at once): the editor node id never changes, the 1040
+  crossing moves the editor's x (so a frozen layout memo fails the proof), the
+  selection still replaces in place at 1200 and the selection placed before
+  the 1040 crossing replaces after it, the undos take back each edit and the
+  edits typed before the 1280 and 1040 crossings, and the scrolled viewport
+  keeps its row and y across every crossing.
 - `a_rebuilt_editor_loses_the_state_the_retention_proofs_watch` is the
   negative control: a generation-keyed row rebuilds the document, and the same
-  probes read the selection and the scroll offset as lost.
+  probes read the selection, the scroll offset and the undo history as lost.
 - `returning_from_settings_keeps_the_room_mounted_in_place` keeps the recovery
   banner and the document slot mounted with no layout animation across the
   Settings round trip.
+
+**Not probed: the focus hand-off.** `close_settings` asks the retained editor
+for the keyboard, but Headless does not deliver a plain key to the editor after
+the covered page closes, so the proofs assert the document state and not where
+the keyboard went. The live-desktop walk-through (Goal 24) covers it; the state
+retention this lane owns is proven.
 
 **Measured limit: tab switches.** `document::column` keys the editor row by the
 active tab's id, so switching tabs unmounts the editor. nsh 0.8 keeps an
@@ -129,17 +150,17 @@ active tab's id, so switching tabs unmounts the editor. nsh 0.8 keeps an
 the app holds no snapshot of it, so a tab switch loses the previous tab's caret,
 scroll offset and undo history. The active tab's state survives opening and
 closing Settings and crossing the breakpoints, as the tests above prove.
-Measured in the same Headless fixture: switching tabs changed the editor's
+Observed in the same Headless fixture: switching tabs changed the editor's
 node, the typed text stayed (the app owns it), and one `mod+z` left that text in
 place — the undo history did not cross.
 Keeping every open tab mounted would need one editor and native input per tab
 and a hand-off of the single `attach_source_editor` owner, which this lane did
 not take on; the limit is recorded here rather than claimed as preserved.
 
-**Second limit: a language switch inside Settings.** `app.rs` still re-keys the
-shell on a language change, because the app's copy is read at build time; a
-language switch therefore rebuilds the source editor, even from inside
-Settings. Opening and closing Settings without a language change, and crossing
-the breakpoints, keep the editor as the proofs above show. Making the copy
-reactive would remove the re-key and is the next step if the owner wants this
-limit closed.
+**Second limit: a language switch inside Settings.** The window root
+(`shell_root`, `ui/shell.rs`) still re-keys the shell on a language change,
+because the app's copy is read at build time; a language switch therefore
+rebuilds the source editor, even from inside Settings. Opening and closing
+Settings without a language change, and crossing the breakpoints, keep the
+editor as the proofs above show. Making the copy reactive would remove the
+re-key and is the next step if the owner wants this limit closed.

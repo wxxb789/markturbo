@@ -32,7 +32,7 @@ use nsh_core::{
 
 use crate::{
     state::{AppState, Tab},
-    ui::{glow, motion, notices, revision, titlebar, tokens},
+    ui::{glow, motion, notices, revision, settings, titlebar, tokens},
 };
 
 /// How far the new text arrives from on a clean reload ("about 6 px", Goal 22
@@ -96,6 +96,7 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
     let camera_tab = tab.clone();
     let styles_state = state.clone();
     let numbers_state = state.clone();
+    let read_only_state = state.clone();
     let editor_ref = component_ref::<Editor>();
     // Review selection reads this editor's selection live: once the editor
     // is unmounted, the handle reaches nothing.
@@ -275,6 +276,10 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
                     editor()
                         .component_ref(&editor_ref)
                         .value(move || Some(edit_tab.text.get()))
+                        // Settings covers the room: the editor keeps its
+                        // state, but an edit typed for the page must not
+                        // reach the covered document.
+                        .read_only(move || settings::is_open(&read_only_state))
                         // `language` would turn syntect's reading palette on; Afterglow
                         // colours nothing of yours, so the editor stays plain and the
                         // decorations carry the punctuation ink.

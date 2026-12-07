@@ -8,7 +8,6 @@
 
 use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
-use mt_core::settings::Language;
 use nsh_core::{
     Points,
     desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes},
@@ -80,30 +79,8 @@ pub fn App() -> impl IntoElement {
             if ui::cjk_optics::capture_requested() {
                 return ui::cjk_optics::capture(state.companion_font.clone()).into_element();
             }
-            shell(state, status).into_element()
+            ui::shell::shell_root(state, status).into_element()
         })
-}
-
-/// The shell as the main window's content.
-fn shell(state: AppState, status: ui::notices::StatusPresence) -> impl IntoElement {
-    let shell_state = state.clone();
-    view()
-        .flex_1()
-        .h(relative(1.0))
-        .w_full()
-        .bg(move || ui::tokens::palette().room)
-        .text_color(move || ui::tokens::palette().ink)
-        .child(each(
-            move || vec![shell_state.settings.get().language],
-            |key: &Language| language_code(*key),
-            {
-                let state = state.clone();
-                move |key: ReadSignal<Language>, _| {
-                    let language = key.get();
-                    ui::shell::shell_live(state.clone(), language, status).into_element()
-                }
-            },
-        ))
 }
 
 /// The file or folder to open at startup: the first command-line argument,
@@ -139,13 +116,6 @@ fn main_window_attributes() -> WindowAttributes {
         px(ui::tokens::WINDOW_MIN_H),
     )));
     attributes
-}
-
-fn language_code(language: Language) -> u8 {
-    match language {
-        Language::English => 0,
-        Language::Chinese => 1,
-    }
 }
 
 /// Marks the checkpoint ticker inactive when the window's owner is disposed,

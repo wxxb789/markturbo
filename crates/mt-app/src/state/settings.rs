@@ -85,8 +85,8 @@ impl AppState {
         // keystroke meant for the page would edit the hidden document.
         self.blur_source_editor();
         self.settings_open.set(true);
-        // The rail's palette is covered with the room: it must not eat the
-        // first Escape from behind the page.
+        // The rail's palette is covered along with the room: it must not eat
+        // the first Escape from behind the page.
         self.close_palette();
         self.sync_undo_surface();
     }
