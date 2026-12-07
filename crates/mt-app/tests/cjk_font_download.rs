@@ -23,6 +23,15 @@ const INVALID_FONT: &[u8] = b"not a font";
 
 type Registrations = Arc<Mutex<Vec<String>>>;
 
+fn bounds(app: &Headless, id: &str) -> nsh_core::geometry::Bounds<Points> {
+    app.screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|node| node.test_id.as_deref() == Some(id))
+        .unwrap_or_else(|| panic!("`{id}` on screen: {:?}", app.screen().texts()))
+        .bounds
+}
+
 struct FontProbe(Registrations);
 
 impl TextEngine for FontProbe {
@@ -174,6 +183,13 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     let (mut app, registrations) = start(&fixture);
     app.wait_for("text:Applying…").expect("restore pending");
     assert!(
+        app.screen()
+            .matches("id:settings-cjk-font-disclosure")
+            .expect("valid disclosure selector"),
+        "the disclosure stays while restore applies: {:?}",
+        app.screen().texts()
+    );
+    assert!(
         !app.screen()
             .matches("id:settings-cjk-font-download")
             .expect("valid download selector"),
@@ -304,10 +320,23 @@ fn the_chinese_font_is_downloaded_only_on_request_and_verified() {
     app.wait_for("id:settings-cjk-font-download")
         .expect("downloadable again");
     assert!(!installed.exists(), "the file was removed");
+    let download_at = bounds(&app, "settings-cjk-font-download").origin.y.0;
     app.press("id:settings-cjk-font-download")
         .expect("download again");
     app.wait_for("id:settings-cjk-font-cancel")
         .expect("cancel offered");
+    assert!(
+        app.screen()
+            .matches("id:settings-cjk-font-disclosure")
+            .expect("valid disclosure selector"),
+        "the disclosure stays through the download: {:?}",
+        app.screen().texts()
+    );
+    assert_eq!(
+        bounds(&app, "settings-cjk-font-cancel").origin.y.0,
+        download_at,
+        "the action row does not move when the download starts"
+    );
     endpoint
         .requests()
         .recv_timeout(wait)

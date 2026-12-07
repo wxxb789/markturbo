@@ -416,7 +416,8 @@ pub fn card(state: AppState, language: Language) -> impl IntoElement {
     });
     view()
         .test_id("consent-card")
-        .w(px(tokens::CONSENT_CARD_MAX_W))
+        .w_full()
+        .max_w(px(tokens::CONSENT_CARD_MAX_W))
         .flex_col()
         .gap(px(tokens::SPACE_4))
         .p(px(tokens::SPACE_5))

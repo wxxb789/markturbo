@@ -321,7 +321,7 @@ pub const CONFLICT_LABEL_MIN_W: f32 = SPACE_6;
 /// at [`FIELD_MIN_W`]; below it the title row overlaps the caption buttons
 /// and the column's Undo leaves the window. The height holds the title row
 /// and the field's status line.
-pub const WINDOW_MIN_W: f32 = 640.0;
+pub const WINDOW_MIN_W: f32 = 720.0;
 pub const WINDOW_MIN_H: f32 = 480.0;
 /// The consent card's controls.
 pub const CONSENT_BUTTON_W: f32 = 164.0;

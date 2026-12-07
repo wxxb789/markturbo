@@ -541,6 +541,7 @@ fn column(
                 let state = recovery_banner_state.clone();
                 banner_slot(
                     "recovery-banner-slot",
+                    "banner-fade",
                     move || recovery_open.get(),
                     move || notices::recovery_banner(state.clone(), language),
                     track_reflow(recovery_deadline.clone()),
@@ -621,10 +622,14 @@ fn column_content(
             move || {
                 let test = conflict_state.clone();
                 let draw = conflict_banner_state.clone();
+                let content_reflow = on_reflow.clone();
                 banner_slot(
                     "conflict-banner-slot",
+                    "banner-fade",
                     move || notices::has_conflict(&test),
-                    move || notices::conflict_banner(draw.clone(), language),
+                    move || {
+                        notices::conflict_banner(draw.clone(), language, content_reflow.clone())
+                    },
                     on_reflow.clone(),
                 )
             },
@@ -809,14 +814,16 @@ fn preview_banners(state: AppState, language: Language) -> impl IntoElement {
         .flex_col()
         .child(banner_slot(
             "recovery-banner-slot",
+            "banner-fade",
             move || notices::has_recovery(&recovery_open),
             move || notices::recovery_banner(recovery_draw.clone(), language),
             |_| {},
         ))
         .child(banner_slot(
             "conflict-banner-slot",
+            "banner-fade",
             move || notices::has_conflict(&conflict_open),
-            move || notices::conflict_banner(state.clone(), language),
+            move || notices::conflict_banner(state.clone(), language, |_| {}),
             |_| {},
         ))
 }
@@ -887,8 +894,9 @@ pub(super) fn overlay_layer(state: AppState, language: Language) -> impl IntoEle
 
 /// Mount at the banner's current height; only changes to a mounted slot
 /// animate. The child keeps its natural height while the slot clips it.
-fn banner_slot<E: IntoElement + 'static>(
+pub(crate) fn banner_slot<E: IntoElement + 'static>(
     id: &'static str,
+    fade_id: &'static str,
     open: impl Fn() -> bool + Clone + 'static,
     content: impl Fn() -> E + 'static,
     on_reflow: impl Fn(f32) + 'static,
@@ -931,7 +939,7 @@ fn banner_slot<E: IntoElement + 'static>(
                     .w_full()
                     .flex_col()
                     .flex_shrink_0()
-                    .test_id("banner-fade")
+                    .test_id(fade_id)
                     .bind_opacity(&presence.opacity)
                     .child(content())
             },
@@ -968,7 +976,16 @@ fn modal_presence<E: IntoElement + 'static>(
                         .bg(move || tokens::palette().scrim()),
                 )
                 .child(motion::card_geometry(
-                    view().test_id(card_id).child(content()),
+                    // The card keeps a margin at the minimum window: the
+                    // wrapper holds the inset and the card fills what is
+                    // left, never past its own maximum width.
+                    view()
+                        .test_id(card_id)
+                        .w_full()
+                        .px(px(tokens::SPACE_5))
+                        .flex_col()
+                        .items_center()
+                        .child(content()),
                     open.clone(),
                 ))
         },

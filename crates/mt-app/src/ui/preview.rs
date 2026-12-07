@@ -178,23 +178,67 @@ fn web_document(page: WebDocument, language: Language) -> AnyElement {
         status,
         load_delay,
     } = page;
+    // The status line reserves its height whether or not it is saying
+    // anything: a navigation that starts while the document is on screen must
+    // not resize the WebView below it.
+    let waiting =
+        computed(move || matches!(status.get(), WebLoadState::Loading | WebLoadState::Failed));
+    let presence = motion::Presence::new(move || waiting.get());
+    // The message last shown: it stays on screen through the exit fade.
+    let shown = signal(None::<WebLoadState>);
+    effect(move || {
+        let state = status.get();
+        if matches!(state, WebLoadState::Loading | WebLoadState::Failed) {
+            shown.set(Some(state));
+        }
+    });
+    // The message rises into its reserved line and settles back on the way
+    // out; reduced motion keeps it still.
+    let rise = animated_value(motion::CARD_RISE_PX);
+    effect(move || {
+        if motion::reduced_motion() {
+            rise.set(0.0);
+        } else if waiting.get() {
+            rise.timing(0.0, motion::ENTER_MS, motion::EASE_OUT);
+        } else {
+            rise.timing(motion::CARD_RISE_PX, motion::EXIT_MS, motion::EASE_OUT);
+        }
+    });
     view()
         .test_id("web-content")
         .flex_1()
         .min_h(px(0.0))
         .flex_col()
-        .child(dynamic(move || match status.get() {
-            WebLoadState::Pending | WebLoadState::Ready => view().into_element(),
-            WebLoadState::Loading => web_load_message(
-                "preview-loading",
-                prims::faint(i18n::t(language, Key::PreviewLoading)),
-            ),
-            WebLoadState::Failed => web_load_message(
-                "web-preview-failed",
-                prims::rest(i18n::t(language, Key::WebPreviewFailed))
-                    .text_color(move || tokens::palette().danger),
-            ),
-        }))
+        .child(
+            view()
+                .test_id("preview-status")
+                .w_full()
+                .h(px(WEB_STATUS_H))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .child(when(
+                    move || presence.visible.get(),
+                    move || {
+                        view()
+                            .w_full()
+                            .h_full()
+                            .bind_opacity(&presence.opacity)
+                            .bind_translate_y(&rise)
+                            .child(dynamic(move || match shown.get() {
+                                Some(WebLoadState::Loading) => web_load_message(
+                                    "preview-loading",
+                                    prims::faint(i18n::t(language, Key::PreviewLoading)),
+                                ),
+                                Some(WebLoadState::Failed) => web_load_message(
+                                    "web-preview-failed",
+                                    prims::rest(i18n::t(language, Key::WebPreviewFailed))
+                                        .text_color(move || tokens::palette().danger),
+                                ),
+                                _ => view().into_element(),
+                            }))
+                    },
+                )),
+        )
         .child(
             web_view_html(move || html.get(), None)
                 .test_id("web-view")
@@ -209,11 +253,15 @@ fn web_document(page: WebDocument, language: Language) -> AnyElement {
         .into_element()
 }
 
+/// The WebView status slot's height: one UI line and the message's padding,
+/// kept whether the slot speaks or not.
+const WEB_STATUS_H: f32 = tokens::TYPE_UI_LINE + 2.0 * tokens::SPACE_2;
+
 fn web_load_started(status: Signal<WebLoadState>, load_delay: Stored<Option<Spawned<()>>>) {
     load_delay.replace(None);
     status.set(WebLoadState::Pending);
     load_delay.replace(Some(set_timeout(
-        Duration::from_millis(motion::HOVER_MS as u64),
+        Duration::from_millis(motion::LOAD_LABEL_DELAY_MS),
         move || {
             if status.get_untracked() == WebLoadState::Pending {
                 status.set(WebLoadState::Loading);
@@ -688,16 +736,44 @@ mod tests {
     }
 
     fn dispatch_web_event(app: &mut Headless, event: EventKind, payload: EventPayload) {
-        let node = app
-            .screen()
+        let node = web_view_node_id(app);
+        app.engine().control().dispatch_event(node, event, payload);
+        app.settle();
+    }
+
+    /// [`dispatch_web_event`] without running a frame after it: the app has
+    /// answered the event, but an animation it started has not advanced.
+    fn dispatch_web_event_paused(app: &mut Headless, event: EventKind, payload: EventPayload) {
+        let node = web_view_node_id(app);
+        let engine = app.engine().control();
+        engine.dispatch_event(node, event, payload);
+        let (sent, received) = std::sync::mpsc::channel();
+        engine.flush(move |_| {
+            let _ = sent.send(());
+        });
+        received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the web event did not flush");
+        app.catch_up();
+    }
+
+    /// The mounted WebView's height: a navigation must never change it.
+    fn web_view_height(app: &Headless) -> f32 {
+        app.screen()
             .layout_nodes()
             .into_iter()
             .find(|node| node.test_id.as_deref() == Some("web-view"))
-            .expect("mounted WebView");
-        app.engine()
-            .control()
-            .dispatch_event(node.id, event, payload);
-        app.settle();
+            .expect("the WebView is mounted")
+            .bounds
+            .size
+            .height
+            .0
+    }
+
+    /// Advance the manual clock past the status line's exit fade.
+    fn status_faded(app: &mut Headless) {
+        app.wait(Duration::from_millis(motion::EXIT_MS as u64 + 16))
+            .expect("advance past the status line's fade");
     }
 
     /// A diagram block leaves the preview as an inline SVG image the text view
@@ -765,9 +841,13 @@ mod tests {
         app.settle();
         assert!(matches(&app, "id:web-view"));
         assert!(!matches(&app, "id:preview-loading"), "{}", dump(&app));
+        // The status slot is there whether or not it speaks, and the WebView
+        // keeps one height as the line comes and goes.
+        assert!(matches(&app, "id:preview-status"), "{}", dump(&app));
+        let ready_height = web_view_height(&app);
         dispatch_web_event(&mut app, EventKind::LoadStart, EventPayload::None);
         assert!(!matches(&app, "id:preview-loading"), "{}", dump(&app));
-        app.wait(Duration::from_millis(motion::HOVER_MS as u64 + 16))
+        app.wait(Duration::from_millis(motion::LOAD_LABEL_DELAY_MS + 16))
             .expect("advance past the loading threshold");
         assert!(
             matches(&app, "id:preview-loading")
@@ -775,20 +855,33 @@ mod tests {
             "{}",
             dump(&app)
         );
-        dispatch_web_event(&mut app, EventKind::Load, EventPayload::None);
+        assert_eq!(
+            web_view_height(&app),
+            ready_height,
+            "the waiting line never resizes the WebView: {}",
+            dump(&app)
+        );
+        dispatch_web_event_paused(&mut app, EventKind::Load, EventPayload::None);
+        assert!(
+            matches(&app, "id:preview-loading"),
+            "the line stays mounted through its exit fade: {}",
+            dump(&app)
+        );
+        status_faded(&mut app);
         assert!(!matches(&app, "id:preview-loading"), "{}", dump(&app));
         dispatch_web_event(&mut app, EventKind::LoadStart, EventPayload::None);
         assert!(!matches(&app, "id:preview-loading"), "{}", dump(&app));
         dispatch_web_event(&mut app, EventKind::Load, EventPayload::None);
-        app.wait(Duration::from_millis(motion::HOVER_MS as u64 + 16))
+        app.wait(Duration::from_millis(motion::LOAD_LABEL_DELAY_MS + 16))
             .expect("finish the short navigation delay");
         assert!(!matches(&app, "id:preview-loading"), "{}", dump(&app));
         dispatch_web_event(&mut app, EventKind::LoadStart, EventPayload::None);
         assert!(!matches(&app, "id:preview-loading"), "{}", dump(&app));
-        app.wait(Duration::from_millis(motion::HOVER_MS as u64 + 16))
+        app.wait(Duration::from_millis(motion::LOAD_LABEL_DELAY_MS + 16))
             .expect("advance a slow re-navigation from ready");
         assert!(matches(&app, "id:preview-loading"), "{}", dump(&app));
         dispatch_web_event(&mut app, EventKind::Load, EventPayload::None);
+        status_faded(&mut app);
         assert!(!matches(&app, "id:preview-loading"), "{}", dump(&app));
         app.press("id:probe-web-clear").expect("clear the document");
         app.wait_for("id:preview-empty").expect("empty preview");
@@ -796,7 +889,7 @@ mod tests {
         app.press("id:probe-web-type").expect("retype the document");
         app.wait_for("id:web-view").expect("remounted WebView");
         dispatch_web_event(&mut app, EventKind::LoadStart, EventPayload::None);
-        app.wait(Duration::from_millis(motion::HOVER_MS as u64 + 16))
+        app.wait(Duration::from_millis(motion::LOAD_LABEL_DELAY_MS + 16))
             .expect("advance the pending navigation");
         assert!(matches(&app, "id:preview-loading"), "{}", dump(&app));
         dispatch_web_event(
@@ -813,13 +906,55 @@ mod tests {
             "{}",
             dump(&app)
         );
+        assert_eq!(
+            web_view_height(&app),
+            ready_height,
+            "the failure line never resizes the WebView: {}",
+            dump(&app)
+        );
+        // A retry after a failure leaves the old line fading: the clock runs
+        // through the exit, so the new delay may already have elapsed.
         dispatch_web_event(&mut app, EventKind::LoadStart, EventPayload::None);
-        assert!(!matches(&app, "id:preview-loading"), "{}", dump(&app));
-        app.wait(Duration::from_millis(motion::HOVER_MS as u64 + 16))
+        app.wait(Duration::from_millis(motion::LOAD_LABEL_DELAY_MS + 16))
             .expect("advance the re-navigation delay");
         assert!(matches(&app, "id:preview-loading"), "{}", dump(&app));
         dispatch_web_event(&mut app, EventKind::Load, EventPayload::None);
+        status_faded(&mut app);
         assert!(!matches(&app, "id:preview-loading"), "{}", dump(&app));
+    }
+
+    /// Under reduced motion the status line leaves at once, and the WebView
+    /// keeps its height either way.
+    #[test]
+    fn a_reduced_motion_web_status_keeps_the_viewport_still() {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PendingWebProbe>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        config.environment.reduce_motion = true;
+        let mut app = Headless::start(config).expect("start the probe");
+        app.settle();
+        let ready_height = web_view_height(&app);
+        dispatch_web_event(&mut app, EventKind::LoadStart, EventPayload::None);
+        app.wait(Duration::from_millis(motion::LOAD_LABEL_DELAY_MS + 16))
+            .expect("advance past the loading threshold");
+        assert!(matches(&app, "id:preview-loading"), "{}", dump(&app));
+        assert_eq!(
+            web_view_height(&app),
+            ready_height,
+            "the waiting line never resizes the WebView: {}",
+            dump(&app)
+        );
+        dispatch_web_event(&mut app, EventKind::Load, EventPayload::None);
+        assert!(
+            !matches(&app, "id:preview-loading"),
+            "reduced motion clears the line at once: {}",
+            dump(&app)
+        );
+        assert_eq!(
+            web_view_height(&app),
+            ready_height,
+            "the cleared line never resizes the WebView: {}",
+            dump(&app)
+        );
     }
 
     #[test]
@@ -1047,7 +1182,7 @@ mod tests {
         app.wait_for("id:web-pane").expect("the web pane renders");
         app.settle();
         dispatch_web_event(&mut app, EventKind::LoadStart, EventPayload::None);
-        app.wait(Duration::from_millis(motion::HOVER_MS as u64 + 16))
+        app.wait(Duration::from_millis(motion::LOAD_LABEL_DELAY_MS + 16))
             .expect("advance the first page load");
         assert!(
             matches(&app, "id:web-view") && matches(&app, "id:preview-loading"),
@@ -1061,7 +1196,7 @@ mod tests {
             .expect("switch to the first tab");
         app.settle();
         dispatch_web_event(&mut app, EventKind::LoadStart, EventPayload::None);
-        app.wait(Duration::from_millis(motion::HOVER_MS as u64 + 16))
+        app.wait(Duration::from_millis(motion::LOAD_LABEL_DELAY_MS + 16))
             .expect("advance the next page load");
         assert!(
             matches(&app, "id:web-view") && matches(&app, "id:preview-loading"),

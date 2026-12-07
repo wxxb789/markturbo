@@ -6,6 +6,43 @@ use super::*;
 /// summarises the rest.
 const COMPARE_MAX_LINES: usize = 12;
 
+/// The comparison's diff region: always [`COMPARE_MAX_LINES`] rows tall, so
+/// stepping `J`/`K` between a two-line and a twelve-line difference never
+/// moves the document below it.
+const COMPARE_LINES_H: f32 = COMPARE_MAX_LINES as f32 * tokens::TYPE_SOURCE_LINE;
+
+/// The comparison in hand, and the last one drawn. They live outside any
+/// view's owner (one set per window): the panel outlives the render that
+/// builds it, so a signal made in the view would be replaced by the next
+/// render and leave the mounted panel listening to a dead handle.
+#[derive(Clone, Default, PartialEq)]
+struct Compared(Option<Rc<Comparison>>);
+
+#[derive(Clone, Default, PartialEq)]
+struct DrawnComparison(Option<Rc<Comparison>>);
+
+fn compared() -> Signal<Compared> {
+    global::<Compared>()
+}
+
+fn drawn() -> Signal<DrawnComparison> {
+    global::<DrawnComparison>()
+}
+
+/// What the comparison panel draws now: the comparison in hand while it is
+/// open, and the last one drawn only while a closing panel fades out.
+fn shown() -> Option<Rc<Comparison>> {
+    compared().get().0.or_else(|| drawn().get().0)
+}
+
+/// Writes only a changed value: a comparison equal to the one in hand must
+/// not re-run the panel or its bindings (a keystroke repaints nothing here).
+fn write<T: Clone + PartialEq + 'static>(signal: Signal<T>, value: T) {
+    if signal.get_untracked() != value {
+        signal.set(value);
+    }
+}
+
 // ─── recovery ─────────────────────────────────────────────────────────────
 
 /// Whether the active document differs from what is on disk.
@@ -38,12 +75,23 @@ fn line_for(state: &AppState, language: Language) -> impl Fn() -> SharedString +
 /// the way the status copy promises). A file that moved or was deleted has no
 /// disk version to compare with or take, so it offers Keep mine, Save As and
 /// Close.
-pub fn conflict_banner(state: AppState, language: Language) -> impl IntoElement {
+pub fn conflict_banner(
+    state: AppState,
+    language: Language,
+    on_reflow: impl Fn(f32) + Clone + 'static,
+) -> impl IntoElement {
     let keep_state = state.clone();
     let disk_state = state.clone();
     let save_as_state = state.clone();
     let panel_state = state.clone();
-    let comparison = signal(None::<Rc<Comparison>>);
+    // The comparison lives outside this view's owner: the panel outlives the
+    // renders that build it (it stays mounted through its exit), and a signal
+    // made here would be replaced by the next render, leaving the mounted
+    // panel listening to a dead one.
+    cleanup(|| {
+        compared().set(Compared(None));
+        drawn().set(DrawnComparison(None));
+    });
     effect({
         let state = state.clone();
         let previous = Cell::new(None);
@@ -56,10 +104,17 @@ pub fn conflict_banner(state: AppState, language: Language) -> impl IntoElement 
             {
                 let content = (state.conflict_compare.get() == Some(tab.id))
                     .then(|| comparison_content(&state, &tab))
-                    .flatten();
-                comparison.set(content.map(Rc::new));
+                    .flatten()
+                    .map(Rc::new);
+                // A tab switch replaces the comparison outright: another
+                // tab's disk region must never fade out inside this banner.
+                if changed_tab || content.is_some() {
+                    write(drawn(), DrawnComparison(content.clone()));
+                }
+                write(compared(), Compared(content));
             } else if changed_tab {
-                comparison.set(None);
+                write(compared(), Compared(None));
+                write(drawn(), DrawnComparison(None));
             }
             // On resolution the document is already replaced. Leave the last
             // comparison intact until its parent banner finishes fading.
@@ -162,9 +217,25 @@ pub fn conflict_banner(state: AppState, language: Language) -> impl IntoElement 
                     },
                 )),
         )
-        .child(when(
-            move || comparison.get().is_some(),
-            move || compare_panel(panel_state.clone(), comparison, language).into_element(),
+        // The comparison rides the banner's own slot: its open and close
+        // animate the height, and its content fades with the slot.
+        .child(shell::banner_slot(
+            "conflict-compare-slot",
+            "compare-fade",
+            move || compared().get().0.is_some(),
+            move || {
+                // A new disk region rebuilds the panel; the retained one
+                // stays through the exit fade.
+                let panel_state = panel_state.clone();
+                dynamic(move || {
+                    if shown().is_some() {
+                        compare_panel(panel_state.clone(), language).into_element()
+                    } else {
+                        view().into_element()
+                    }
+                })
+            },
+            on_reflow,
         ))
         .child(banner_rule())
 }
@@ -287,17 +358,13 @@ fn step_difference(state: &AppState, delta: isize) {
 }
 
 // Keyboard bindings follow the logical comparison, not its fading view.
-fn compare_panel(
-    state: AppState,
-    comparison: Signal<Option<Rc<Comparison>>>,
-    language: Language,
-) -> impl IntoElement {
+fn compare_panel(state: AppState, language: Language) -> impl IntoElement {
     let back_state = state.clone();
     let forward_state = state.clone();
     // The panel is a layer: a close of one above hands the keyboard to it.
     let reference = element_ref();
     state.attach_compare_view(reference);
-    let hidden = move || comparison.get().map_or(0, |content| content.hidden);
+    let hidden = move || shown().map_or(0, |content| content.hidden);
     view()
         .test_id("conflict-compare")
         .focusable(true)
@@ -315,8 +382,7 @@ fn compare_panel(
                 .gap(px(SPACE_2))
                 .child(
                     text(move || {
-                        comparison
-                            .get()
+                        shown()
                             .and_then(|content| content.current)
                             .map_or_else(String::new, |(index, total)| {
                                 difference_text(index + 1, total, language)
@@ -342,28 +408,33 @@ fn compare_panel(
                 )),
         )
         .child(
-            view()
+            scroll()
+                .test_id("conflict-compare-lines")
                 .w_full()
+                .h(px(COMPARE_LINES_H))
                 .flex_col()
                 .pl(px(SPACE_3))
                 .border_l(px(HAIRLINE))
                 .border_l_color(move || tokens::palette().hairline)
                 .child(each(
-                    move || {
-                        comparison
-                            .get()
-                            .map_or_else(Vec::new, |content| content.lines.clone())
-                    },
+                    move || shown().map_or_else(Vec::new, |content| content.lines.clone()),
                     |line: &CompareLine| (line.difference, line.line),
                     move |line: ReadSignal<CompareLine>, _| {
                         compare_line(&line.get().spans).into_element()
                     },
                 )),
         )
-        .child(when(
-            move || hidden() > 0,
-            move || prims::faint(more_lines_text(hidden(), language)),
-        ))
+        // The summary keeps its row whether or not this difference has more
+        // lines, so stepping never adds or removes a line of the panel.
+        .child(
+            view()
+                .test_id("conflict-compare-more")
+                .h(px(tokens::TYPE_UI_LINE))
+                .child(when(
+                    move || hidden() > 0,
+                    move || prims::faint(more_lines_text(hidden(), language)),
+                )),
+        )
 }
 
 /// One line of the disk region: source type, ink glyphs, and a dashed

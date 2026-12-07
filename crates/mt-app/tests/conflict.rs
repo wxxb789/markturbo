@@ -606,3 +606,89 @@ fn compare_reports_a_failed_disk_read() {
         "the button still offers Compare"
     );
 }
+
+/// Goal 21 lane 21-B: the comparison's diff region keeps one height, so
+/// stepping `J`/`K` between a short and a long difference never moves the
+/// document below the banner.
+#[test]
+fn stepping_a_comparison_never_moves_the_document() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fixture = support::AppFixture::new();
+    let path = dir.path().join("notes.md");
+    let kept = (1..=12)
+        .map(|n| format!("keep line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let opened = format!("# Alpha\n\nintro\n\n{kept}\n\ntail\n");
+    let disk = format!(
+        "# Disk\n\n{many}\n\n{kept}\n\ntail\n",
+        many = (1..=16)
+            .map(|n| format!("disk line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    std::fs::write(&path, &opened).expect("write fixture");
+
+    let mut app = fixture.start_with(support::Start::new().viewport(1400.0, 900.0).open(&path));
+    app.wait_for("label:Markdown source")
+        .expect("source editor");
+    app.type_text("label:Markdown source", "\nLocal edit.")
+        .expect("edit the buffer");
+    std::fs::write(&path, &disk).expect("replace the file");
+    app.press("id:title-settings")
+        .expect("open the glyph's menu");
+    app.press("id:title-menu-save").expect("attempt the save");
+    app.wait_for("id:conflict-banner")
+        .expect("the conflict banner");
+    app.press("label:Compare").expect("compare");
+    app.wait_for("text:Difference 1 of 2")
+        .expect("the first difference");
+    app.settle();
+
+    let bounds = |app: &Headless, id: &str| {
+        app.screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|node| node.test_id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("`{id}` on screen: {:?}", app.screen().texts()))
+            .bounds
+    };
+    let lines = bounds(&app, "conflict-compare-lines").size.height.0;
+    let panel = bounds(&app, "conflict-compare-slot").size.height.0;
+    let document = bounds(&app, "tab-document-slot").origin.y.0;
+    assert!(panel > lines, "the panel holds its header and summary too");
+
+    // The long difference is cut to the same region and says how many lines
+    // it hid; the short ones say nothing extra. Both keep every height.
+    for (key, shown, tail) in [
+        ("j", "Difference 2 of 2", Some("… 4 more lines")),
+        ("k", "Difference 1 of 2", None),
+    ] {
+        app.press_key(key).expect("step the difference");
+        app.wait_for(&format!("text:{shown}"))
+            .expect("the stepped difference");
+        app.settle();
+        if let Some(tail) = tail {
+            assert!(
+                app.shows(tail),
+                "the hidden lines are counted: {:?}",
+                app.screen().texts()
+            );
+        }
+        assert_eq!(
+            bounds(&app, "conflict-compare-lines").size.height.0,
+            lines,
+            "the diff region keeps its height after `{key}`"
+        );
+        assert_eq!(
+            bounds(&app, "conflict-compare-slot").size.height.0,
+            panel,
+            "the panel keeps its height after `{key}`"
+        );
+        assert_eq!(
+            bounds(&app, "tab-document-slot").origin.y.0,
+            document,
+            "the document stays put after `{key}`"
+        );
+    }
+}

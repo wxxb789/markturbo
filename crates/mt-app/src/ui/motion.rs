@@ -41,6 +41,11 @@ pub const HEAT_WATCH_MS: u64 = 250;
 pub const OUTBOUND_DECAY_MS: f32 = 250.0;
 /// A local action's hover ink step (never warmth).
 pub const HOVER_MS: f32 = 100.0;
+/// The WebView's "Preparing preview…" delay: a navigation that finishes
+/// sooner never says it loaded, so a fast keystroke repaint says nothing.
+pub const LOAD_LABEL_DELAY_MS: u64 = 100;
+/// How often the CJK companion font's download line reports its progress.
+pub const PROGRESS_TICK_MS: u64 = 150;
 const EASE_OUT_POINTS: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
 pub const EASE_OUT: Easing = {
     let (x1, y1, x2, y2) = EASE_OUT_POINTS;
