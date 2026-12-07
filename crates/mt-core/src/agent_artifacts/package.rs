@@ -1150,6 +1150,164 @@ Read [the guide](references/guide.md),
         }
     }
 
+    /// Build the macOS temp-root shape on every platform: the package lives at
+    /// `real-base/real/skill`, the base is reached as `lexical-base`, and the
+    /// package is opened through `lexical-base/alias/skill`. A caller can
+    /// therefore name the package as `lexical-base/real/skill`, which combines
+    /// the lexical ancestor prefix with the real directory tail and matches
+    /// neither root spelling stored in the origin.
+    #[cfg(any(unix, windows))]
+    struct AliasedSkillPackage {
+        _directory: tempfile::TempDir,
+        real_root: std::path::PathBuf,
+        aliased_root: std::path::PathBuf,
+        loaded_root: std::path::PathBuf,
+        frozen: FrozenSkillPackage,
+    }
+
+    /// A directory link the platform lets an unprivileged test create: a
+    /// symbolic link on Unix, a junction on Windows.
+    #[cfg(any(unix, windows))]
+    fn link_test_directory(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let target: std::path::PathBuf = target.components().collect();
+            let link: std::path::PathBuf = link.components().collect();
+            let output = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(&target)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "junction creation failed: {:?}",
+                output.status
+            );
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    fn frozen_skill_package_under_an_aliased_temp_root() -> AliasedSkillPackage {
+        let directory = tempfile::tempdir().unwrap();
+        let real_base = directory.path().join("real-base");
+        let lexical_base = directory.path().join("lexical-base");
+        let real_root = real_base.join("real").join("skill");
+        fs::create_dir_all(&real_root).unwrap();
+        fs::write(real_root.join("SKILL.md"), "entrypoint").unwrap();
+        fs::write(real_root.join("guide.md"), "guide\n").unwrap();
+        link_test_directory(&real_base.join("real"), &real_base.join("alias"));
+        link_test_directory(&real_base, &lexical_base);
+
+        let loaded_root = lexical_base.join("alias").join("skill");
+        let entrypoint = loaded_root.join("SKILL.md");
+        let loaded = document_io::load(&entrypoint).unwrap();
+        let frozen = build_skill_request_with_origin(
+            &entrypoint,
+            &loaded.text,
+            false,
+            loaded.skill_origin(),
+        )
+        .unwrap()
+        .into_parts()
+        .1
+        .unwrap();
+        AliasedSkillPackage {
+            _directory: directory,
+            real_root,
+            aliased_root: lexical_base.join("real").join("skill"),
+            loaded_root,
+            frozen,
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn frozen_reads_accept_the_real_tail_under_an_aliased_temp_root() {
+        let package = frozen_skill_package_under_an_aliased_temp_root();
+
+        for root in [
+            &package.loaded_root,
+            &package.aliased_root,
+            &package.real_root,
+        ] {
+            let candidate = root.join("guide.md");
+            assert_eq!(
+                package.frozen.read_frozen_path(&candidate).as_deref(),
+                Some(b"guide\n".as_slice()),
+                "{}",
+                candidate.display()
+            );
+            assert!(
+                package
+                    .frozen
+                    .load_frozen_supporting_file(&candidate)
+                    .is_some(),
+                "{}",
+                candidate.display()
+            );
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn frozen_reads_refuse_links_inside_a_root_spelled_through_an_ancestor_alias() {
+        let package = frozen_skill_package_under_an_aliased_temp_root();
+        link_test_directory(&package.real_root, &package.real_root.join("self"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("guide.md", package.real_root.join("linked-guide.md"))
+                .unwrap();
+        }
+        #[cfg(unix)]
+        let candidates = [
+            package.aliased_root.join("self").join("guide.md"),
+            package.aliased_root.join("linked-guide.md"),
+        ];
+        #[cfg(windows)]
+        let candidates = [package.aliased_root.join("self").join("guide.md")];
+
+        for candidate in candidates {
+            assert!(
+                package.frozen.read_frozen_path(&candidate).is_none(),
+                "{} must not resolve through a link inside the root",
+                candidate.display()
+            );
+            assert!(
+                package
+                    .frozen
+                    .load_frozen_supporting_file(&candidate)
+                    .is_none(),
+                "{}",
+                candidate.display()
+            );
+        }
+
+        // The frozen inventory entry keeps the name and the object identity, so
+        // only the no-follow open of the tail can refuse it.
+        let same_object = package._directory.path().join("same-object.md");
+        fs::hard_link(package.real_root.join("guide.md"), &same_object).unwrap();
+        fs::remove_file(package.real_root.join("guide.md")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&same_object, package.real_root.join("guide.md")).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(&same_object, package.real_root.join("guide.md"))
+            .is_err()
+        {
+            eprintln!("skipping frozen leaf-link fixture: no symlink privilege");
+            return;
+        }
+        let leaf = package.aliased_root.join("guide.md");
+        assert!(
+            package.frozen.read_frozen_path(&leaf).is_none(),
+            "{} must not be read through a replaced leaf",
+            leaf.display()
+        );
+        assert!(package.frozen.load_frozen_supporting_file(&leaf).is_none());
+    }
+
     #[cfg(any(unix, windows))]
     #[test]
     fn ancestor_retarget_during_revalidation_never_inventories_the_alternate_tree() {

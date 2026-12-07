@@ -32,7 +32,8 @@ deferred in [TODO](TODO.md).
 The pull-request workflow has a dedicated `macos-15` arm64 job, skipped for a
 documentation-only pull request. It builds the locked `mt-app` release
 executable, verifies the Mach-O arm64 slice, and runs the headless `mt-core`
-suite (`cargo test --locked --profile ci -p mt-core`). The headless `mt-app`
+suite (`cargo nextest run --locked --cargo-profile ci -p mt-core --features
+model-transport,test-support`). The headless `mt-app`
 suite runs per pull request on Linux (`check ci`) and Windows
 (`release-tests`), and on macOS in the nightly workflow, which also runs the
 release-profile `mt-app` suite on Windows. The old GPUI startup-trace launch

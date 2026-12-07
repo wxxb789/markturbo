@@ -66,7 +66,7 @@ runs the Rust checks that its draft pushes skipped.
 | clippy (Linux) | code changes, not a draft | `cargo clippy --profile ci --workspace --all-targets --locked` |
 | mt-core tests (Linux) | code changes, not a draft | `cargo test --profile ci -p mt-core --features model-transport,test-support --locked` |
 | mt-app tests (Linux) | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite` |
-| macOS arm64 compatibility | Rust changes, not a draft | `cargo build --release --locked -p mt-app --bin markturbo`, then `lipo -archs target/release/markturbo` must list arm64 |
+| macOS arm64 compatibility | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci --no-fail-fast -p mt-core --features model-transport,test-support`, `cargo build --release --locked -p mt-app --bin markturbo`, then `lipo -archs target/release/markturbo` must list arm64 |
 | release-tests (windows-2022) | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci -p mt-core --features model-transport,test-support` and `cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite` |
 
 The app suites run under `cargo nextest`, which gives every test its own
@@ -98,16 +98,18 @@ invalidated the build fingerprint and produced no comparable measurement.
 
 Each platform owns one tier: Ubuntu the authoritative Rust gate, Windows the
 app/UI headless suite on the public-quality platform, and macOS the arm64 release
-artifact. macOS behavior runs in the nightly instead of per pull request: a
-per-pull-request `cargo test -p mt-core` on that runner reported eight
-`document::io::tests::skill_save_*` concurrent-save failures in both feature
-configurations (runs 43630038928 and 43631880761). macOS 15's `linkat`
-rejected `AT_SYMLINK_NOFOLLOW_ANY` before the save's concurrency checks; the
-runner's macOS version, not the test invocation, was the difference, and #42
-(commit `950bf6b`) fixed it. The per-pull-request job keeps only the evidence
-its name claims. The combinations that used to repeat on every platform run
-once a day in `.github/workflows/nightly.yml` (`check ci` on `ubuntu-24.04`,
-the workspace suites under `cargo nextest` and
+artifact plus the `mt-core` suite. That suite is per pull request again because
+macOS path aliasing (`/var` for `/private/var`) is not observable on Linux, so a
+Nightly-only `mt-core` regression never failed a pull request. It uses the
+nightly's `cargo nextest` invocation. The former per-pull-request
+`cargo test -p mt-core` run had reported eight `document::io::tests::skill_save_*`
+concurrent-save failures in both feature configurations (runs 43630038928 and
+43631880761); macOS 15's `linkat` rejected `AT_SYMLINK_NOFOLLOW_ANY` before the
+save's concurrency checks, the runner's macOS version was the difference rather
+than the invocation, and #42 (commit `950bf6b`) fixed it. The macOS app suites
+still run only in the nightly. The combinations that used to repeat on every
+platform run once a day in `.github/workflows/nightly.yml` (`check ci` on
+`ubuntu-24.04`, the workspace suites under `cargo nextest` and
 `cargo nextest run --locked --cargo-profile release -p mt-app --lib --test
 suite` on `macos-15` and `windows-2022`);
 the scheduled run is a non-blocking safety net and never gates a merge. It is
