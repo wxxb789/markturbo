@@ -1,7 +1,50 @@
 //! The external-change banner, its comparison and its editor decorations.
 
-use super::*;
-use crate::ui::settings;
+use std::{cell::Cell, rc::Rc};
+
+use mt_core::{
+    settings::Language,
+    text_diff::{Marked, differences, differing_lines, marked_lines, split_lines, word_marks},
+};
+use nsh_base::editor::{EditorDecoration, EditorPosition, EditorRange};
+use nsh_core::{
+    DecorationStyle, PropertyValue, StyleKey, TextDecoration,
+    element::{KeyOptions, Style, on_key_with},
+    keymap::When,
+    prelude::*,
+};
+
+use super::{S, banner_rule, s};
+use crate::{
+    i18n::{self, Key},
+    state::{AppState, Tab},
+    ui::{
+        prims, room, settings, shell,
+        tokens::{self, HAIRLINE, SPACE_2, SPACE_3, SPACE_4},
+    },
+};
+
+/// Whether the active tab's file is gone from disk: no disk version is left to
+/// compare with or take.
+fn disk_missing(state: &AppState) -> bool {
+    state.active_tab().is_some_and(|tab| tab.disk_missing.get())
+}
+
+/// 'Difference 2 of 5', one-based for the reader.
+fn difference_text(index: usize, total: usize, language: Language) -> String {
+    match language {
+        Language::English => format!("Difference {index} of {total}"),
+        Language::Chinese => format!("第 {index} 个差异，共 {total} 个"),
+    }
+}
+
+/// '… 4 more lines' under a region the panel had to cut.
+fn more_lines_text(hidden: usize, language: Language) -> String {
+    match language {
+        Language::English => format!("… {hidden} more lines"),
+        Language::Chinese => format!("…… 另有 {hidden} 行"),
+    }
+}
 
 /// How many lines of a disk difference the comparison shows before it
 /// summarises the rest.
@@ -43,8 +86,6 @@ fn write<T: Clone + PartialEq + 'static>(signal: Signal<T>, value: T) {
         signal.set(value);
     }
 }
-
-// ─── recovery ─────────────────────────────────────────────────────────────
 
 /// Whether the active document differs from what is on disk.
 pub fn has_conflict(state: &AppState) -> bool {
@@ -606,8 +647,6 @@ fn conflict_line_style() -> Style {
         )
 }
 
-// ─── guard ────────────────────────────────────────────────────────────────
-
 fn bind_compare_keys(state: &AppState) {
     for (key, delta) in [("j", 1isize), ("k", -1isize)] {
         let state = state.clone();
@@ -633,5 +672,3 @@ fn bind_compare_keys(state: &AppState) {
         },
     );
 }
-
-// ─── copy ─────────────────────────────────────────────────────────────────
