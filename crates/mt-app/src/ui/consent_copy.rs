@@ -1,6 +1,6 @@
 //! The card's copy: every string and key the consent card shows.
 
-use super::*;
+use mt_core::settings::Language;
 
 /// The card's own strings. A missing translation is a compile error, as in
 /// `i18n.rs`.
