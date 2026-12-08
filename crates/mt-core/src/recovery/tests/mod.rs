@@ -9,12 +9,15 @@ use super::*;
 
 // The items the production split moved behind a private child module. The
 // tests used to see them through the single `recovery` module.
+use crate::document::io::LoadedFile;
 use crate::recovery::codec::{DiskFileStamp, DiskRevisionAnswer, DiskRevisionAnswerState};
+use crate::recovery::retirement::{RetirementMarker, is_retired_path};
 #[cfg(windows)]
 use crate::recovery::root::{
     is_local_recovery_drive_type, nearest_existing_production_ancestor,
     production_root_path_exists, production_volume_root,
 };
+use crate::recovery::transaction::recovery_filename;
 use crate::recovery::waves::{recovery_worker_limit, recovery_worker_limit_for};
 
 const TEST_SYNC_DEADLOCK_GUARD: Duration = Duration::from_secs(5);
@@ -428,6 +431,7 @@ fn write_record_at(store: &RecoveryStore, checkpoint: &RecoveryCheckpoint, at: S
 }
 
 mod batch;
+mod cancellation;
 mod dpapi;
 mod eviction;
 mod identity;
