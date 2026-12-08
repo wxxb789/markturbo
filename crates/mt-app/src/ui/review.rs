@@ -9,21 +9,8 @@
 //! emitter heat handles across rebuilds; `glow` draws the matching column
 //! highlights.
 
-use std::time::Duration;
-
-use mt_core::{
-    model::{EndpointIdentity, Provider},
-    review::{ArtifactLens, ClarificationPriority, provider::REVIEW_REQUEST_TIMEOUT},
-    settings::Language,
-};
-
-use nsh_base::input;
-use nsh_core::{
-    Color, EllipsizeMode,
-    element::{AdaptiveColor, KeyOptions},
-    keymap::When,
-    prelude::*,
-};
+use mt_core::{review::ArtifactLens, settings::Language};
+use nsh_core::{EllipsizeMode, element::AdaptiveColor, prelude::*};
 
 use crate::{
     i18n::{self, Key},
@@ -264,17 +251,18 @@ fn intent(
         .child(prims::rest(s(S::Understood, language)))
         .child(voice(goal, &emitters.goal, language, stale));
     if !sections.is_empty() {
-        let mut disclosure = view()
-            .flex_col()
-            .items_start()
-            .gap(px(SPACE_2))
-            .child(prims::quiet_action(
-                "review-all-fields",
-                s(S::AllFields, language),
-                move || {
-                    toggle.update(|session| session.all_fields = !session.all_fields);
-                },
-            ));
+        let mut disclosure =
+            view()
+                .flex_col()
+                .items_start()
+                .gap(px(SPACE_2))
+                .child(prims::quiet_action(
+                    "review-all-fields",
+                    s(S::AllFields, language),
+                    move || {
+                        toggle.update(|session| session.all_fields = !session.all_fields);
+                    },
+                ));
         if session.get().all_fields {
             disclosure = disclosure.child(
                 // Cap scroll height so the active question and footer remain visible.
@@ -368,111 +356,11 @@ fn docked(
     Some(block.into_element())
 }
 
-/// The questions: the one to answer HOT with its `Why it matters:` and its
-/// answer field, the others as single ember lines.
-fn questions(
-    state: AppState,
-    language: Language,
-    session: Signal<Session>,
-    review: &ReviewView,
-    order: &[usize],
-    emitters: &Emitters,
-    stale: bool,
-) -> Option<AnyElement> {
-    if review.questions_detail.is_empty() {
-        return None;
-    }
-    let session_now = session.get();
-    let current = current_question(&session_now, order);
-    let mut block = view()
-        .test_id("review-questions")
-        .w_full()
-        .flex_col()
-        .gap(px(SPACE_3));
-    if let Some(index) = current
-        && let Some(question) = review.questions_detail.get(index).cloned()
-    {
-        let heat = question_heat(emitters, order, index);
-        block = block.child(current_question_block(
-            state, language, session, order, question, index, &heat, stale,
-        ));
-    }
-    let others: Vec<usize> = order
-        .iter()
-        .copied()
-        .filter(|index| Some(*index) != current)
-        .collect();
-    if !others.is_empty() {
-        block = block.child(
-            view()
-                .flex_col()
-                .gap(px(SPACE_2))
-                .children(others.into_iter().map(|index| {
-                    let question = review.questions_detail.get(index);
-                    let heat = question_heat(emitters, order, index);
-                    let answered = session_now.answered.contains(&index);
-                    let skipped = session_now.skipped.contains(&index);
-                    let text = question
-                        .map(|question| question.question.clone())
-                        .unwrap_or_default();
-                    let priority = question
-                        .map(|question| priority_label(question.priority, language))
-                        .unwrap_or_default();
-                    let row = view()
-                        .test_id("review-question-line")
-                        .w_full()
-                        .child(cooled_row(
-                            &text, priority, &heat, language, stale, answered, skipped,
-                        ));
-                    if stale {
-                        return row.into_element();
-                    }
-                    let reopen = {
-                        let order = order.to_vec();
-                        move || reopen_question(session, &order, index)
-                    };
-                    // A pressable wrapper would add an unnamed UIA button.
-                    prims::press_feedback(
-                        row.role(AccessibilityRole::Button)
-                            .optional_label(Some(SharedString::from(text)))
-                            .cursor_pointer()
-                            .focus_visible(|style| style.text_color(|| tokens::palette().ink))
-                            .on_press(reopen),
-                    )
-                    .into_element()
-                })),
-        );
-    }
-    Some(block.into_element())
-}
-
-/// The question to answer: its priority, its words, `Why it matters:` and
-/// the answer field with `Answer` and `Skip`.
-#[allow(clippy::too_many_arguments)]
-fn current_question_block(
-    state: AppState,
-    language: Language,
-    session: Signal<Session>,
-    order: &[usize],
-    question: ReviewQuestionView,
-    index: usize,
-    heat: &Heat,
-    stale: bool,
-) -> impl IntoElement + use<> {
-    let answer = state
-        .revision_questions
-        .get()
-        .get(index)
-        .map(|question| question.answer);
-    let submit = {
-        let state = state.clone();
-        let order = order.to_vec();
-        move || answer_question(state.clone(), session, &order, index)
-    };
-    let skip = {
-        let state = state.clone();
-        let order = order.to_vec();
-        move || skip_question(state.clone(), session, &order, index)
+fn heat_colors(stale: bool) -> (AdaptiveColor, AdaptiveColor, AdaptiveColor) {
+    let cold = if stale {
+        tokens::adaptive_color(|palette| palette.afterimage_ink)
+    } else {
+        tokens::adaptive_color(|palette| palette.ink)
     };
     (
         cold,

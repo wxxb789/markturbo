@@ -208,4 +208,3 @@ pub(super) fn lens_label(lens: ArtifactLens, language: Language) -> &'static str
         ArtifactLens::AgentSkill => i18n::t(language, Key::ReviewLensAgentSkill),
     }
 }
-
