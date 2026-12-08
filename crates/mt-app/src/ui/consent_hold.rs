@@ -1,6 +1,26 @@
 //! The send hold's charge, cooling and filament glow.
 
-use super::*;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use mt_core::settings::Language;
+use nsh_core::{element::AnimatedValue, prelude::*};
+
+use super::consent_copy::S;
+use super::manifest::bytes_label;
+use super::{ConsentKind, KeyRole, cancel, role_of};
+use crate::{
+    state::{AppState, OutboundConsent},
+    ui::{motion, tokens},
+};
+
+/// The filament's colour: the ramp's three stops, interpolated by the charge.
+pub(super) trait FilamentGlow {
+    fn filament_glow(&self) -> AnimatedNode;
+}
 
 /// What the hold control's label says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,7 +36,7 @@ pub(super) enum HoldLabel {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HoldPath {
+enum HoldPath {
     Pointer,
     CtrlEnter,
     SendEnter,
@@ -30,13 +50,13 @@ impl HoldPath {
 }
 
 /// The charge after holding for `ms` from `charge`.
-pub(super) fn charged(charge: f32, ms: f32) -> f32 {
+fn charged(charge: f32, ms: f32) -> f32 {
     (charge + ms / motion::FILAMENT_CHARGE_MS).min(1.0)
 }
 
 /// The charge after `ms` with the press ended: the spec's decay to dull, tau
 /// 250ms.
-pub(super) fn cooled(charge: f32, ms: f32) -> f32 {
+fn cooled(charge: f32, ms: f32) -> f32 {
     charge * (-ms / motion::FILAMENT_RELEASE_TAU_MS).exp()
 }
 
@@ -52,49 +72,39 @@ fn elapsed_ms(at: Instant) -> f32 {
 /// How many of reduced motion's three steps a charge has reached: 0 before the
 /// first third, 1 and 2 in the middle, and never 3 (the charge completing is
 /// the third step, drawn as `Sending`).
-pub(super) fn reduced_step(charge: f32) -> u8 {
+fn reduced_step(charge: f32) -> u8 {
     let reached = (charge * 3.0).floor();
     reached.clamp(0.0, 2.0) as u8
+}
+
+#[cfg(test)]
+pub(super) fn charged_for_test(charge: f32, ms: f32) -> f32 {
+    charged(charge, ms)
+}
+
+#[cfg(test)]
+pub(super) fn reduced_step_for_test(charge: f32) -> u8 {
+    reduced_step(charge)
 }
 
 /// One hold: the filament's charge, the timers that decide when the charge is
 /// full or a key was let go, and the single send it authorizes.
 #[derive(Clone)]
 pub(super) struct Hold {
-    pub(super) state: AppState,
-    pub(super) kind: ConsentKind,
-    pub(super) language: Language,
-    /// The card's content total, as the status a completed hold leaves
-    /// reports it (`Sent · N B`).
-    pub(super) total: Rc<Cell<u64>>,
-    /// The manifest the charge belongs to: a scope switch replaces it, and
-    /// [`Hold::rebuild`] starts the hold over for the new bytes.
-    pub(super) manifest: Rc<RefCell<Option<OutboundConsent>>>,
-    /// Whether the hold control has the keyboard focus: only there do `Enter`
-    /// and `Space` charge it.
-    pub(super) focused: Rc<Cell<bool>>,
-    /// What the control's label reads.
-    pub(super) label: Signal<HoldLabel>,
-    /// The charge, 0..1, as the filament draws it.
-    pub(super) heat: AnimatedValue,
-    /// The charge in progress: when it began on the engine's clock. The
-    /// charge itself is always the same: a press that follows a release
-    /// starts from zero, and nothing resumes it.
-    pub(super) charging: Rc<Cell<Option<Instant>>>,
-    /// Where an early release left the charge, and when: the decay reads it.
-    pub(super) released: Rc<Cell<Option<(f32, Instant)>>>,
-    /// The input that owns the charge in progress: the pointer, `Ctrl+Enter`,
-    /// or `Enter`/`Space` on the focused Send control. A press through
-    /// another path (or a fresh press on the same one) cancels it.
-    pub(super) path: Rc<Cell<Option<HoldPath>>>,
-    /// The timer that completes the charge in progress.
-    pub(super) completion: Rc<RefCell<Option<Spawned<()>>>>,
-    /// The reduced-motion steps of a charge in progress.
-    pub(super) steps: Rc<RefCell<Vec<Spawned<()>>>>,
-    /// The timer that ends the 'Nothing was sent.' notice.
-    pub(super) notice: Rc<RefCell<Option<Spawned<()>>>>,
-    /// The send fired: this consent is spent.
-    pub(super) spent: Rc<Cell<bool>>,
+    state: AppState,
+    kind: ConsentKind,
+    language: Language,
+    total: Rc<Cell<u64>>,
+    manifest: Rc<RefCell<Option<OutboundConsent>>>,
+    focused: Rc<Cell<bool>>,
+    label: Signal<HoldLabel>,
+    heat: AnimatedValue,
+    charging: Rc<Cell<Option<Instant>>>,
+    path: Rc<Cell<Option<HoldPath>>>,
+    completion: Rc<RefCell<Option<Spawned<()>>>>,
+    steps: Rc<RefCell<Vec<Spawned<()>>>>,
+    notice: Rc<RefCell<Option<Spawned<()>>>>,
+    spent: Rc<Cell<bool>>,
 }
 
 impl Hold {
@@ -109,12 +119,31 @@ impl Hold {
             label: signal(HoldLabel::Idle),
             heat: animated_value(0.0),
             charging: Rc::new(Cell::new(None)),
-            released: Rc::new(Cell::new(None)),
             path: Rc::new(Cell::new(None)),
             completion: Rc::new(RefCell::new(None)),
             steps: Rc::new(RefCell::new(Vec::new())),
             notice: Rc::new(RefCell::new(None)),
             spent: Rc::new(Cell::new(false)),
+        }
+    }
+
+    pub(super) fn state(&self) -> AppState {
+        self.state.clone()
+    }
+
+    pub(super) fn label(&self) -> Signal<HoldLabel> {
+        self.label
+    }
+
+    pub(super) fn heat(&self) -> AnimatedValue {
+        self.heat
+    }
+
+    /// Track focus on the Send control; blurring Send always releases an active hold.
+    pub(super) fn set_send_focused(&self, focused: bool) {
+        self.focused.set(focused);
+        if !focused {
+            self.release();
         }
     }
 
@@ -134,7 +163,6 @@ impl Hold {
         self.cancel_completion();
         self.cancel_steps();
         self.charging.set(None);
-        self.released.set(None);
         self.heat.stop();
         self.focused.set(false);
         self.path.set(None);
@@ -162,38 +190,29 @@ impl Hold {
         if self.spent.get() {
             return;
         }
-        self.end_notice();
         self.begin(HoldPath::Pointer);
     }
 
     /// Starts a charge from zero for `path` and schedules the completion a
     /// full [`motion::FILAMENT_CHARGE_MS`] later. A charge already in flight
     /// ends with this call: a fresh press always starts over.
-    pub(super) fn begin(&self, path: HoldPath) {
+    fn begin(&self, path: HoldPath) {
         self.end_notice();
         self.cancel_completion();
         self.cancel_steps();
         self.path.set(Some(path));
         self.charging.set(Some(nsh_core::time::now()));
-        self.released.set(None);
         self.heat.stop();
         let hold = self.clone();
         let slot = self.completion.clone();
         if motion::reduced_motion() {
             // Reduced motion: the same charge, drawn in three discrete steps.
             self.press_reduced(0.0);
-            *slot.borrow_mut() = Some(set_timeout(
-                Duration::from_millis(motion::FILAMENT_CHARGE_MS as u64),
-                move || {
-                    hold.completion.borrow_mut().take();
-                    hold.complete();
-                },
-            ));
-            return;
+        } else {
+            self.label.try_set(HoldLabel::Holding);
+            self.heat
+                .timing_with(1.0, Timing::new(motion::FILAMENT_CHARGE_MS, motion::LINEAR));
         }
-        self.label.try_set(HoldLabel::Holding);
-        self.heat
-            .timing_with(1.0, Timing::new(motion::FILAMENT_CHARGE_MS, motion::LINEAR));
         *slot.borrow_mut() = Some(set_timeout(
             Duration::from_millis(motion::FILAMENT_CHARGE_MS as u64),
             move || {
@@ -207,7 +226,7 @@ impl Hold {
     /// thirds (labelled `1/3`, `2/3`), and [`Hold::complete`] reads `Sending`.
     /// The charge itself is the same, so the hold length and every
     /// authorization are unchanged.
-    pub(super) fn press_reduced(&self, value: f32) {
+    fn press_reduced(&self, value: f32) {
         self.cancel_steps();
         let third = motion::FILAMENT_CHARGE_MS / 3.0;
         let elapsed = value * motion::FILAMENT_CHARGE_MS;
@@ -228,7 +247,7 @@ impl Hold {
 
     /// One reduced-motion step: the filament jumps to its third and the label
     /// says where the hold is.
-    pub(super) fn step_to(&self, step: u8) {
+    fn step_to(&self, step: u8) {
         if self.spent.get() || self.charging.get().is_none() {
             return;
         }
@@ -252,7 +271,6 @@ impl Hold {
             return;
         };
         let value = charged(0.0, elapsed_ms(at));
-        self.released.set(Some((value, nsh_core::time::now())));
         self.cancel_completion();
         self.cancel_steps();
         self.cool(value);
@@ -278,7 +296,6 @@ impl Hold {
         }
         self.path.set(None);
         self.charging.set(None);
-        self.released.set(None);
         self.cancel_completion();
         self.cancel_steps();
         self.end_notice();
@@ -347,14 +364,13 @@ impl Hold {
     /// The charge is full: authorize exactly once. The focused card heard
     /// every transition that could have ended the hold; nothing else is
     /// queried.
-    pub(super) fn complete(&self) {
+    fn complete(&self) {
         if self.spent.get() {
             return;
         }
         self.spent.set(true);
         self.path.set(None);
         self.charging.set(None);
-        self.released.set(None);
         self.cancel_completion();
         self.cancel_steps();
         self.end_notice();
@@ -369,7 +385,7 @@ impl Hold {
             crate::state::StatusSurface::Review,
             crate::state::StatusKind::Success,
             format!("{} · ", S::Sent.text(self.language)),
-            sent_bytes(self.language, self.total.get()),
+            bytes_label(self.total.get()),
         );
         if self.kind == ConsentKind::Revision {
             self.state.send_revision();
@@ -383,7 +399,7 @@ impl Hold {
     /// The drawn cooling of a released filament: the same exponential, sampled
     /// into one keyframe track from where the release left it, and one 100ms
     /// crossfade under reduced motion.
-    pub(super) fn cool(&self, from: f32) {
+    fn cool(&self, from: f32) {
         self.heat.stop();
         if motion::reduced_motion() {
             self.heat
@@ -401,19 +417,19 @@ impl Hold {
         self.heat.keyframes(frames, timing);
     }
 
-    pub(super) fn cancel_completion(&self) {
+    fn cancel_completion(&self) {
         if let Some(task) = self.completion.borrow_mut().take() {
             task.cancel();
         }
     }
 
-    pub(super) fn cancel_steps(&self) {
+    fn cancel_steps(&self) {
         for task in self.steps.borrow_mut().drain(..) {
             task.cancel();
         }
     }
 
-    pub(super) fn end_notice(&self) {
+    fn end_notice(&self) {
         if let Some(task) = self.notice.borrow_mut().take() {
             task.cancel();
         }
@@ -433,5 +449,3 @@ impl FilamentGlow for AnimatedValue {
         self.interpolate_colors(&[0.0, 0.5, 1.0], &ramp)
     }
 }
-
-// ─── copy ─────────────────────────────────────────────────────────────────
