@@ -10,22 +10,8 @@
 
 use std::path::PathBuf;
 
-use mt_core::{
-    Severity,
-    agent_artifacts::{
-        context::{ResolutionStatus, ResolvedContext, SourceOccurrence},
-        instruction::Instruction,
-        skill::Origin,
-    },
-    settings::Language,
-};
-use nsh_base::{button, checkbox};
-use nsh_core::{
-    Color,
-    element::{AdaptiveColor, AnimatedNode, AnimatedValue, animated_value},
-    keymap::When,
-    prelude::*,
-};
+use mt_core::{Severity, agent_artifacts::context::ResolutionStatus, settings::Language};
+use nsh_core::{keymap::When, prelude::*};
 
 use crate::{
     i18n::{self, Key},
