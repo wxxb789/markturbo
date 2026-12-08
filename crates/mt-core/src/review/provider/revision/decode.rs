@@ -19,6 +19,8 @@ use super::super::{
     REVISION_MAX_ANSWER_BYTES, REVISION_SCHEMA_VERSION, RevisionAnswers, RevisionError,
     RevisionQuestionCoverage, RevisionQuestionCoverageStatus,
 };
+#[cfg(any(test, feature = "test-support"))]
+use super::super::{REVISION_PROMPT_VERSION, ReviewMetadata};
 
 /// A validated, offline-friendly capture of one Revision response.
 ///

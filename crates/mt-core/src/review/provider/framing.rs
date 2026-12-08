@@ -13,6 +13,8 @@ use sha2::{Digest as _, Sha256};
 use crate::agent_artifacts::context::{
     ContextContent, ContextInput, ContextProfile, ResolutionStatus, SelectedContext, SelectedSource,
 };
+#[cfg(any(test, feature = "model-transport"))]
+use crate::model::AgentSkillProviderRequest;
 use crate::model::{
     AgentSkillContentKind, AgentSkillOmission, AgentSkillRequest, AgentSkillRequestEntry,
     OutboundScope,
