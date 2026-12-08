@@ -444,7 +444,7 @@ the app only where the behaviour itself needs a restart.
 
 All four harnesses write one evidence schema (`native/evidence.py`,
 `schema_version` 4) to `target/native-acceptance/goal-NN-native-acceptance.json`
-by default; `revision_evaluation.py` binds only that version. Every earlier
+by default; `revision_evaluation/` binds only that version. Every earlier
 file, including the GPUI-era records under `docs/evidence/`, is rejected.
 
 The former known gaps are fixed in the merged UI and are now expected by the

@@ -71,7 +71,7 @@ The final 16-case audit, focused debug suite, recovery-root checks, Case 10
 exact release tests, current release suite, near-capacity recovery-store run,
 and current hash-bound native JSON cover the Goal 02 lifecycle, stale-result,
 filesystem-conflict, recovery, retirement, scheduler, source-scanning, and
-required destructive workflows. `probe.py windows` remains separate from
+required destructive workflows. `mt.py probe windows` remains separate from
 destructive workflow acceptance.
 
 ## Simplification result

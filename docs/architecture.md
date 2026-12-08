@@ -299,9 +299,9 @@ exited. A missing notification fails closed: neither the final artifact scan
 nor isolation removal may infer browser quiescence from parent exit alone.
 
 Other large Python sources keep separate owners: `evaluation.py` records Goal 06
-owner judgments; `revision_evaluation.py` binds Goal 07 registry, machine and
-native receipts to owner judgments; `goal04.py` owns build/evidence policy; and
-`probe.py` owns Windows measurement and process observations. Their output
+owner judgments; `revision_evaluation/` binds Goal 07 registry, machine and
+native receipts to owner judgments; `goal04/` owns build/evidence policy; and
+`probe/` owns Windows measurement and process observations. Their output
 contracts and failure paths differ. Reused A-B-B-A scheduling and paired
 comparison arithmetic live in `metrics.py`; callers retain their averaging,
 validation and error contracts. A second Goal 04 forwarding scheduler is
