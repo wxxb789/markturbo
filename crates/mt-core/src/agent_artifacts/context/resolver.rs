@@ -291,9 +291,7 @@ fn resolve_project_instructions(
     }
 }
 
-pub(super) fn project_instruction_candidates(
-    fallback_filenames: &[String],
-) -> Vec<(String, InclusionRule)> {
+fn project_instruction_candidates(fallback_filenames: &[String]) -> Vec<(String, InclusionRule)> {
     let mut names = vec![
         (
             "AGENTS.override.md".to_string(),

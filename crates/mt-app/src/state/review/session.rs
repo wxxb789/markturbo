@@ -233,7 +233,7 @@ impl AppState {
     }
 
     /// Put `session`'s Review state on screen (a tab switch).
-    pub(in super::super) fn show_review(&self, session: &tabs::TabSession) {
+    fn show_review(&self, session: &tabs::TabSession) {
         self.review_view.set(session.view.clone());
         *self.review_binding.borrow_mut() = session.binding;
         self.review_unavailable.set(session.unavailable);
@@ -281,7 +281,7 @@ impl AppState {
 
     /// Clear `tab_id`'s Review-unavailable state; the shown signal only when
     /// that tab is the one on screen.
-    pub(in super::super) fn clear_review_unavailable_for(&self, tab_id: u64) {
+    pub(super) fn clear_review_unavailable_for(&self, tab_id: u64) {
         self.update_tab_session(tab_id, |session| session.unavailable = None);
         if self.active_id_untracked() == Some(tab_id) {
             self.review_unavailable.set(None);

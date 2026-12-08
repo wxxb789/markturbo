@@ -11,8 +11,9 @@ pub(in super::super) fn package_path(
     root: &Path,
     relative_path: &str,
 ) -> Result<PathBuf, ReviewRequestBuildError> {
+    validate_skill_relative_path(relative_path)?;
     let mut path = root.to_path_buf();
-    for component in validated_skill_relative_components(relative_path)? {
+    for component in relative_path.split('/') {
         path.push(component);
     }
     Ok(path)
@@ -37,24 +38,31 @@ pub(in super::super) fn navigation_path(
     Ok(lexical)
 }
 
+pub(super) fn validate_skill_relative_path(
+    relative_path: &str,
+) -> Result<(), ReviewRequestBuildError> {
+    if relative_path.is_empty() {
+        return Err(ReviewRequestBuildError::AgentSkillPathIsNotUtf8);
+    }
+    for component in relative_path.split('/') {
+        if component.is_empty() || matches!(component, "." | "..") {
+            return Err(ReviewRequestBuildError::AgentSkillPathIsNotUtf8);
+        }
+        // Backslash is a legal Unix filename byte, but the package contract
+        // normalizes separators to `/`; accepting it would reopen another path.
+        #[cfg(unix)]
+        if component.contains('\\') {
+            return Err(ReviewRequestBuildError::AgentSkillPathIsNotUtf8);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validated_skill_relative_components(
     relative_path: &str,
 ) -> Result<Vec<&str>, ReviewRequestBuildError> {
-    let components = relative_path.split('/').collect::<Vec<_>>();
-    if components.is_empty()
-        || components
-            .iter()
-            .any(|component| component.is_empty() || matches!(*component, "." | ".."))
-    {
-        return Err(ReviewRequestBuildError::AgentSkillPathIsNotUtf8);
-    }
-    // Backslash is a legal Unix filename byte, but the package contract
-    // normalizes separators to `/`; accepting it would reopen another path.
-    #[cfg(unix)]
-    if components.iter().any(|component| component.contains('\\')) {
-        return Err(ReviewRequestBuildError::AgentSkillPathIsNotUtf8);
-    }
-    Ok(components)
+    validate_skill_relative_path(relative_path)?;
+    Ok(relative_path.split('/').collect())
 }
 
 fn normalized_skill_relative_path(
@@ -79,7 +87,7 @@ fn normalized_skill_relative_path(
         return Err(ReviewRequestBuildError::AgentSkillPathIsNotUtf8);
     }
     let normalized = components.join("/");
-    validated_skill_relative_components(&normalized)?;
+    validate_skill_relative_path(&normalized)?;
     Ok(normalized)
 }
 

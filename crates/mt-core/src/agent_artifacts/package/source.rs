@@ -1,8 +1,6 @@
 //! Authenticated Agent Skill inventory acquisition and frozen-source
 //! revalidation against load-time file identities.
 
-#[cfg(windows)]
-use std::fs as std_fs;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -13,10 +11,6 @@ use sha2::{Digest as _, Sha256};
 #[cfg(test)]
 use crate::document::io::SkillOriginRoot;
 use crate::document::io::{self as document_io, FileObjectId, SkillObjectIdentity, SkillOrigin};
-#[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
-use crate::fs_primitives::{
-    DT_DIRECTORY, DT_REGULAR, O_CLOEXEC, O_NOFOLLOW, O_NONBLOCK, name_is_symlink_at, open_at,
-};
 use crate::review::{MAX_SKILL_FILE_BYTES, MAX_SKILL_PACKAGE_BYTES};
 
 use super::ReviewRequestBuildError;
@@ -25,10 +19,11 @@ mod paths;
 mod platform;
 
 pub(super) use paths::{navigation_path, package_path};
-use paths::{normalized_skill_origin_path, validated_skill_relative_components};
-use platform::{SkillDirectoryEntry, open_skill_file, visit_skill_directory_entries};
-#[cfg(windows)]
-use platform::{hold_regular_skill_directory, open_regular_skill_file};
+use paths::{normalized_skill_origin_path, validate_skill_relative_path};
+use platform::{
+    OpenedSkillEntry, SkillDirectoryEntry, open_and_classify_entry, open_skill_file,
+    visit_skill_directory_entries,
+};
 
 pub(super) const MAX_AGENT_SKILL_INVENTORY_ENTRIES: usize = 1_024;
 pub(super) const MAX_AGENT_SKILL_DIRECTORY_DEPTH: usize = 32;
@@ -114,45 +109,12 @@ impl InventoryWalk {
         }
     }
 
-    fn ensure_room(&self) -> Result<(), ReviewRequestBuildError> {
-        let omission_count = if self.allow_dirty_entrypoint {
-            self.omissions
-                .iter()
-                .filter(|omission| omission.path != "SKILL.md")
-                .count()
-        } else {
-            self.omissions.len()
-        };
-        if self.files.len().saturating_add(omission_count) >= MAX_AGENT_SKILL_INVENTORY_ENTRIES {
-            Err(ReviewRequestBuildError::AgentSkillPackageTooLarge {
-                byte_size: u64::MAX,
-            })
-        } else {
-            Ok(())
-        }
-    }
-
-    fn record_directory(&mut self) -> Result<(), ReviewRequestBuildError> {
-        self.visited_directories = self.visited_directories.checked_add(1).ok_or(
-            ReviewRequestBuildError::AgentSkillPackageTooLarge {
-                byte_size: u64::MAX,
-            },
-        )?;
-        if self.visited_directories > MAX_AGENT_SKILL_INVENTORY_ENTRIES {
-            Err(ReviewRequestBuildError::AgentSkillPackageTooLarge {
-                byte_size: u64::MAX,
-            })
-        } else {
-            Ok(())
-        }
-    }
-
     fn push_omission(
         &mut self,
         path: String,
         kind: SkillOmissionKind,
     ) -> Result<(), ReviewRequestBuildError> {
-        self.ensure_room()?;
+        ensure_skill_inventory_room(&self.files, &self.omissions, self.allow_dirty_entrypoint)?;
         self.omissions.push(SkillSourceOmission { path, kind });
         Ok(())
     }
@@ -182,10 +144,8 @@ impl InventoryWalk {
         depth: usize,
         entry: SkillDirectoryEntry,
     ) -> Result<(), ReviewRequestBuildError> {
-        #[cfg(windows)]
-        let _ = directory;
-        let name = entry.name;
-        let file_name = name
+        let file_name = entry
+            .name
             .to_str()
             .ok_or(ReviewRequestBuildError::AgentSkillPathIsNotUtf8)?;
         let relative_path = if relative_directory.is_empty() {
@@ -197,124 +157,75 @@ impl InventoryWalk {
             path.push_str(file_name);
             path
         };
-        validated_skill_relative_components(&relative_path)?;
-
-        #[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
-        if self.allow_dirty_entrypoint
-            && relative_path == "SKILL.md"
-            && entry.kind == Some(DT_DIRECTORY)
-        {
-            return Err(ReviewRequestBuildError::AgentSkillSourceChanged);
-        }
-
-        #[cfg(windows)]
-        {
-            let path = directory_path.join(&name);
-            let metadata = match std_fs::symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error)
-                    if self.allow_dirty_entrypoint
-                        && relative_path == "SKILL.md"
-                        && error.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    return Ok(());
-                }
-                Err(_) => return Err(ReviewRequestBuildError::AgentSkillReadFailed),
-            };
-            if crate::fs_primitives::opened_metadata_is_reparse(&metadata) {
-                self.push_omission(relative_path, SkillOmissionKind::Symlink)?;
-            } else if metadata.is_dir()
-                && self.allow_dirty_entrypoint
-                && relative_path == "SKILL.md"
-            {
-                return Err(ReviewRequestBuildError::AgentSkillSourceChanged);
-            } else if metadata.is_dir() {
-                self.record_directory()?;
-                let child = hold_regular_skill_directory(&path)?;
-                self.collect_directory(&child, &path, &relative_path, depth.saturating_add(1))?;
-                self.held_directories.push(child);
-            } else if metadata.is_file() {
-                if self.allow_dirty_entrypoint && relative_path == "SKILL.md" {
-                    return Ok(());
-                }
-                self.ensure_room()?;
-                let file = open_regular_skill_file(&path)
-                    .map_err(|_| ReviewRequestBuildError::AgentSkillReadFailed)?;
-                if !crate::fs_primitives::opened_metadata_is_regular_file(
-                    &file
-                        .metadata()
-                        .map_err(|_| ReviewRequestBuildError::AgentSkillReadFailed)?,
-                ) {
-                    return Err(ReviewRequestBuildError::AgentSkillSourceChanged);
-                }
+        validate_skill_relative_path(&relative_path)?;
+        let skip_dirty_entrypoint = self.allow_dirty_entrypoint && relative_path == "SKILL.md";
+        let opened = {
+            let files = &self.files;
+            let omissions = &self.omissions;
+            let allow_dirty_entrypoint = self.allow_dirty_entrypoint;
+            let visited_directories = &mut self.visited_directories;
+            open_and_classify_entry(
+                directory,
+                directory_path,
+                entry,
+                skip_dirty_entrypoint,
+                || record_skill_directory(visited_directories),
+                || ensure_skill_inventory_room(files, omissions, allow_dirty_entrypoint),
+            )?
+        };
+        match opened {
+            OpenedSkillEntry::SkipDirtyEntrypoint => {}
+            OpenedSkillEntry::Directory { path, file } => {
+                self.collect_directory(&file, &path, &relative_path, depth.saturating_add(1))?;
+                self.held_directories.push(file);
+            }
+            OpenedSkillEntry::File(file) => {
                 self.files.push(InventoriedSkillFile {
                     relative_path,
                     file,
                 });
-            } else {
-                self.push_omission(relative_path, SkillOmissionKind::NonRegular)?;
+            }
+            OpenedSkillEntry::Omission(kind) => {
+                self.push_omission(relative_path, kind)?;
             }
         }
+        Ok(())
+    }
+}
 
-        #[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
-        {
-            let child = match open_at(directory, &name, O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) {
-                Ok(child) => child,
-                Err(_) if name_is_symlink_at(directory, &name) => {
-                    self.push_omission(relative_path, SkillOmissionKind::Symlink)?;
-                    return Ok(());
-                }
-                Err(error)
-                    if self.allow_dirty_entrypoint
-                        && relative_path == "SKILL.md"
-                        && (error.kind() == std::io::ErrorKind::NotFound
-                            || entry.kind == Some(DT_REGULAR)) =>
-                {
-                    return Ok(());
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return Err(ReviewRequestBuildError::AgentSkillSourceChanged);
-                }
-                Err(_) => return Err(ReviewRequestBuildError::AgentSkillReadFailed),
-            };
-            let metadata = child
-                .metadata()
-                .map_err(|_| ReviewRequestBuildError::AgentSkillReadFailed)?;
-            if entry.inode.is_some_and(|inode| {
-                use std::os::unix::fs::MetadataExt as _;
-                metadata.ino() != inode
-            }) {
-                return Err(ReviewRequestBuildError::AgentSkillSourceChanged);
-            }
-            if metadata.file_type().is_symlink() {
-                self.push_omission(relative_path, SkillOmissionKind::Symlink)?;
-            } else if metadata.is_dir()
-                && self.allow_dirty_entrypoint
-                && relative_path == "SKILL.md"
-            {
-                return Err(ReviewRequestBuildError::AgentSkillSourceChanged);
-            } else if metadata.is_dir() {
-                self.record_directory()?;
-                self.collect_directory(
-                    &child,
-                    &directory_path.join(&name),
-                    &relative_path,
-                    depth.saturating_add(1),
-                )?;
-                self.held_directories.push(child);
-            } else if metadata.is_file() {
-                if self.allow_dirty_entrypoint && relative_path == "SKILL.md" {
-                    return Ok(());
-                }
-                self.ensure_room()?;
-                self.files.push(InventoriedSkillFile {
-                    relative_path,
-                    file: child,
-                });
-            } else {
-                self.push_omission(relative_path, SkillOmissionKind::NonRegular)?;
-            }
-        }
+fn ensure_skill_inventory_room(
+    files: &[InventoriedSkillFile],
+    omissions: &[SkillSourceOmission],
+    allow_dirty_entrypoint: bool,
+) -> Result<(), ReviewRequestBuildError> {
+    let omission_count = if allow_dirty_entrypoint {
+        omissions
+            .iter()
+            .filter(|omission| omission.path != "SKILL.md")
+            .count()
+    } else {
+        omissions.len()
+    };
+    if files.len().saturating_add(omission_count) >= MAX_AGENT_SKILL_INVENTORY_ENTRIES {
+        Err(ReviewRequestBuildError::AgentSkillPackageTooLarge {
+            byte_size: u64::MAX,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+fn record_skill_directory(visited_directories: &mut usize) -> Result<(), ReviewRequestBuildError> {
+    *visited_directories = visited_directories.checked_add(1).ok_or(
+        ReviewRequestBuildError::AgentSkillPackageTooLarge {
+            byte_size: u64::MAX,
+        },
+    )?;
+    if *visited_directories > MAX_AGENT_SKILL_INVENTORY_ENTRIES {
+        Err(ReviewRequestBuildError::AgentSkillPackageTooLarge {
+            byte_size: u64::MAX,
+        })
+    } else {
         Ok(())
     }
 }
