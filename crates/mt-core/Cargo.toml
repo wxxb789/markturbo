@@ -16,7 +16,7 @@ required-features = ["model-transport"]
 
 [[bin]]
 name = "markturbo-goal07-evaluate"
-path = "src/bin/markturbo-goal07-evaluate.rs"
+path = "src/bin/markturbo-goal07-evaluate/main.rs"
 
 [features]
 default = []
