@@ -7,10 +7,16 @@ Contract: [Apple-grade motion](goals/21-apple-grade-motion.md).
 | Lane | Scope | State |
 | --- | --- | --- |
 | 21-B | Layout stability (WebView status, Compare, cards, sidebar) | merged in `c909b91` (PR #120) |
-| 21-E | Frame-time probe and the `before` baseline | probe landed; baseline capture deferred to [Goal 24](goals/24-gui-e2e-verification.md) |
-| 21-A | Emission (`glow.rs`, `motion.rs` Heat, rail dot, stale drain) | not started |
-| 21-C | Pointer and keyboard motion (sidebar, prims, titlebar) | not started |
-| 21-D | Editor retention | PR #123 |
+| 21-E | Frame-time probe and the `before` baseline | probe landed in `a6f6d46` (PR #122); live `before`/`after` capture remains deferred to [Goal 24](goals/24-gui-e2e-verification.md) |
+| 21-D | Editor retention | merged in `4b94739` (PR #123) |
+| 21-A | Emission (`glow.rs`, `motion.rs` Heat, rail dot, stale drain) | merged in `cc46964` (PR #124) |
+| 21-C | Pointer and keyboard motion (sidebar, prims, titlebar) | merged in `a305277` (PR #125) |
+
+Subsequent integrated `main` refactors ahead of the Goal 24 verification
+attempt below: `8a24128` (PR #126), `850eef4` (PR #127) and `2ee7044` (PR #128).
+Goal 21 Done when 6 (frame-cost gate) and Done when 7 (desktop walk-through)
+stay **pending**; [Goal 21](goals/21-apple-grade-motion.md) and
+[Goal 24](goals/24-gui-e2e-verification.md) stay unarchived.
 
 ## Frame-cost gate (Done when 6, amendments 3 and 5)
 
@@ -69,14 +75,169 @@ need a desktop that composes at its display's rate.
 
 ### `before` and `after`: pending
 
-- `before`: pending a presenting desktop; [Goal 24](goals/24-gui-e2e-verification.md)
-  carries the preflight and the exact command.
-- `after`: cannot be measured before lanes 21-A, 21-C and 21-D land; the
-  integrated head does not exist yet.
+#### Goal 24 live-desktop execution, 2026-12-08 (Check 5 PASS; Checks 1–2 measured on active ~32 Hz RDP — relative p95 PASS, absolute >33 ms FAIL; Checks 3–4 partial with `720×480` Settings overflow & reduced-motion host state)
+
+Host: `CPC-lhan-AWGGLB`, `Windows NT 10.0.26300.0` (Windows 11 x64, 125% /
+120 DPI), session `rdp-sxs26110...` (ID 2, active restored RDP),
+`RemoteDesktop_SuppressWhenMinimized` unset,
+`SPI_GETCLIENTAREAANIMATION = False` (Windows Visual effects → Animation
+effects was **off**, so `reduce_motion()` was active during this session).
+
+**Entry condition (`DwmFlush` preflight, 80 waits):**
+
+- At task start (`quser` IDLE `.`): **median 31.23 ms, p95 32.66 ms, max
+  34.41 ms** (~32 Hz active RDP composition).
+- When the RDP client went idle during builds (`quser` IDLE 15–31,
+  `GetForegroundWindow() == 0`), `DwmFlush` dropped to **93.34 ms median**
+  (~10.7 Hz) and `mt.py probe frame` refused with BLOCKED (`93.49 ms > 33 ms`).
+- After the owner restored the RDP desktop window to foreground (`quser` IDLE
+  `.`, `GetForegroundWindow() == 8062372`), `DwmFlush` returned to **median
+  31.24 ms, p95 31.62 ms, max 31.93 ms** (~32 Hz). Both `mt.py probe frame`
+  preflights accepted this session (`composition median 31.29 ms` for `before`
+  and `31.23 ms` for `after`).
+
+**Check 5 — Large-document performance probes (Done when 6 first half): PASS**
+
+Measured on integrated `HEAD` `2ee7044d31d720c056eb36f0b06184d5da896544` with
+`--profile release`:
+
+- `cargo test --profile release -p mt-core --test performance -- --nocapture`:
+  **PASS** (`2 passed; 0 failed; 3 ignored`, wall time **8.65 s**:
+  `parses_a_10k_line_document_quickly`, `repeated_edits_do_not_accumulate_cost`).
+- `cargo test --profile release -p mt-core --test performance -- --ignored --nocapture`:
+  **PASS** (`3 passed; 0 failed; 2 filtered out`, wall time **161.24 s**:
+  `a_huge_document_is_slow_enough_to_require_background_parsing`,
+  `parses_a_100k_line_document_in_bounded_time`,
+  `the_engine_adds_no_superlinear_overhead_over_the_parser`).
+
+**Checks 1 & 2 — Frame-cost gate (`before` and `after`): MEASURED ON ~32 Hz RDP (p95 regression check PASS 5/5; absolute ≤33 ms ceiling FAIL 5/5; also note `SPI_GETCLIENTAREAANIMATION = False`)**
+
+Both release executables were built (`cargo build --release --locked -p mt-app --bin markturbo`):
+
+- `before` baseline (`a6f6d467d1799c9b60e11644c697f92d221a1c76`, PR #122):
+  `markturbo.exe` SHA-256
+  `c351b0c9ffbef088bd6ac9819abc71a7d0a4e9e96e705cabb1e6d0dcfff2e1f0`,
+  composition median `31.29 ms`, `layout: wide`, `window_pt: [1280, 800]`,
+  `document: 10000 lines, view: split`, `presented: true`, `incomplete: 0`,
+  `intervals: 615`.
+- `after` integrated head (`2ee7044d31d720c056eb36f0b06184d5da896544`, PR #128):
+  `markturbo.exe` SHA-256
+  `b8ff82c34387d929d880a2dc10f98d24ecb369420ee3de9dca8e22c7ba10613d`,
+  composition median `31.23 ms`, `layout: wide`, `window_pt: [1280, 800]`,
+  `document: 10000 lines, view: split`, `presented: true`, `incomplete: 0`,
+  `intervals: 618`.
+
+**`before` (`a6f6d46`, 2026-12-08, `CPC-lhan-AWGGLB`, ~32 Hz active RDP, `reduce_motion() = true`):**
+
+| Scenario | Windows | Frames | p50 ms | p95 ms | max ms | First frame p50 / p95 / max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `banner-reveal` | 20/20 | 163 | 31.26 | 32.00 | 33.96 | 18.83 / 24.56 / 24.76 |
+| `sidebar-collapse` | 20/20 | 130 | 30.80 | 36.98 | 38.53 | 29.05 / 52.34 / 53.00 |
+| `sidebar-expand` | 20/20 | 125 | 31.22 | 35.38 | 41.24 | 45.29 / 53.47 / 56.49 |
+| `card-enter` | 20/20 | 161 | 31.22 | 31.83 | 40.97 | 16.76 / 25.18 / 25.65 |
+| `card-exit` | 20/20 | 136 | 31.09 | 31.72 | 36.09 | 23.44 / 31.86 / 32.31 |
+
+**`after` (`2ee7044`, 2026-12-08, `CPC-lhan-AWGGLB`, ~32 Hz active RDP, `reduce_motion() = true`):**
+
+| Scenario | Windows | Frames | p50 ms | p95 ms | max ms | First frame p50 / p95 / max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `banner-reveal` | 20/20 | 161 | 31.24 | 32.07 | 37.59 | 19.04 / 24.72 / 32.52 |
+| `sidebar-collapse` | 20/20 | 128 | 30.86 | 34.94 | 37.99 | 43.25 / 51.87 / 53.65 |
+| `sidebar-expand` | 20/20 | 126 | 31.21 | 34.36 | 37.51 | 43.65 / 51.58 / 51.99 |
+| `card-enter` | 20/20 | 163 | 31.23 | 31.84 | 37.78 | 19.92 / 24.86 / 25.91 |
+| `card-exit` | 20/20 | 140 | 31.15 | 31.69 | 33.79 | 21.54 / 29.18 / 29.37 |
+
+**Per-scenario gate comparison (never pooled):**
+
+| Scenario | `before` p95 | `after` p95 | Delta (`after − before`) | `after p95 ≤ before p95 + 1 ms` | `after` max ms | `after max ≤ 33 ms` | Gate verdict |
+| --- | ---: | ---: | ---: | --- | ---: | --- | --- |
+| `banner-reveal` | 32.00 | 32.07 | +0.07 ms | PASS | 37.59 | **FAIL** | **FAIL** |
+| `sidebar-collapse` | 36.98 | 34.94 | −2.04 ms | PASS | 37.99 | **FAIL** | **FAIL** |
+| `sidebar-expand` | 35.38 | 34.36 | −1.02 ms | PASS | 37.51 | **FAIL** | **FAIL** |
+| `card-enter` | 31.83 | 31.84 | +0.01 ms | PASS | 37.78 | **FAIL** | **FAIL** |
+| `card-exit` | 31.72 | 31.69 | −0.03 ms | PASS | 33.79 | **FAIL** | **FAIL** |
+
+Interpretation and why Done when 6 stays **pending**:
+
+1. **Relative regression bound (`after p95 ≤ before p95 + 1 ms`) passes on all
+   5 scenarios** (`−2.04 ms` to `+0.07 ms`), and `first_frame_ms` p95 also
+   remained within noise (`−2.68 ms` to `+0.16 ms`).
+2. **Absolute ceiling (`no frame > 33 ms inside an after-build animation
+   window`) fails on all 5 scenarios** (`33.79–37.99 ms`, with `before` also at
+   `33.96–41.24 ms`). On this active RDP session the compositor itself runs at
+   ~32 Hz (~31.25 ms nominal refresh), leaving only ~1.75 ms of jitter headroom
+   below 33 ms, so ordinary ~2–6 ms frame/compositor jitter pushes single
+   frames over 33 ms in both builds.
+3. **Host reduced-motion state (`SPI_GETCLIENTAREAANIMATION = False`):** Windows
+   had Animation effects turned off on this RDP session, meaning the probe
+   exercised the reduced-motion fallback paths rather than the full spatial
+   animations (`ENTER_MS` scale/rise, sidebar slide/fade).
+
+Closing Done when 6 requires re-running `before` and `after` on a ≥60 Hz
+presenting display (~16.7 ms refresh) with OS Animation effects **on**
+(`SPI_GETCLIENTAREAANIMATION = True`).
+
+**Checks 3 & 4 — Live release walk-through and `720×480` floor: PARTIAL / FAIL (1 `720×480` Settings overflow defect + OS Animation effects off)**
+
+Exercised the live release `markturbo.exe` (`2ee7044`, SHA-256
+`b8ff82c34387d929d880a2dc10f98d24ecb369420ee3de9dca8e22c7ba10613d`) on the
+active foreground desktop via Windows UIA, real `SendInput` keyboard/pointer
+events, and `PrintWindow` captures visually inspected at both `720×480` DIP
+(`900×600` px) and `1920×1080` DIP (`2400×1350` px) in both `light` and `dark`
+appearances (`en-us`).
+
+- **Observed & visually verified on the live release window (under host
+  `SPI_GETCLIENTAREAANIMATION = False`, i.e. OS reduced motion active):**
+  - **Window minimum size (`720×480` DIP):** **PASS** (light & dark). Requesting
+    `400×300` DIP via `SetWindowPos` (with `WM_GETMINMAXINFO` active) clamped
+    the client area to `900×600` px (`720×480` DIP at 120 DPI).
+  - **`720×480` floor & overflow audit (light & dark):**
+    - Welcome, Edit, Split, Preview, Title Menu, Compatibility Preview (Split),
+      Agent Context, Conflict banner, Compare panel (inside the field with
+      `Difference 1 of 3` + `J`/`K` stepper), Close-without-saving Guard card
+      (clamped with margins & scrim), Sidebar overlay (`Ctrl+B` at `720×480`,
+      no label clipping), Consent card (clamped with margins), and Review
+      result panel: **PASS** — zero overflowing UIA elements and visually
+      verified in both light and dark.
+    - **Settings `Wire format` choice row: FAIL at `720×480` (light & dark).**
+      `choice_row` (`crates/mt-app/src/ui/settings.rs`) uses a non-wrapping
+      `.flex_row()`, so `OpenAI Responses`
+      (`settings-provider-openai-responses`) overflows past the `918 px` window
+      right edge (`x = 854..1024 px`) and is clipped at `720×480` in both
+      light and dark modes (fits cleanly at `1920×1080`).
+  - **Settings Base URL 2-line reserved slot (`720×480`, light & dark):**
+    **PASS.** Setting Base URL from empty → invalid (`http://example.com/v1`) →
+    valid (`https://api.example.com/v1`) kept `settings-model` at identical
+    `top = 491, bottom = 511` (`0 px` shift).
+  - **Consent hold filament under reduced motion (`720×480`, light & dark):**
+    **PASS (reduced-motion discrete steps observed).** Holding the real pointer
+    on `consent-send` visibly displayed the discrete `1/3` step progress inside
+    the Send button (`SPI_GETCLIENTAREAANIMATION = False`) and dispatched the
+    Review request on full hold to the loopback server, opening the Review
+    panel with questions in both light and dark.
+  - **Sidebar collapse/expand (`Ctrl+B`), Guard card (`Ctrl+W`), Conflict
+    banner + Compare panel, Clean external reload + `"Updated from disk"`
+    status notice (`720×480` & `1920×1080`, light & dark):** functional state
+    transitions and static layout verified; `Ctrl+B` overlaid the sidebar at
+    `720×480` and collapsed/pushed at `1920×1080`.
+- **Remaining PENDING / FAIL items before Done when 7 can pass:**
+  - **Fix `720×480` Settings overflow** in `choice_row` (`Wire format`).
+  - **Re-run walk-through with Windows Animation effects ON
+    (`SPI_GETCLIENTAREAANIMATION = True`) at ≥60 Hz** with human eyes-on
+    confirmation of real-time easing, timing, and interruption retargeting for
+    all 18 motion classes (including continuous 900 ms filament charge/cool,
+    1200 ms stale drain, 90 ms / 1260 ms heat ignite/cool, 360 ms camera glide,
+    recovery row 150 ms slide, divider slide, file drag-and-drop drop screen,
+    clean-reload 6 px slip, and CJK font disclosure stability during active
+    download/apply).
+  - Note: `mt.py visual` (`ordinary-edit` cell) failed with
+    `ORDINARY_EDIT_DOCUMENT_NOT_OPEN` on this run and was not used as a
+    substitute for the Goal 24 walk-through.
 
 Done when 6 stays pending until both number sets exist and each scenario passes
 its own comparison: after `p95 ≤ before p95 + 1 ms`, and no frame above 33 ms
-inside an after-build animation window.
+inside an after-build animation window. Done when 7 stays pending until the
+live foreground desktop walk-through and `720×480` floor pass completely.
 
 ## Detection coverage
 
