@@ -244,7 +244,7 @@ class StartupTraceTests(unittest.TestCase):
 
     def test_safe_command_normalizes_package_main_entrypoint(self) -> None:
         argv = [
-            r"C:\repo\scripts\markturbo_tools\probe\__main__.py",
+            "Q:/repo/scripts/markturbo_tools/probe/__main__.py",
             "startup",
             "--exe",
             "private/full.exe",
