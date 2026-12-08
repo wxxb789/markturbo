@@ -463,5 +463,3 @@ def fixture_fingerprint(path: Path, network_probes: NetworkProbeListeners) -> Fi
     if not isinstance(value, bytes):
         raise TypeError("fixture fingerprint must be bytes")
     return fingerprint_bytes(value)
-
-
