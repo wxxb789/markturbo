@@ -1,6 +1,16 @@
-//! The review copy: the panel's strings and labels.
+//! Review panel strings and localized labels.
 
-use super::*;
+use mt_core::{
+    model::{EndpointIdentity, Provider},
+    review::{ArtifactLens, ClarificationPriority, provider::REVIEW_REQUEST_TIMEOUT},
+    settings::Language,
+};
+use nsh_core::prelude::SharedString;
+
+use crate::{
+    i18n::{self, Key},
+    state::{AppState, ReviewFindingView},
+};
 
 /// The field's own copy. New strings live here rather than in `i18n.rs` (a
 /// merge hotspot): the match is exhaustive, so a missing translation is a
@@ -198,5 +208,3 @@ pub(super) fn lens_label(lens: ArtifactLens, language: Language) -> &'static str
         ArtifactLens::AgentSkill => i18n::t(language, Key::ReviewLensAgentSkill),
     }
 }
-
-// ─── order and heat helpers ──────────────────────────────────────────────

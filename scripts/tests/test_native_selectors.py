@@ -8,33 +8,166 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from scripts.markturbo_tools import arch_metrics
 from scripts.markturbo_tools.native import selectors
 
 UI = Path(__file__).resolve().parents[2] / "crates" / "mt-app" / "src" / "ui"
-TEST_MODULE = re.compile(r"\n#\[cfg\(test\)\]\s*\nmod tests\b")
 TEST_ID = re.compile(r'\.test_id\("([^"]+)"\)')
+_MOD_PATH = re.compile(r'path\s*=\s*"([^"]+)"')
+
+
+def _explicit_mod_path(node: Any) -> str | None:
+    sibling = node.prev_sibling
+    while sibling is not None and sibling.type in {"attribute_item", "line_comment", "block_comment"}:
+        if sibling.type == "attribute_item":
+            match = _MOD_PATH.search(arch_metrics.node_text(sibling))
+            if match is not None:
+                return match.group(1)
+        sibling = sibling.prev_sibling
+    return None
+
+
+def _has_inner_test_cfg(container: Any) -> bool:
+    for child in container.children:
+        if child.type == "inner_attribute_item" and arch_metrics.cfg_disables_in_non_test_builds(
+            child, frozenset()
+        ):
+            return True
+    return False
+
+
+def _excluded_byte_ranges(root_node: Any) -> list[tuple[int, int]]:
+    ranges: list[tuple[int, int]] = []
+    for node in arch_metrics.rust_nodes(root_node):
+        if node.type == "mod_item":
+            body = node.child_by_field_name("body")
+            if body is not None and _has_inner_test_cfg(body):
+                ranges.append((node.start_byte, node.end_byte))
+                continue
+        if node.type != "attribute_item" or not arch_metrics.cfg_disables_in_non_test_builds(
+            node, frozenset()
+        ):
+            continue
+        item = node.next_sibling
+        while item is not None and item.type in {"attribute_item", "line_comment", "block_comment"}:
+            item = item.next_sibling
+        if item is not None:
+            ranges.append((node.start_byte, item.end_byte))
+    return ranges
+
+
+def _node_excluded(node: Any, ranges: list[tuple[int, int]]) -> bool:
+    return any(start <= node.start_byte and node.end_byte <= end for start, end in ranges)
+
+
+def _production_child_modules(path: Path) -> list[Path]:
+    """Resolve non-test-gated external `mod name;` declarations in `path`,
+    respecting enclosing inline `mod foo { ... }` directories and `#[path = ...]`.
+    """
+    root_node = arch_metrics.source_tree(path)
+    if _has_inner_test_cfg(root_node):
+        return []
+    excluded = _excluded_byte_ranges(root_node)
+    base_dir = path.parent if path.name in ("mod.rs", "lib.rs", "main.rs") else path.parent / path.stem
+    children: list[Path] = []
+
+    def walk(node: Any, mod_dir: Path, in_inline_mod: bool) -> None:
+        if node != root_node and _node_excluded(node, excluded):
+            return
+        if node.type == "mod_item":
+            name_node = node.child_by_field_name("name")
+            body = node.child_by_field_name("body")
+            if name_node is None:
+                return
+            name = arch_metrics.node_text(name_node)
+            explicit = _explicit_mod_path(node)
+            explicit_base = mod_dir if in_inline_mod else path.parent
+            if body is None:
+                if explicit is not None:
+                    candidate = explicit_base / explicit
+                    if candidate.is_file():
+                        children.append(candidate)
+                    return
+                for candidate in (mod_dir / f"{name}.rs", mod_dir / name / "mod.rs"):
+                    if candidate.is_file():
+                        children.append(candidate)
+                        return
+                return
+            next_dir = (explicit_base / explicit) if explicit is not None else (mod_dir / name)
+            for child in body.children:
+                walk(child, next_dir, True)
+            return
+        for child in node.children:
+            walk(child, mod_dir, in_inline_mod)
+
+    walk(root_node, base_dir, False)
+    return children
+
+
+def _production_files(root: Path) -> list[Path]:
+    """Collect production UI Rust files reachable from `mod.rs` (when present),
+    falling back to top-level non-test `*.rs` fixtures for synthetic test trees.
+    """
+    entry = root / "mod.rs"
+    if entry.is_file():
+        seen: set[Path] = set()
+        order: list[Path] = []
+        stack = [entry]
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            order.append(current)
+            for child in reversed(_production_child_modules(current)):
+                if child not in seen:
+                    stack.append(child)
+        return sorted(order)
+    return sorted(
+        path
+        for path in root.glob("*.rs")
+        if path.stem != "tests" and not path.stem.startswith("test_support")
+    )
+
+
+def _strip_test_spans(path: Path) -> tuple[str, bool]:
+    """Strip every AST-parsed `#[cfg(test)]` item/statement by exact byte span."""
+    raw = path.read_bytes()
+    root_node = arch_metrics.source_tree(path)
+    if _has_inner_test_cfg(root_node):
+        return "", True
+    ranges = sorted(_excluded_byte_ranges(root_node))
+    if not ranges:
+        return raw.decode("utf-8"), False
+    merged: list[tuple[int, int]] = []
+    for start, end in ranges:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    parts: list[bytes] = []
+    cursor = 0
+    for start, end in merged:
+        parts.append(raw[cursor:start])
+        cursor = end
+    parts.append(raw[cursor:])
+    return b"".join(parts).decode("utf-8"), True
 
 
 def production_sources(root: Path) -> tuple[str, list[str]]:
-    """Every UI source with its inline test module stripped, plus the files
-    that were stripped.
-
-    A file that mentions `#[cfg(test)]` but has no `mod tests` after it is an
-    error: the strip must never silently stop working.
+    """Every production UI source reachable under `root` with every
+    `#[cfg(test)]` item stripped via tree-sitter, plus the relative paths that
+    had test items stripped.
     """
     production: list[str] = []
     stripped: list[str] = []
-    for path in sorted(root.glob("*.rs")):
-        text = path.read_text(encoding="utf-8")
-        match = TEST_MODULE.search(text)
-        if match is not None:
-            text = text[: match.start()]
-            stripped.append(path.name)
-        elif "#[cfg(test)]" in text:
-            raise AssertionError(
-                f"{path.name} mentions cfg(test) without an inline tests module"
-            )
-        production.append(text)
+    for path in _production_files(root):
+        relative = path.relative_to(root)
+        cleaned, had_tests = _strip_test_spans(path)
+        if had_tests:
+            stripped.append(relative.as_posix())
+        if cleaned:
+            production.append(cleaned)
     return "\n".join(production), stripped
 
 
@@ -235,17 +368,116 @@ class SelectorGuardTests(unittest.TestCase):
         self.assertIn('"production-id"', production)
         self.assertNotIn('"test-only-id"', production)
 
-    def test_a_marker_without_an_inline_tests_module_fails_closed(self) -> None:
+    def test_test_only_helper_above_production_code_is_stripped_without_dropping_production(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "view.rs").write_text(
-                '#[cfg(test)]\nfn helper() {}\n'
+                '#[cfg(test)]\nfn helper() { widget.test_id("test-helper-id"); }\n'
                 'fn view() { widget.test_id("production-id"); }\n',
                 encoding="utf-8",
             )
 
-            with self.assertRaisesRegex(AssertionError, "without an inline tests module"):
-                production_sources(root)
+            production, stripped = production_sources(root)
+
+        self.assertEqual(stripped, ["view.rs"])
+        self.assertIn('"production-id"', production)
+        self.assertNotIn('"test-helper-id"', production)
+
+    def test_nested_production_modules_follow_mod_graph_and_ignore_unreferenced_or_test_files(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "panel").mkdir()
+            (root / "panel" / "tests").mkdir()
+            (root / "mod.rs").write_text("pub mod panel;\n", encoding="utf-8")
+            (root / "panel.rs").write_text(
+                "mod child;\n"
+                '#[cfg(test)]\nmod tests /* external */;\n'
+                '#[cfg(test)]\nmod test_only_helper;\n'
+                'fn panel() { widget.test_id("panel-root"); }\n',
+                encoding="utf-8",
+            )
+            (root / "panel" / "child.rs").write_text(
+                'fn child() { widget.test_id("panel-child"); }\n',
+                encoding="utf-8",
+            )
+            (root / "panel" / "retired.rs").write_text(
+                'fn retired() { widget.test_id("retired-id"); }\n',
+                encoding="utf-8",
+            )
+            (root / "panel" / "test_only_helper.rs").write_text(
+                'fn helper() { widget.test_id("test-helper-file-id"); }\n',
+                encoding="utf-8",
+            )
+            (root / "panel" / "tests" / "mod.rs").write_text(
+                'fn t() { widget.test_id("external-test-only"); }\n',
+                encoding="utf-8",
+            )
+
+            production, stripped = production_sources(root)
+
+        self.assertEqual(stripped, ["panel.rs"])
+        self.assertIn('"panel-root"', production)
+        self.assertIn('"panel-child"', production)
+        self.assertNotIn('"retired-id"', production)
+        self.assertNotIn('"test-helper-file-id"', production)
+        self.assertNotIn('"external-test-only"', production)
+
+    def test_inline_mod_inner_cfg_comments_and_same_line_items_are_handled_precisely(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "panel").mkdir()
+            (root / "mod.rs").write_text(
+                "#[cfg(test)] mod tests;\n"
+                "// Note mentioning #[cfg(test)] stays harmless.\n"
+                "mod panel {\n"
+                "    mod child;\n"
+                '    #[path = "custom.rs"] mod renamed;\n'
+                "}\n"
+                "mod probe {\n    #![cfg(test)]\n    mod leaked;\n}\n"
+                "mod inner_test_only;\n",
+                encoding="utf-8",
+            )
+            (root / "panel" / "child.rs").write_text(
+                '#[cfg(test)] mod tests {} fn field() { widget.test_id("real-id"); }\n',
+                encoding="utf-8",
+            )
+            (root / "panel" / "custom.rs").write_text(
+                'fn custom() { widget.test_id("custom-id"); }\n',
+                encoding="utf-8",
+            )
+            (root / "custom.rs").write_text(
+                'fn wrong_custom() { widget.test_id("wrong-custom-id"); }\n',
+                encoding="utf-8",
+            )
+            (root / "child.rs").write_text(
+                'fn orphan() { widget.test_id("orphan-id"); }\n',
+                encoding="utf-8",
+            )
+            (root / "probe").mkdir()
+            (root / "probe" / "leaked.rs").write_text(
+                'fn leaked() { widget.test_id("inner-mod-leaked-id"); }\n',
+                encoding="utf-8",
+            )
+            (root / "inner_test_only.rs").write_text(
+                '#![cfg(test)]\nfn helper() { widget.test_id("inner-test-id"); }\n',
+                encoding="utf-8",
+            )
+
+            production, stripped = production_sources(root)
+
+        self.assertEqual(stripped, ["inner_test_only.rs", "mod.rs", "panel/child.rs"])
+        self.assertIn('"real-id"', production)
+        self.assertIn('"custom-id"', production)
+        self.assertNotIn('"wrong-custom-id"', production)
+        self.assertNotIn('"orphan-id"', production)
+        self.assertNotIn('"inner-mod-leaked-id"', production)
+        self.assertNotIn('"inner-test-id"', production)
 
     def test_consent_hold_outlasts_the_rust_charge(self) -> None:
         motion = (UI / "motion.rs").read_text(encoding="utf-8")
