@@ -394,7 +394,7 @@ def _external_path(path: Path, corpus_root: Path, *, field: str) -> Path:
         resolved = candidate.resolve(strict=False)
     except OSError as error:
         raise RevisionEvaluationError(f"{field} path is unavailable") from error
-    if evaluation._is_within(resolved, corpus_root):
+    if evaluation.is_within(resolved, corpus_root):
         raise RevisionEvaluationError(f"{field} must remain outside the immutable corpus")
     return candidate
 

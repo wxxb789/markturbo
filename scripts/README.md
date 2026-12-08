@@ -366,12 +366,15 @@ The native command exit status is part of that contract: `0` is `PASS`, `1` is
 `native/runtime.py` owns the shared evidence, hashing, metric and file
 primitives, plus the `RunOutcome` value (`PASS`, `FAIL`, `BLOCKED`, worst-wins)
 every goal run and the `accept all` suite reduce their result to;
-`native/win32.py` owns the Windows process/clipboard surface; `native/app.py`
-the UIA page object; `native/lifecycle.py` hash-bound case execution and
+`native/win32.py` owns the verified clipboard and exposes the Windows desktop
+and job modules; `native/app.py` owns the page object over `native/app_uia.py`'s
+control lookups and actions; `native/lifecycle.py` owns hash-bound case execution and
 bounded privacy byte search. `native/evidence.py` owns the one
 shared evidence schema, its validation and the case artifact scan; each goal
-module retains its own cases, allowed observations and passed-case checks; Goal 07's private
-`native/goal07_provider.py` owns its synthetic Responses loopback protocol.
+module retains its own cases and passed-case checks. Goal 07 keeps its fixture
+and sampling in `native/goal07_fixture.py`, evidence schema and scans in
+`native/goal07_evidence.py`, and synthetic Responses loopback protocol in
+`native/goal07_provider.py`.
 The Goal 07 transport count is derived per run from recorded case observations,
 not from module-global state.
 
