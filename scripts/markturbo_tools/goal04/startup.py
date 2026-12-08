@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import median
 
-from ..metrics import inclusive_p95, nearest_rank_percentile, summarize_abba_samples
+from ..metrics import inclusive_p95, nearest_rank_percentile
 from .build import canonical_build_evidence
 from .common import (
     EVIDENCE_VARIANT_LABELS,
@@ -23,8 +23,11 @@ from .common import (
     STARTUP_TRACE_SCHEMA,
     StartupSample,
     StartupTraceEvent,
+    canonical_threshold_evidence,
+    evaluate_model_threshold,
     finite_number,
     is_exact_int,
+    milestone_comparison,
     parse_evidence_time,
     safe_command,
     validate_fingerprint,
@@ -32,7 +35,6 @@ from .common import (
     validate_safe_command_list,
     validate_source_state,
 )
-from .decision import canonical_threshold_evidence, evaluate_model_threshold
 
 
 def _active_rust_target() -> str:
@@ -184,31 +186,6 @@ def summarize_startup_milestones(label: str, samples: tuple[StartupSample, ...])
             f"  {field:<27} median {median(values):7.1f} {unit:<2}  "
             f"p95 {p95:7.1f} {unit}"
         )
-
-
-def milestone_comparison(
-    samples_a: tuple[StartupSample, ...],
-    samples_b: tuple[StartupSample, ...],
-) -> dict[str, dict[str, object]]:
-    """Summarize structured A-B-B-A pairs for every named milestone."""
-    if len(samples_a) != len(samples_b) or len(samples_a) % 2:
-        raise ValueError("startup A-B-B-A samples must have matching even lengths")
-    result: dict[str, dict[str, object]] = {}
-    for field in STARTUP_COMPARISON_FIELDS:
-        values_a = [float(getattr(sample, field)) for sample in samples_a]
-        values_b = [float(getattr(sample, field)) for sample in samples_b]
-        comparison = summarize_abba_samples(
-            tuple(values_a), tuple(values_b), lambda pair: sum(pair) / 2
-        )
-        result[field] = {
-            "paired_a": list(comparison.paired_a),
-            "paired_b": list(comparison.paired_b),
-            "b_minus_a": list(comparison.deltas),
-            "b_minus_a_percent": list(comparison.percentages),
-            "median_b_minus_a": median(comparison.deltas),
-            "median_b_minus_a_percent": median(comparison.percentages),
-        }
-    return result
 
 
 def startup_summary(samples: tuple[StartupSample, ...]) -> dict[str, dict[str, float]]:

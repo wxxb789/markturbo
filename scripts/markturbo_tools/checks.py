@@ -38,6 +38,7 @@ TOOLING_TESTS = (
     "scripts.tests.test_perf_fixtures",
     "scripts.tests.test_recovery_capacity",
     "scripts.tests.test_probe",
+    "scripts.tests.test_goal04_evidence",
     "scripts.tests.test_release",
     "scripts.tests.test_native_selectors",
     "scripts.tests.test_native_visual",
