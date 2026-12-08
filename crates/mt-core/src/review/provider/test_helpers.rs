@@ -1,6 +1,5 @@
 //! Deterministic loopback and payload helpers shared by the Review and
-//! Revision test modules. The module follows the production provider split:
-//! it only builds canned wire responses and parses captured payloads.
+//! Revision test modules.
 
 use std::sync::Arc;
 #[cfg(feature = "model-transport")]
