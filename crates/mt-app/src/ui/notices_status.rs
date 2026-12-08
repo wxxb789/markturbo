@@ -1,37 +1,22 @@
 //! The status line, its undo and the surfaces it watches.
 
-use super::*;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
-/// A name two listed tabs share carries its parent folder (`drafts/plan.md`,
-/// `archive/plan.md`).
-pub(super) fn documents_line(state: &AppState, tab: Option<u64>, language: Language) -> String {
-    let tabs = state.tabs.get();
-    let listed: Vec<&Tab> = match tab {
-        Some(id) => tabs.iter().filter(|tab| tab.id == id).collect(),
-        // Quitting covers whatever is dirty when the decision is made, so
-        // the card lists exactly that, as it changes.
-        None => tabs.iter().filter(|tab| tab.dirty.get()).collect(),
-    };
-    // A name is decorated against every open tab, not just the listed ones:
-    // the single-tab close guard must not show a bare `plan.md` while a
-    // second `plan.md` is open in another folder.
-    let names: Vec<String> = listed.iter().map(|tab| listed_name(tab, &tabs)).collect();
-    names_line(&names, language)
-}
+use mt_core::settings::Language;
+use nsh_core::{
+    Color, EllipsizeMode,
+    element::{AnimatedValue, untracked},
+    prelude::*,
+};
 
-fn listed_name(tab: &Tab, open: &[Tab]) -> String {
-    let name = tab.title.to_string();
-    if tab.untitled {
-        return name;
-    }
-    let shared = open.iter().filter(|other| other.title == tab.title).count();
-    if shared > 1
-        && let Some(folder) = tab.path.parent().and_then(|parent| parent.file_name())
-    {
-        return format!("{}/{name}", folder.to_string_lossy());
-    }
-    name
-}
+use crate::{
+    state::AppState,
+    ui::{
+        motion::{self, reduced_motion},
+        prims, shell,
+        tokens::{self, SPACE_2, SPACE_3},
+    },
+};
 
 /// How far the narrow field's overlay eats into the column's content: a
 /// banner inside the covered strip would sit under a preview and take no
@@ -46,53 +31,6 @@ pub(super) fn field_overlay_inset(state: &AppState) -> f32 {
     let content_right = sidebar + tokens::COLUMN_GAP + layout.measure();
     (content_right - layout.field_left_at(width, sidebar)).max(0.0)
 }
-
-/// [`documents_line`]'s shape for a list of names.
-pub(super) fn names_line(names: &[String], language: Language) -> String {
-    match names.len() {
-        0 => String::new(),
-        1 => names[0].clone(),
-        2 => names.join(", "),
-        count => match language {
-            Language::English => format!("{}, {} and {} more", names[0], names[1], count - 2),
-            Language::Chinese => format!("{}、{} 等 {} 个文件", names[0], names[1], count),
-        },
-    }
-}
-
-/// One control of the guard card: 164×36, square and flat, never warm — a
-/// local action is lit by ambient light only. `danger` is the destructive
-/// control's ink, and `selected` draws the designed ring on the control the
-/// keyboard is on. The frame itself belongs to [`prims::action`].
-pub(super) fn card_action(
-    test_id: &str,
-    label: &'static str,
-    danger: bool,
-    selected: impl IntoReactive<bool> + 'static,
-    disabled: impl IntoReactive<bool> + 'static,
-    reference: Option<&ElementRef>,
-    on_press: impl Fn() + 'static,
-) -> impl Interactive + ParentElement {
-    prims::action(
-        test_id,
-        SharedString::from(label),
-        if danger {
-            prims::ActionTone::Danger
-        } else {
-            prims::ActionTone::Full
-        },
-        prims::ActionOptions {
-            disabled: Some(disabled.into_reactive()),
-            reference: reference.cloned(),
-            framed: true,
-            ring: Some(selected.into_reactive()),
-            ..Default::default()
-        },
-        on_press,
-    )
-}
-
-// ─── status line ──────────────────────────────────────────────────────────
 
 pub(super) fn clear_status_if_current(state: &AppState, generation: crate::state::Ticket) {
     if state.status_generation.accepts(generation) {
