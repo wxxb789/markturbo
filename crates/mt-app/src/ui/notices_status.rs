@@ -209,7 +209,7 @@ fn status_undo(
         .max_w(move || px(undo_max_width(surface)))
         .child(prims::faint("\u{00b7}"))
         .child(
-            prims::press_feedback(
+            prims::press_feedback_with_duration(
                 view()
                     .test_id("status-undo")
                     .role(AccessibilityRole::Button)
@@ -229,8 +229,9 @@ fn status_undo(
                     .group()
                     .flex_shrink(1.0)
                     .on_press(move |_: &PressEvent| press_state.undo_last()),
+                duration,
             )
-            .child(
+            .child(motion::ease_out(
                 text(move || {
                     label_state
                         .status
@@ -250,7 +251,7 @@ fn status_undo(
                 .duration(move || duration.get())
                 .group_hover(|s| s.text_color(|| tokens::palette().ink).underline())
                 .group_focus_visible(|s| s.text_color(|| tokens::palette().ink).underline()),
-            ),
+            )),
         )
 }
 

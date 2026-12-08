@@ -2,8 +2,10 @@
 //! ran, and a search ticket keeps a stale answer from landing over a newer one.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use nsh_core::MountItem;
 use nsh_testing::Headless;
 
 mod support;
@@ -123,7 +125,15 @@ fn an_open_title_menu_keeps_the_keyboard_from_a_finishing_load() {
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 fn start_app(fixture: &support::AppFixture, workspace: &Path) -> Headless {
-    let mut app = fixture.start();
+    start_app_with(fixture, workspace, support::Start::new())
+}
+
+fn start_app_with(
+    fixture: &support::AppFixture,
+    workspace: &Path,
+    start: support::Start,
+) -> Headless {
+    let mut app = fixture.start_with(start);
     app.wait_for("id:welcome-open-folder")
         .expect("the welcome's next action");
     app.on_pick_paths(vec![workspace.to_path_buf()])
@@ -142,6 +152,118 @@ fn submit_search(app: &mut Headless, query: &str) {
     app.type_text("id:palette-input", query)
         .expect("type the query");
     app.submit("id:palette-input").expect("run the search");
+}
+
+/// The row's hover ink lives on its labels: a color the row around them names
+/// never reaches a text that names its own. The pointer eases over the hover
+/// token; the keyboard's highlight step lands at once, on that row only, and
+/// the next pointer step restores the hover timing.
+#[test]
+fn a_hovered_palette_row_steps_its_label_to_the_hover_ink() {
+    use mt_app::ui::{motion, tokens};
+    use nsh_core::platform::{Idiom, Os};
+
+    let fixture = support::AppFixture::new();
+    let workspace = workspace_with_two_documents();
+    let mut app = start_app_with(
+        &fixture,
+        workspace.path(),
+        support::Start::new().os(Os::Windows).idiom(Idiom::Desktop),
+    );
+    let batches = Arc::new(Mutex::new(Vec::<MountItem>::new()));
+    app.observe({
+        let batches = batches.clone();
+        move |_, batch| {
+            batches
+                .lock()
+                .expect("batch record")
+                .extend(batch.items.iter().cloned());
+        }
+    });
+    app.press_key("mod+p").expect("open the palette");
+    app.wait_for("id:palette-rows").expect("the rows");
+    let row = |app: &Headless, name: &str| {
+        let style = app
+            .screen()
+            .span_style(&format!("id:palette-row >> text:{name}"))
+            .unwrap_or_else(|why| panic!("the `{name}` label: {why}"));
+        (style.color, label_transition(&batches, name).0)
+    };
+
+    let second = "id:palette-row >> text:second.md";
+    assert_eq!(
+        row(&app, "second.md").0,
+        tokens::LIGHT.ink_rest,
+        "the row rests in its quiet ink"
+    );
+    app.hover(second).expect("hover the row");
+    app.settle();
+    assert_eq!(
+        row(&app, "second.md"),
+        (tokens::LIGHT.ink, motion::HOVER_MS),
+        "the ink steps to the hover ink over the hover token's ease-out"
+    );
+
+    // The keyboard's highlight step is in the "stays instant" list, and only
+    // the row it lands on changes its timing.
+    app.press_key("down").expect("step the highlight");
+    app.settle();
+    let stepped = ["first.md", "second.md"].map(|name| (name, row(&app, name)));
+    let highlighted: Vec<&str> = stepped
+        .iter()
+        .filter(|(_, (color, _))| *color == tokens::LIGHT.ink)
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(highlighted.len(), 1, "one row is highlighted: {stepped:?}");
+    for (name, (color, duration)) in stepped {
+        if color == tokens::LIGHT.ink {
+            assert_eq!(duration, 0.0, "`{name}` takes the highlight at once");
+        } else {
+            assert_eq!(
+                duration,
+                motion::HOVER_MS,
+                "`{name}` was not stepped and keeps the hover timing"
+            );
+        }
+    }
+    assert_eq!(
+        label_transition(&batches, "second.md").1,
+        [0.23, 1.0, 0.32, 1.0],
+        "the curve is the hover token's either way"
+    );
+
+    // The next pointer step puts the hover timing back.
+    app.hover("id:palette-row >> text:first.md")
+        .expect("hover the other row");
+    app.settle();
+    assert!(
+        row(&app, "first.md").1 == motion::HOVER_MS || row(&app, "second.md").1 == motion::HOVER_MS,
+        "a hover restores the hover timing"
+    );
+}
+
+/// The latest colour transition mounted on the text whose content is
+/// `content`, as its duration and curve.
+fn label_transition(batches: &Arc<Mutex<Vec<MountItem>>>, content: &str) -> (f32, [f32; 4]) {
+    let batches = batches.lock().expect("batch record");
+    let label = batches
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == content => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the `{content}` label"));
+    batches
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == label => {
+                style.transition.map(|t| (t.duration, t.easing))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the `{content}` label's colour transition"))
 }
 
 fn workspace_with_two_documents() -> tempfile::TempDir {
