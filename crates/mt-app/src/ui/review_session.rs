@@ -1,6 +1,19 @@
-//! The review session: its focus, observers, keys and revision lifecycle.
+//! Review UI session: focus scheduling, result observation, stale drain,
+//! keyboard shortcuts and revision handoff.
 
-use super::*;
+use std::time::Duration;
+
+use nsh_core::{element::KeyOptions, keymap::When, prelude::*};
+
+use crate::{
+    state::{AppState, ReviewView},
+    ui::{
+        glow,
+        motion::Heat,
+        review::{current_question, priority_order, reviewed_tab},
+        room,
+    },
+};
 
 /// What the field remembers between rebuilds. One per window.
 #[derive(Clone, Default, PartialEq)]
@@ -378,8 +391,6 @@ fn drain_emitters(emitters: &Emitters) {
         heat.drain();
     }
 }
-
-// ─── the body, by state ──────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
