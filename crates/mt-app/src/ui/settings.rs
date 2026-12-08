@@ -1030,6 +1030,7 @@ fn choice_row<T: Copy + PartialEq + 'static>(
         .role(AccessibilityRole::Radiogroup)
         .optional_label(Some(SharedString::from(label)))
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap(px(SPACE_3));
     if !label.is_empty() {
@@ -1937,5 +1938,114 @@ mod tests {
             "text:Could not delete the stored credential. Try again, or remove it in your OS keychain.",
         )
         .expect("the failed delete reaches the editor status line");
+    }
+
+    #[component]
+    fn CompactSettingsProbe() -> impl IntoElement {
+        crate::ui::fonts::register();
+        let state = AppState::with_vault(mt_core::credentials::CredentialVault::with_test_store(
+            Arc::new(FakeCredentialStore::new()),
+        ));
+        state.open_settings();
+        view()
+            .flex_1()
+            .h(relative(1.0))
+            .w_full()
+            .flex_col()
+            .bg(move || tokens::palette().room)
+            .text_color(move || tokens::palette().ink)
+            .font_family(FONT_UI)
+            .text_size(px(TYPE_UI))
+            .line_height(px(TYPE_UI_LINE))
+            .child(crate::ui::shell::shell(
+                state,
+                Language::English,
+                tokens::Layout::of(720.0),
+            ))
+    }
+
+    #[test]
+    fn provider_choice_row_wraps_without_overflow_at_720x480() {
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config = nsh_engine::EngineConfig::new(
+                nsh_testing::windowed_root::<CompactSettingsProbe>().tokens(tokens::theme()),
+            );
+            config.environment.color_scheme = scheme;
+            let mut app = nsh_testing::Headless::start(config).expect("start Settings");
+            app.set_viewport(nsh_core::Size::new(px(720.0), px(480.0)))
+                .expect("set 720x480 viewport");
+            app.first_render().expect("first render");
+            app.wait_for("id:settings-provider-openai-responses")
+                .expect("wire format choices rendered");
+
+            let nodes = app.screen().layout_nodes();
+            let bounds = |test_id: &str| {
+                nodes
+                    .iter()
+                    .find(|node| node.test_id.as_deref() == Some(test_id))
+                    .map(|node| node.bounds)
+                    .unwrap_or_else(|| panic!("missing {test_id} in {scheme:?}"))
+            };
+            let page = bounds("settings-page");
+            let content = bounds("settings-content");
+            let row = bounds("settings-provider");
+            let best = bounds("settings-provider-best");
+            let responses = bounds("settings-provider-openai-responses");
+            let right = |b: nsh_core::Bounds<Points>| b.origin.x.0 + b.size.width.0;
+            let bottom = |b: nsh_core::Bounds<Points>| b.origin.y.0 + b.size.height.0;
+            let limit = (page.origin.x.0 + page.size.width.0).min(720.0);
+
+            for id in [
+                "settings-provider-best",
+                "settings-provider-anthropic",
+                "settings-provider-openai-chat",
+                "settings-provider-openai-responses",
+            ] {
+                let chip = bounds(id);
+                assert!(
+                    chip.size.width.0 > 0.0 && chip.size.height.0 > 0.0,
+                    "{scheme:?}: {id} has non-zero bounds: {chip:?}",
+                );
+                assert!(
+                    chip.origin.x.0 >= row.origin.x.0 - 1.0,
+                    "{scheme:?}: {id} left edge ({:.1}) precedes row ({:.1})",
+                    chip.origin.x.0,
+                    row.origin.x.0,
+                );
+                assert!(
+                    right(chip) <= right(content) + 1.0,
+                    "{scheme:?}: {id} right edge ({:.1}) exceeds settings-content ({:.1})",
+                    right(chip),
+                    right(content),
+                );
+                assert!(
+                    right(chip) <= limit + 1.0,
+                    "{scheme:?}: {id} right edge ({:.1}) overflows viewport ({:.1})",
+                    right(chip),
+                    limit,
+                );
+                assert!(
+                    bottom(chip) <= bottom(row) + 1.0,
+                    "{scheme:?}: {id} bottom edge ({:.1}) exceeds row ({:.1})",
+                    bottom(chip),
+                    bottom(row),
+                );
+            }
+            assert!(
+                responses.origin.y.0 >= bottom(best) - 1.0,
+                "{scheme:?}: settings-provider-openai-responses ({:?}) should wrap onto a new line below settings-provider-best ({:?})",
+                responses,
+                best,
+            );
+            assert!(
+                right(row) <= limit + 1.0,
+                "{scheme:?}: settings-provider row right edge ({:.1}) overflows viewport ({:.1})",
+                right(row),
+                limit,
+            );
+        }
     }
 }
