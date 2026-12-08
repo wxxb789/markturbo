@@ -42,9 +42,7 @@ mod notices_conflict;
 mod notices_status;
 
 pub use guard::{guard, guard_is_open};
-pub use notices_conflict::{
-    conflict_banner, conflict_decorations, conflict_focus_line, has_conflict,
-};
+pub(crate) use notices_conflict::{conflict_banner, conflict_decorations, has_conflict};
 #[cfg(test)]
 use notices_status::clear_status_if_current;
 use notices_status::field_overlay_inset;

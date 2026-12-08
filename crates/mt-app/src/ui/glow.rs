@@ -347,7 +347,7 @@ pub fn document_decorations(_state: &AppState, tab: &Tab) -> Vec<EditorDecoratio
     // Once the drain has run, the light is gone but the afterimage stays:
     // neutral ink on a ghost plate, at the positions the findings held.
     let drained = e.stale_ms.is_some_and(|stale| now >= stale + e.drain_ms);
-    let mut out = Vec::with_capacity(e.anchors.len() * if e.pulse { 2 } else { 1 });
+    let mut out = Vec::new();
     for (index, slot) in e.anchors.iter().enumerate() {
         let Some(anchor) = slot else { continue };
         let heat = heat_at(&e, index, now, reduced);

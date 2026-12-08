@@ -88,7 +88,7 @@ fn write<T: Clone + PartialEq + 'static>(signal: Signal<T>, value: T) {
 }
 
 /// Whether the active document differs from what is on disk.
-pub fn has_conflict(state: &AppState) -> bool {
+pub(crate) fn has_conflict(state: &AppState) -> bool {
     state
         .active_tab()
         .is_some_and(|tab| tab.conflict.get() || tab.disk_missing.get())
@@ -117,7 +117,7 @@ fn line_for(state: &AppState, language: Language) -> impl Fn() -> SharedString +
 /// the way the status copy promises). A file that moved or was deleted has no
 /// disk version to compare with or take, so it offers Keep mine, Save As and
 /// Close.
-pub fn conflict_banner(
+pub(crate) fn conflict_banner(
     state: AppState,
     language: Language,
     on_reflow: impl Fn(f32) + Clone + 'static,
@@ -582,7 +582,7 @@ fn comparison_content(state: &AppState, tab: &Tab) -> Option<Comparison> {
 /// them to a document whose `conflict` is false. The compared file's text is
 /// read when the comparison opens ([`crate::state::AppState::refresh_conflict_disk`]);
 /// until then there is nothing to mark.
-pub fn conflict_decorations(state: &AppState, tab: &Tab) -> Vec<EditorDecoration> {
+pub(crate) fn conflict_decorations(state: &AppState, tab: &Tab) -> Vec<EditorDecoration> {
     if !tab.conflict.get() {
         return Vec::new();
     }
@@ -615,7 +615,7 @@ pub fn conflict_decorations(state: &AppState, tab: &Tab) -> Vec<EditorDecoration
 /// view (`reveal_position`, centred) while `tab`'s comparison is open. The
 /// first differing line of the current difference; `None` when the
 /// comparison is closed or nothing differs.
-pub fn conflict_focus_line(state: &AppState, tab: &Tab) -> Option<u32> {
+fn conflict_focus_line(state: &AppState, tab: &Tab) -> Option<u32> {
     if !tab.conflict.get() {
         return None;
     }

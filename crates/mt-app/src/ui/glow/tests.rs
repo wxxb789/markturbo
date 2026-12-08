@@ -68,6 +68,22 @@ fn a_line_anchor_spans_its_lines_and_names_them() {
 }
 
 #[test]
+fn finding_lines_handles_ranges_ending_in_multibyte_characters() {
+    let text = "第一行\n第二行中文\n第三行\n";
+    let second_start = text.find("第二行").unwrap() as u64;
+    let second_len = "第二行中文".len() as u64;
+    let byte_finding = stated("第二行中文", second_start, second_len);
+    assert_eq!(finding_lines(&byte_finding, text), Some((2, 2)));
+
+    let line_finding = ReviewFindingView {
+        stated: false,
+        text: "跨行说明".to_owned(),
+        location: Some(SourceLocation::lines(1, 2)),
+    };
+    assert_eq!(finding_lines(&line_finding, text), Some((1, 2)));
+}
+
+#[test]
 fn the_heat_rises_cools_holds_and_drains() {
     let mut e = live(2);
     assert_eq!(heat_at(&e, 0, 0.0, false), 0.0);
