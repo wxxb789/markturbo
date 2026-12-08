@@ -89,7 +89,7 @@
   fails, `GetForegroundWindow` is None, the clipboard is unavailable and the
   visual matrix returns blank cells for low-content states, while the harness
   itself requires an active, unlocked input desktop (`input_desktop()` calls
-  `SwitchDesktop` in `scripts/markturbo_tools/native/win32.py`). Measured on
+  `SwitchDesktop` in `scripts/markturbo_tools/native/win32_desktop.py`). Measured on
   2026-11-14: Windows **virtual desktops do not isolate input** (`EnumDesktops`
   returns only `Default`), `tscon <id> /dest:console` needs administrator rights
   (Error 5 on this machine), `Get-VM` is permission-denied and this account has

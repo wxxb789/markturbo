@@ -282,15 +282,18 @@ dispatches canonical subcommands; `checks.py` owns the explicit portable test
 list and validation tiers. Native acceptance is never found by test discovery:
 `native/runtime.py` owns the shared primitives (errors, evidence writing and
 validation, metrics, hashing and file helpers, and the `RunOutcome` value a
-goal run or suite reduces its result to), `native/win32.py` the Windows
-preflight, process control and clipboard, `native/app.py` the UIA page object
-and `native/lifecycle.py` the hash-bound case lifecycle and strict process
-close. Goal 02/03/06/07 modules
-retain their distinct scenario, privacy, evidence, and failure policies. Goal 07's
-`native/goal07_provider.py` owns only the deterministic loopback request/response
-protocol; its per-run request count is derived from recorded case observations,
-not a process-global evidence object. Merging goal policies into runtime would
-obscure which user operation and consent boundary each case proves.
+goal run or suite reduces its result to). Behind `native/win32.py`'s clipboard
+and platform interface, `win32_desktop.py` owns session, window and input
+operations and `win32_job.py` owns suspended launch and Job Object teardown.
+The `native/app.py` page object owns launch and MarkTurbo workflows over the
+UIA queries and actions in `app_uia.py`; `native/lifecycle.py` owns hash-bound
+case execution and strict process close. Each goal retains its own scenario,
+privacy, evidence, and failure policies. Goal 07 keeps edit replay and exact
+observation expectations with the scenario. Its sandbox fixture and sampling
+(`goal07_fixture.py`), evidence schema and scans (`goal07_evidence.py`), and
+deterministic loopback protocol (`goal07_provider.py`) have separate owners.
+The per-run request count comes from recorded case observations, not a
+process-global evidence object.
 
 Each native launch joins its own non-breakaway Windows Job Object before its
 suspended primary thread resumes. Teardown waits for the private completion
@@ -298,9 +301,10 @@ port's active-process-zero notification, including when the parent has already
 exited. A missing notification fails closed: neither the final artifact scan
 nor isolation removal may infer browser quiescence from parent exit alone.
 
-Other large Python sources keep separate owners: `evaluation.py` records Goal 06
-owner judgments; `revision_evaluation/` binds Goal 07 registry, machine and
-native receipts to owner judgments; `goal04/` owns build/evidence policy; and
+`evaluation/corpus.py` verifies the immutable corpus that Goal 06 and Goal 07
+share. `evaluation/evidence.py` records and validates Goal 06 owner judgments;
+`revision_evaluation/` binds Goal 07 registry, machine and native receipts to
+owner judgments. `goal04/` owns build/evidence policy, and
 `probe/` owns Windows measurement and process observations. Their output
 contracts and failure paths differ. Reused A-B-B-A scheduling and paired
 comparison arithmetic live in `metrics.py`; callers retain their averaging,
