@@ -77,6 +77,7 @@ mod context;
 mod copy;
 pub(crate) mod disk;
 pub(crate) mod drop;
+mod editor_bridge;
 pub(crate) mod flow_copy;
 mod focus;
 mod guard;
@@ -92,9 +93,11 @@ mod revision_ledger;
 mod settings;
 mod tabs;
 mod translation;
+mod types;
 mod view;
 mod workspace;
 
+use editor_bridge::{EditorAnchor, SourceSelection};
 pub(crate) use guard_types::SaveAsOutcome;
 pub use guard_types::{GuardChoice, GuardKind, GuardRequest};
 pub(crate) use layer::ClosedLayer;
@@ -113,6 +116,13 @@ use revision_ledger::{LedgerRefusal, RevisionLedger};
 pub(crate) use translation::PendingTranslation;
 #[cfg(any(test, feature = "test-vault"))]
 pub use translation::translation_superseded;
+#[cfg(test)]
+pub(crate) use types::FocusTarget;
+pub use types::{CredentialStatus, DocumentFocus, Entry, Pane, StatusMessage, Tab, View};
+pub(crate) use types::{
+    CredentialStatusKey, ReviewOrigin, StatusKind, StatusSurface, UndoNotice, model_base_url_valid,
+};
+use types::{FolderOpenRequest, PendingCredentialRemoval, SourceEditor};
 pub(crate) use view::{FieldSurface, TrackCurve, TrackTween};
 #[cfg(any(test, feature = "test-vault"))]
 pub use workspace::search_superseded;
@@ -126,261 +136,6 @@ static FIRST_LAUNCH_CHECKED: AtomicBool = AtomicBool::new(false);
 #[cfg(any(test, feature = "test-vault"))]
 pub(crate) fn reset_first_launch_check() {
     FIRST_LAUNCH_CHECKED.store(false, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// The three stops on the document's view track.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum View {
-    Edit,
-    Split,
-    Preview,
-}
-
-impl View {
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Edit => Self::Split,
-            Self::Split => Self::Preview,
-            Self::Preview => Self::Edit,
-        }
-    }
-
-    pub(crate) fn stop(self) -> f32 {
-        match self {
-            Self::Edit => 1.0,
-            Self::Split => 0.5,
-            Self::Preview => 0.0,
-        }
-    }
-}
-
-/// The stored pane, including the compatibility renderer where applicable.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Pane {
-    #[default]
-    Source,
-    Preview,
-    Web,
-    Split,
-    SplitWeb,
-}
-
-impl Pane {
-    pub fn view(self) -> View {
-        match self {
-            Self::Source => View::Edit,
-            Self::Split | Self::SplitWeb => View::Split,
-            Self::Preview | Self::Web => View::Preview,
-        }
-    }
-
-    pub fn web(self) -> bool {
-        matches!(self, Self::Web | Self::SplitWeb)
-    }
-
-    pub fn from_view(view: View, web: bool) -> Self {
-        match (view, web) {
-            (View::Edit, _) => Self::Source,
-            (View::Split, false) => Self::Split,
-            (View::Split, true) => Self::SplitWeb,
-            (View::Preview, false) => Self::Preview,
-            (View::Preview, true) => Self::Web,
-        }
-    }
-
-    pub(crate) fn of(stored: mt_core::settings::DocumentPane) -> Self {
-        match stored {
-            mt_core::settings::DocumentPane::Source => Pane::Source,
-            mt_core::settings::DocumentPane::Preview => Pane::Preview,
-            mt_core::settings::DocumentPane::Web => Pane::Web,
-            mt_core::settings::DocumentPane::Split => Pane::Split,
-            mt_core::settings::DocumentPane::SplitWeb => Pane::SplitWeb,
-        }
-    }
-
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn stored(self) -> mt_core::settings::DocumentPane {
-        match self {
-            Pane::Source => mt_core::settings::DocumentPane::Source,
-            Pane::Preview => mt_core::settings::DocumentPane::Preview,
-            Pane::Web => mt_core::settings::DocumentPane::Web,
-            Pane::Split => mt_core::settings::DocumentPane::Split,
-            Pane::SplitWeb => mt_core::settings::DocumentPane::SplitWeb,
-        }
-    }
-}
-
-/// One row of the sidebar.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-    pub path: PathBuf,
-    pub name: String,
-    pub depth: usize,
-    pub is_dir: bool,
-}
-
-/// One open document.
-#[derive(Clone)]
-pub struct Tab {
-    pub id: u64,
-    pub path: PathBuf,
-    pub title: SharedString,
-    pub text: Signal<SharedString>,
-    pub dirty: Signal<bool>,
-    pub revision: Signal<u64>,
-    pub pane: Signal<Pane>,
-    // Edit has no compatibility variant in the stored pane enum.
-    web_preference: Signal<bool>,
-    pub conflict: Signal<bool>,
-    /// The file this tab reads is gone from disk (moved or deleted): the
-    /// banner offers Save As. Cleared when it appears again.
-    pub disk_missing: Signal<bool>,
-    pub untitled: bool,
-    pub recovery_key: RecoveryKey,
-    pub loaded: Rc<RefCell<LoadedFile>>,
-    /// The normalized key a watcher event and a drop de-duplication match
-    /// this tab by. Rebuilt when a disk snapshot is adopted, because a
-    /// symbolic link's resolved target can change then.
-    watch: Rc<RefCell<WatchIdentity>>,
-    /// The latest Reload this tab asked for: an older request's answer that
-    /// comes back later writes nothing.
-    reload: TicketSlot,
-    /// Advanced by every path that moves this tab's disk baseline: a save, a
-    /// confirmation's overwrite, an adoption, or a disk event. A pending read
-    /// or confirmation from an older baseline never commits.
-    disk_generation: TicketSlot,
-    /// Owns the two ticket signals above so closing the tab disposes their
-    /// nodes instead of keeping them in the app's graph.
-    tickets_owner: Rc<Owner>,
-    /// The resolved target the latest disk read saw when it differed from the
-    /// adopted identity, normalized. A dirty tab's retargeted link keeps this
-    /// target watched until the conflict resolves.
-    detected_target: Rc<RefCell<Option<PathBuf>>>,
-}
-
-impl Tab {
-    pub(crate) fn web_compat(&self) -> bool {
-        let pane = self.pane.get();
-        if pane.view() == View::Edit {
-            self.web_preference.get()
-        } else {
-            pane.web()
-        }
-    }
-
-    // The exact spelling only: `Plan.md` and `plan.md` are two documents,
-    // even where a case-sensitive directory keeps both.
-    fn reads_key_exactly(&self, key: &Path) -> bool {
-        !self.untitled
-            && (self.watch.borrow().reads_exactly(key)
-                || self.detected_target.borrow().as_deref() == Some(key))
-    }
-}
-
-impl PartialEq for Tab {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-
-/// One folder open's request ticket and the "Opening folder…" status it wrote,
-/// so a cancelled open clears a notice that is still its own and never the
-/// newer open's.
-#[derive(Clone, Copy)]
-struct FolderOpenRequest {
-    ticket: Ticket,
-    status: Ticket,
-}
-
-/// A mounted source editor's handle and the tab it edits.
-type SourceEditor = (u64, ComponentRef<Editor>);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StatusSurface {
-    Editor,
-    Review,
-    Settings,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StatusKind {
-    Info,
-    Success,
-    Error,
-}
-
-#[derive(Clone)]
-pub(crate) struct UndoNotice {
-    pub(crate) label: fn(Language) -> &'static str,
-    /// Returns a localized failure notice when the reversal could not happen,
-    /// so the caller can keep the action live for a retry.
-    pub(crate) reverse: Rc<dyn Fn() -> Result<(), SharedString>>,
-    pub(crate) commit: Rc<dyn Fn()>,
-}
-
-#[derive(Clone, Default)]
-pub struct StatusMessage {
-    pub(crate) text: SharedString,
-    // A live Undo's own result: the status line re-renders it after a
-    // language switch, and the hold's end clears it. A newer notice clears
-    // this with its own text.
-    pub(crate) text_fn: Option<fn(Language) -> &'static str>,
-    pub(crate) count: Option<SharedString>,
-    pub(crate) action: Option<UndoNotice>,
-}
-
-impl PartialEq for StatusMessage {
-    fn eq(&self, other: &Self) -> bool {
-        self.text == other.text
-            && self.count == other.count
-            && self.action.is_some() == other.action.is_some()
-    }
-}
-
-impl StatusMessage {
-    pub(crate) fn plain(text: impl Into<SharedString>) -> Self {
-        Self {
-            text: text.into(),
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn counted(text: impl Into<SharedString>, count: impl Into<SharedString>) -> Self {
-        Self {
-            text: text.into(),
-            count: Some(count.into()),
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn undoable(
-        text: fn(Language) -> &'static str,
-        language: Language,
-        action: UndoNotice,
-    ) -> Self {
-        Self {
-            text: SharedString::from(text(language)),
-            text_fn: Some(text),
-            count: None,
-            action: Some(action),
-        }
-    }
-
-    pub(crate) fn text_in(&self, language: Language) -> SharedString {
-        match self.text_fn {
-            Some(text) => SharedString::from(text(language)),
-            None => self.text.clone(),
-        }
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.text.is_empty()
-    }
-}
-
-struct PendingCredentialRemoval {
-    target: String,
-    captured: Option<ResolvedCredential>,
 }
 
 /// The shell's state.
@@ -574,88 +329,6 @@ pub struct AppState {
     next_id: Rc<Cell<u64>>,
 }
 
-/// The source editor's primary selection in the editor's own coordinates:
-/// a line from 0 and a column in UTF-16 code units, from where it started
-/// (`anchor`) to where the caret is (`head`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SourceSelection {
-    anchor: (u32, u32),
-    head: (u32, u32),
-}
-
-impl SourceSelection {
-    /// The selection as a byte range of `text`, ordered and clamped to the
-    /// text; `None` when it selects nothing.
-    fn byte_range(&self, text: &str) -> Option<(usize, usize)> {
-        let anchor = byte_offset(text, self.anchor);
-        let head = byte_offset(text, self.head);
-        let (start, end) = (anchor.min(head), anchor.max(head));
-        (start < end).then_some((start, end))
-    }
-}
-
-/// The byte offset of an editor position (line from 0, UTF-16 column) in
-/// `text`, clamped to the end of its line (before its line break) and to the
-/// end of the text.
-fn byte_offset(text: &str, (line, column): (u32, u32)) -> usize {
-    let mut start = 0;
-    for _ in 0..line {
-        match line_bounds(text, start).1 {
-            Some(next) => start = next,
-            None => return text.len(),
-        }
-    }
-    let line_text = &text[start..line_bounds(text, start).0];
-    let mut units = 0;
-    for (offset, character) in line_text.char_indices() {
-        if units >= column as usize {
-            return start + offset;
-        }
-        units += character.len_utf16();
-    }
-    start + line_text.len()
-}
-
-/// Where the line starting at byte `start` of `text` ends (before its break)
-/// and where the next line starts, if one does. Lines break as the source
-/// editor breaks them: at `\r\n`, `\n` or a lone `\r`.
-fn line_bounds(text: &str, start: usize) -> (usize, Option<usize>) {
-    match text[start..].find(['\r', '\n']) {
-        None => (text.len(), None),
-        Some(at) => {
-            let end = start + at;
-            let next = if text[end..].starts_with("\r\n") {
-                end + 2
-            } else {
-                end + 1
-            };
-            (end, Some(next))
-        }
-    }
-}
-
-/// The tab and source state a prepared Review belongs to.
-#[derive(Clone, Copy)]
-pub(crate) struct ReviewOrigin {
-    tab_id: u64,
-    snapshot: SourceSnapshot,
-}
-
-/// A request to align one source line with the column's reading position.
-/// The request scrolls the source view only; document contents are unchanged.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DocumentFocus {
-    /// The tab the line belongs to; another tab's request is ignored.
-    pub tab: u64,
-    /// The line, from 0.
-    pub line: u32,
-    /// Whether this request may glide; frequent and keyboard navigation cuts.
-    pub animated: bool,
-    /// Bumped by every request, so asking again for the same line levels it
-    /// again.
-    pub request: u64,
-}
-
 impl AppState {
     /// The state over the platform's secure store; in a test build, over
     /// this process's in-memory store instead (the `test_vault` module).
@@ -720,7 +393,8 @@ impl AppState {
         };
         // With nothing to report the status line starts empty: the welcome's
         // own choices and its local-only line say how to begin, once.
-        let status = StatusMessage::plain(notice.clone().unwrap_or_default());
+        let has_notice = notice.is_some();
+        let status = StatusMessage::plain(notice.unwrap_or_default());
         let usage = UsageStore::open(settings.usage_metrics_enabled);
         let settings_base_url_saved = Rc::new(RefCell::new(settings.model_base_url.clone()));
         let state = Self {
@@ -734,9 +408,9 @@ impl AppState {
             view_track: signal(chosen_pane.view().stop()),
             status: signal(status),
             status_generation: TicketSlot::new(),
-            status_held: signal(notice.is_some()),
+            status_held: signal(has_notice),
             status_surface: signal(StatusSurface::Editor),
-            status_error: signal(notice.is_some()),
+            status_error: signal(has_notice),
             search_query: signal(String::new()),
             search_results: signal(Vec::new()),
             search_ran: signal(false),
@@ -875,45 +549,6 @@ impl AppState {
     }
 }
 
-pub(crate) fn model_base_url_valid(settings: &SettingsData) -> bool {
-    let raw = settings.model_base_url.trim();
-    if raw.is_empty() {
-        return true;
-    }
-    let provider = mt_core::model::Provider::from_key(settings.model_provider.trim())
-        .unwrap_or(mt_core::model::Provider::OpenAiChat);
-    mt_core::model::EndpointIdentity::parse(provider, Some(raw)).is_ok()
-}
-
-/// The settings [`AppState::credential_status_cached`] depends on: the wire
-/// format, the base URL, the endpoint's environment authorization, and the
-/// credential revision.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CredentialStatusKey {
-    provider: String,
-    base_url: String,
-    environment_identity: String,
-    revision: u64,
-}
-
-/// How the configured endpoint's model credential resolves right now, as the
-/// settings page's status line says it. Never carries the key itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CredentialStatus {
-    /// No usable endpoint: no wire format chosen, or the base URL is invalid.
-    Unconfigured,
-    /// A wire format and endpoint are set, but no key is available.
-    Missing,
-    /// A key held for this process only.
-    Session,
-    /// A key in the platform's secure store (Windows Credential Manager).
-    Stored,
-    /// A key from the provider's environment variable.
-    Environment,
-    /// The secure store could not be read.
-    Unavailable,
-}
-
 impl Default for AppState {
     fn default() -> Self {
         Self::new()
@@ -946,86 +581,11 @@ fn flatten(nodes: &[FileNode], depth: usize, out: &mut Vec<Entry>) {
     }
 }
 
-/// The mounted editor's place in `tab`: its caret and selection in
-/// line/column terms, the scroll offset it was read at, and whether the
-/// caret was visible then — a reader who scrolled away keeps the viewport.
-struct EditorAnchor {
-    editor: ComponentRef<Editor>,
-    selections: Vec<EditorSelection>,
-    scroll: Point<Points>,
-    caret_visible: bool,
-}
-
-/// Puts the mounted editor's anchor back once the adopted text is in it, if
-/// that adoption is still the shown one. The new value commits on a later
-/// frame, so a few frames are spent waiting for it; then a caret is restored
-/// by line and column — the editor's own offset mapping would land it on
-/// another line when the text above it changed length — while a non-empty
-/// selection keeps the editor's own mapping, which the Selection review scope
-/// reads as it shows it (see `review.rs`'s stale-selection test). The scroll offset is
-/// restored first, and a caret the restored offset cannot show is revealed,
-/// so the caret line stays inside the viewport even when the new text wraps
-/// more rows above it.
-fn restore_editor_anchor(
-    anchor: EditorAnchor,
-    text: String,
-    revision: Signal<u64>,
-    version: u64,
-    frames_left: u8,
-) {
-    request_animation_frame(move |_| {
-        if revision.get_untracked() != version {
-            return;
-        }
-        let Some(api) = anchor.editor.api::<EditorApi>() else {
-            return;
-        };
-        if api.value() != text {
-            // The shown text is not the reloaded version — the retries ran
-            // out, or something else replaced it. Its position is meaningless
-            // against other text, so it is never applied there.
-            if frames_left > 0 {
-                restore_editor_anchor(anchor, text, revision, version, frames_left - 1);
-            }
-            return;
-        }
-        if revision.get_untracked() != version {
-            return;
-        }
-        if !anchor.selections.is_empty()
-            && anchor
-                .selections
-                .iter()
-                .all(|selection| selection.anchor == selection.head)
-        {
-            api.set_selections(anchor.selections.clone());
-        }
-        api.set_scroll_offset(anchor.scroll);
-        if anchor.caret_visible
-            && let Some(head) = anchor.selections.last().map(|selection| selection.head)
-        {
-            api.reveal_position(head, false);
-        }
-    });
-}
-
 /// The one absolute spelling the app registers and matches paths by: a path
 /// already absolute is unchanged, and a relative one joins the process's
 /// current directory, as `MARKTURBO_OPEN=notes` names one.
 fn absolute_path(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
-}
-
-/// What the last local focus move handed the keyboard to, for the lib tests:
-/// one per app, so parallel tests cannot see each other's focus.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FocusTarget {
-    Editor,
-    Document(u64),
-    Guard,
-    Palette,
-    Compare,
 }
 
 #[cfg(test)]

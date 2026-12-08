@@ -575,7 +575,7 @@ impl AppState {
             self.sync_document_watches();
         }
         if let Some(anchor) = anchor {
-            restore_editor_anchor(anchor, restored, tab.revision, version, 2);
+            anchor.restore(restored, tab.revision, version);
         }
     }
 
@@ -586,32 +586,7 @@ impl AppState {
         if id != tab.id {
             return None;
         }
-        let api = editor.api::<EditorApi>()?;
-        let selections = api.selections();
-        let visible = api.visible_range();
-        // The visible range names the first and last wrapped rows, so its
-        // columns tell wrapped segments of one line apart: a caret the reader
-        // scrolled past on the same line is not visible.
-        // `visible.end` is the exclusive end of the last visible row. A caret
-        // there is visible only when that row ends its line: a wrapped
-        // continuation would draw the caret on the off-screen row below.
-        let last_row_ends_line = {
-            let line_end = api.offset_to_position(
-                api.position_to_offset(EditorPosition::new(visible.end.line, u32::MAX)),
-            );
-            line_end == visible.end
-        };
-        let caret_visible = selections.last().is_none_or(|selection| {
-            visible.start <= selection.head
-                && (selection.head < visible.end
-                    || (selection.head == visible.end && last_row_ends_line))
-        });
-        Some(EditorAnchor {
-            editor,
-            selections,
-            scroll: api.scroll_offset(),
-            caret_visible,
-        })
+        EditorAnchor::capture(editor)
     }
 
     pub(super) fn write_model_text(&self, tab: &Tab, text: String) {
