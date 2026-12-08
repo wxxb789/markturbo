@@ -681,7 +681,7 @@ mod tests {
         // What the text engine resolves on Windows: the file's legacy name
         // (name table ID 1), then the typographic one, then the platform's
         // own fallbacks. The resolution itself is proven through the real
-        // engine in `document::tests::the_ui_and_model_lists_resolve_to_martian`.
+        // engine in `document::tests::fonts::the_ui_and_model_lists_resolve_to_martian`.
         let cjk = if cfg!(target_os = "windows") {
             "DengXian"
         } else if cfg!(target_os = "macos") {
