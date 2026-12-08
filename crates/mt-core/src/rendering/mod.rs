@@ -202,7 +202,7 @@ static CACHE: LazyLock<Mutex<HashMap<String, RenderOutcome>>> =
 
 /// Turn a renderer's error text into a diagnostic, anchored to a line when one
 /// is reported.
-pub(super) fn diagnose(id: &str, display_name: &str, error: &str) -> Diagnostic {
+fn diagnose(id: &str, display_name: &str, error: &str) -> Diagnostic {
     let message = error
         .lines()
         .find(|l| !l.trim().is_empty())
@@ -219,7 +219,7 @@ pub(super) fn diagnose(id: &str, display_name: &str, error: &str) -> Diagnostic 
 }
 
 /// Find a `line N` or `N:M:` style line number in renderer output.
-pub(super) fn extract_line(text: &str) -> Option<usize> {
+fn extract_line(text: &str) -> Option<usize> {
     // `12:3: message` — the shape d2-little uses.
     for line in text.lines() {
         let trimmed = line.trim();

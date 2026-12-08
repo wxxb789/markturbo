@@ -4,14 +4,14 @@
 //! an effect into a [`Signal<String>`] so WebView navigation never happens
 //! during render.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use mt_core::{Document, settings::Language};
 use nsh_core::prelude::*;
 
 use crate::{
     i18n::{self, Key},
-    state::{AppState, Tab},
+    state::AppState,
     ui::{motion, prims, tokens},
     web,
 };
@@ -27,14 +27,18 @@ pub fn web(state: AppState, language: Language) -> AnyElement {
         return quiet_label(move || SharedString::from(i18n::t(language, Key::ModeWeb)))
             .into_element();
     };
+    let tab_id = tab.id;
     let text = tab.text;
-    reading_frame(&state, Some(tab.id), "web-pane")
+    let path = tab.path;
+    reading_frame(&state, Some(tab_id), "web-pane")
         .child(
             when(
                 move || text.get().trim().is_empty(),
                 move || empty_preview(language),
             )
-            .otherwise(move || web_document(WebDocument::new(tab.clone(), language), language)),
+            .otherwise(move || {
+                web_document(WebDocument::new(text, path.clone(), language), language)
+            }),
         )
         .into_element()
 }
@@ -179,13 +183,11 @@ struct Page {
 
 impl WebDocument {
     /// Writing from the effect defers WebView navigation until after render.
-    fn new(tab: Tab, language: Language) -> WebDocument {
+    fn new(text: Signal<SharedString>, path: PathBuf, language: Language) -> WebDocument {
         let html = signal(String::new());
         let status = signal(WebLoadState::Ready);
         let load_delay = stored(None::<Spawned<()>>);
         let written = signal(None::<Page>);
-        let text = tab.text;
-        let path = tab.path;
         effect(move || {
             let page = Page {
                 text: text.get().to_string(),

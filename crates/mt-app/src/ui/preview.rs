@@ -23,9 +23,12 @@ mod tests;
 
 use std::cell::Cell;
 
-use mt_core::settings::Language;
+use mt_core::{rendering::RenderOutcome, settings::Language};
 use nsh_base::{TextViewMath, TextViewPart, TextViewParts, text_view};
-use nsh_core::{element::StyleRefinement, prelude::*};
+use nsh_core::{
+    element::{ImageSrc, StyleRefinement},
+    prelude::*,
+};
 
 use crate::{
     i18n::{self, Key},
@@ -36,7 +39,7 @@ use crate::{
     },
 };
 
-use self::preprocess::{preprocess_markdown, render_diagram, renderer};
+use self::preprocess::{preprocess_markdown, renderer};
 pub use self::web_pane::web;
 
 /// The preview's first heading: 20/28, two steps under the model's 22/30.
@@ -53,7 +56,7 @@ pub fn column(state: AppState, language: Language) -> impl IntoElement {
         .child(rendered(state, language))
 }
 
-pub(super) fn reading_frame(state: &AppState, tab: Option<u64>, id: &str) -> View {
+fn reading_frame(state: &AppState, tab: Option<u64>, id: &str) -> View {
     let reference = element_ref();
     if let Some(tab) = tab {
         state.attach_reading_view(tab, reference);
@@ -138,11 +141,11 @@ pub fn field(state: AppState, language: Language) -> AnyElement {
 }
 
 /// A quiet label for a surface that has nothing else to say.
-pub(super) fn quiet_label(label: impl IntoReactive<SharedString>) -> impl IntoElement {
+fn quiet_label(label: impl IntoReactive<SharedString>) -> impl IntoElement {
     view().pt(px(tokens::SPACE_2)).child(prims::rest(label))
 }
 
-pub(super) fn empty_preview(language: Language) -> AnyElement {
+fn empty_preview(language: Language) -> AnyElement {
     view()
         .test_id("preview-empty")
         .flex_1()
@@ -257,4 +260,19 @@ fn preview_of(tab: &Tab, language: Language) -> Memo<String> {
     let text = tab.text;
     let path = tab.path.clone();
     computed(move || preprocess_markdown(&text.get(), &path, language))
+}
+
+fn render_diagram(kind: &str, label: &str, source: &str, language: Language) -> AnyElement {
+    match renderer().render(kind, source) {
+        RenderOutcome::Svg(markup) => svg(ImageSrc::svg_markup(&markup)).into_element(),
+        RenderOutcome::Failed(_) => view()
+            .test_id("diagram-failure")
+            .flex_col()
+            .gap(px(tokens::SPACE_2))
+            .child(prims::faint(i18n::diagram_failure_label(language, label)))
+            .child(prims::source_ink(source.to_owned(), move || {
+                tokens::palette().ink_rest
+            }))
+            .into_element(),
+    }
 }

@@ -10,12 +10,8 @@ use mt_core::{
     rendering::{RenderOutcome, RendererRegistry},
     settings::Language,
 };
-use nsh_core::{element::ImageSrc, prelude::*};
 
-use crate::{
-    i18n,
-    ui::{prims, tokens},
-};
+use crate::i18n;
 
 pub(super) fn renderer() -> &'static RendererRegistry {
     static REGISTRY: LazyLock<RendererRegistry> = LazyLock::new(RendererRegistry::with_defaults);
@@ -58,24 +54,4 @@ fn svg_data_uri(markup: &str) -> String {
         }
     }
     uri
-}
-
-pub(super) fn render_diagram(
-    kind: &str,
-    label: &str,
-    source: &str,
-    language: Language,
-) -> AnyElement {
-    match renderer().render(kind, source) {
-        RenderOutcome::Svg(markup) => svg(ImageSrc::svg_markup(&markup)).into_element(),
-        RenderOutcome::Failed(_) => view()
-            .test_id("diagram-failure")
-            .flex_col()
-            .gap(px(tokens::SPACE_2))
-            .child(prims::faint(i18n::diagram_failure_label(language, label)))
-            .child(prims::source_ink(source.to_owned(), move || {
-                tokens::palette().ink_rest
-            }))
-            .into_element(),
-    }
 }
