@@ -1,0 +1,408 @@
+//! File and content search command palette (`Ctrl+P` / `Ctrl+Shift+F`).
+
+use std::path::PathBuf;
+
+use mt_core::settings::Language;
+use nsh_base::input;
+use nsh_core::{Color, prelude::*};
+
+use crate::{
+    i18n::{self, Key},
+    state::AppState,
+    ui::{
+        motion, prims, room, shell,
+        tokens::{
+            self, FONT_INPUT, FONT_UI, Layout, SPACE_1, SPACE_2, SPACE_3, TYPE_UI, TYPE_UI_LINE,
+        },
+    },
+};
+
+use super::copy::{S, s};
+
+/// How many rows the palette lists at once.
+const MAX_ROWS: usize = 200;
+
+/// The palette's own state: whether it is up, which list it shows, the text
+/// being typed, the highlighted row (by its key, which filtering cannot move)
+/// and the query last sent to the search.
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct Palette {
+    pub(super) open: Signal<bool>,
+    mode: Signal<PaletteMode>,
+    filter: Signal<String>,
+    highlighted: Signal<Option<String>>,
+    submitted: Signal<String>,
+}
+
+/// Which list the palette shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum PaletteMode {
+    Files,
+    Search,
+}
+
+impl Palette {
+    /// The palette's signals, made by the room so the shortcuts that open it
+    /// outlive the rail (the Settings page replaces the rail).
+    pub(in crate::ui) fn new(state: &AppState) -> Self {
+        Self {
+            open: state.palette_open,
+            mode: signal(PaletteMode::Files),
+            filter: signal(String::new()),
+            highlighted: signal(None),
+            submitted: signal(String::new()),
+        }
+    }
+
+    /// Opens it on `mode`, with `text` in the input.
+    pub(in crate::ui) fn show(&self, mode: PaletteMode, text: String) {
+        self.mode.set(mode);
+        self.filter.set(text);
+        self.highlighted.set(None);
+        self.submitted.set(String::new());
+        self.open.set(true);
+    }
+
+    pub(super) fn close(&self, state: &AppState) {
+        state.close_palette();
+    }
+
+    /// What the input holds: the filter while listing files, the query while
+    /// searching.
+    fn text(&self, state: &AppState) -> String {
+        match self.mode.get() {
+            PaletteMode::Files => self.filter.get(),
+            PaletteMode::Search => state.search_query.get(),
+        }
+    }
+
+    fn set_text(&self, state: &AppState, text: &str) {
+        self.highlighted.set(None);
+        match self.mode.get() {
+            PaletteMode::Files => self.filter.set(text.to_owned()),
+            PaletteMode::Search => state.search_query.set(text.to_owned()),
+        }
+    }
+
+    /// The row the keyboard is on: the highlighted one while the list still
+    /// holds it, else the first.
+    fn current_row(&self, state: &AppState) -> Option<Row> {
+        let rows = self.rows(state);
+        let highlighted = self.highlighted.get();
+        rows.iter()
+            .find(|row| Some(row.key.as_str()) == highlighted.as_deref())
+            .or_else(|| rows.first())
+            .cloned()
+    }
+
+    /// Moves the highlight by `step` rows through the list it shows now.
+    pub(super) fn step(&self, state: &AppState, step: isize) {
+        let rows = self.rows(state);
+        if rows.is_empty() {
+            return;
+        }
+        let at = self
+            .highlighted
+            .get()
+            .and_then(|key| rows.iter().position(|row| row.key == key))
+            .map_or(0, |at| at as isize);
+        let last = rows.len() as isize - 1;
+        let next = (at + step).clamp(0, last) as usize;
+        self.highlighted.set(Some(rows[next].key.clone()));
+    }
+
+    /// The rows it lists now.
+    fn rows(&self, state: &AppState) -> Vec<Row> {
+        match self.mode.get() {
+            PaletteMode::Files => {
+                let text = self.filter.get();
+                file_rows(state, &text)
+            }
+            PaletteMode::Search => search_rows(state),
+        }
+    }
+}
+
+/// One row of the palette: what it opens, what it shows, and its key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    path: PathBuf,
+    label: SharedString,
+    detail: SharedString,
+    key: String,
+}
+
+fn file_rows(state: &AppState, text: &str) -> Vec<Row> {
+    let needle = text.trim().to_lowercase();
+    state.root.with(|root| {
+        state.entries.with(|entries| {
+            entries
+                .iter()
+                .filter(|entry| !entry.is_dir)
+                .filter(|entry| {
+                    if needle.is_empty() {
+                        return true;
+                    }
+                    entry.name.to_lowercase().contains(&needle)
+                        || entry
+                            .path
+                            .to_string_lossy()
+                            .to_lowercase()
+                            .contains(&needle)
+                })
+                .take(MAX_ROWS)
+                .map(|entry| {
+                    let detail = root
+                        .as_ref()
+                        .and_then(|root| entry.path.strip_prefix(root).ok())
+                        .and_then(|relative| relative.parent())
+                        .map(|folder| folder.display().to_string())
+                        .unwrap_or_default();
+                    Row {
+                        label: SharedString::from(entry.name.clone()),
+                        detail: SharedString::from(detail),
+                        key: entry.path.display().to_string(),
+                        path: entry.path.clone(),
+                    }
+                })
+                .collect()
+        })
+    })
+}
+
+fn search_rows(state: &AppState) -> Vec<Row> {
+    state.search_results.with(|hits| {
+        hits.iter()
+            .map(|hit| Row {
+                key: hit.label.clone(),
+                label: SharedString::from(hit.label.clone()),
+                detail: SharedString::from(""),
+                path: hit.path.clone(),
+            })
+            .collect()
+    })
+}
+
+/// The line the palette draws: an input at the top of the field, the rows it
+/// lists under it, and what the search is doing.
+pub(super) fn palette_line(
+    state: AppState,
+    language: Language,
+    palette: Palette,
+) -> impl IntoElement {
+    let scrim_state = state.clone();
+    let rows_state = state.clone();
+    let rows = computed(move || palette.rows(&rows_state));
+    let notice_state = state.clone();
+    let notice_text = computed(move || notice(&notice_state, &palette, language, rows));
+    // The line belongs to the field: its left edge follows the field's own
+    // (the overlay's, below 1040), and it is no wider than the field's
+    // reading measure.
+    let left = move || {
+        let client = shell::client_width_now();
+        Layout::of(client).field_left_at(client, shell::sidebar_width_now())
+    };
+    view()
+        .test_id("palette")
+        .child(
+            view()
+                .test_id("palette-scrim")
+                // A backdrop closes a popover for the pointer; it is not a
+                // stop of the keyboard focus.
+                .focusable(false)
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .left(move || px(shell::sidebar_width_now()))
+                .w(move || px(shell::stage_width()))
+                .on_press(move || palette.close(&scrim_state)),
+        )
+        .child(
+            view()
+                .test_id("palette-line")
+                .absolute()
+                .top(px(SPACE_3))
+                .left(move || px(left()))
+                .w(move || {
+                    px(
+                        (shell::client_width_now() - left() - tokens::FIELD_RIGHT_INSET)
+                            .clamp(0.0, tokens::FIELD_READING_MAX_W),
+                    )
+                })
+                .flex_col()
+                .bg(move || tokens::palette().room)
+                .child(palette_input(state.clone(), language, palette))
+                .child(palette_rows(state.clone(), palette, rows))
+                .child(when(
+                    move || notice_text.with(Option::is_some),
+                    move || {
+                        view()
+                            .test_id("palette-notice")
+                            .px(px(SPACE_2))
+                            .pb(px(SPACE_2))
+                            .child(prims::faint(move || notice_text.get().unwrap_or_default()))
+                            .into_element()
+                    },
+                ))
+                .child(when(
+                    {
+                        let truncated_state = state.clone();
+                        move || truncated_state.search_truncated.get()
+                    },
+                    move || {
+                        view()
+                            .test_id("palette-truncated")
+                            .px(px(SPACE_2))
+                            .pb(px(SPACE_2))
+                            .child(prims::faint(i18n::t(language, Key::ShowingFirstResults)))
+                            .into_element()
+                    },
+                )),
+        )
+}
+
+fn palette_input(state: AppState, language: Language, palette: Palette) -> impl IntoElement {
+    let value_state = state.clone();
+    let change_state = state.clone();
+    let submit_state = state.clone();
+    let key_state = state.clone();
+    // The input is the palette's focus: closing an overlay above hands focus back to it.
+    let reference = element_ref();
+    state.attach_palette_view(reference);
+    view()
+        .flex_col()
+        .child(
+            input()
+                .test_id("palette-input")
+                .element_ref(&reference)
+                .label(SharedString::from(s(S::FindFile, language)))
+                .value(move || palette.text(&value_state))
+                .placeholder(move || s(S::FindFile, language).to_owned())
+                .font_family(FONT_INPUT)
+                .text_size(px(TYPE_UI))
+                .bg(Color::TRANSPARENT)
+                .w_full()
+                .auto_focus(true)
+                .on_change(move |text: &str| palette.set_text(&change_state, text))
+                .on_submit(move |_: &str| submit(&submit_state, palette))
+                .on_key_press(move |key: &str| {
+                    if key == "Escape" {
+                        room::escape(&key_state);
+                    }
+                }),
+        )
+        .child(prims::hairline())
+}
+
+fn palette_rows(state: AppState, palette: Palette, rows: Memo<Vec<Row>>) -> impl IntoElement {
+    scroll().max_h(px(360.0)).child(
+        view()
+            .test_id("palette-rows")
+            .flex_col()
+            .py(px(SPACE_1))
+            .child(each(
+                move || rows.get(),
+                |row: &Row| row.key.clone(),
+                move |row: ReadSignal<Row>, _| {
+                    let row = row.get();
+                    let open_state = state.clone();
+                    let path = row.path.clone();
+                    let highlight = palette.highlighted;
+                    // Keyed by row identity, not index, because filtering reuses elements.
+                    let key = row.key.clone();
+                    let highlighted = key.clone();
+                    let duration = prims::hover_duration(move || {
+                        highlight.get().as_deref() == Some(highlighted.as_str())
+                    });
+                    prims::press_feedback_with_duration(view(), duration)
+                        .test_id("palette-row")
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(SPACE_3))
+                        .px(px(SPACE_2))
+                        .py(px(SPACE_1))
+                        .cursor_pointer()
+                        .group()
+                        .on_press(move |_event: &PressEvent| {
+                            palette.close(&open_state);
+                            open_state.open_file(path.clone());
+                        })
+                        .child(motion::ease_out(
+                            text(row.label.clone())
+                                .font_family(FONT_UI)
+                                .text_size(px(TYPE_UI))
+                                .line_height(px(TYPE_UI_LINE))
+                                .text_color(move || {
+                                    if highlight.get().as_deref() == Some(key.as_str()) {
+                                        tokens::palette().ink
+                                    } else {
+                                        tokens::palette().ink_rest
+                                    }
+                                })
+                                .transition_colors()
+                                .duration(move || duration.get())
+                                .group_hover(|s| s.text_color(|| tokens::palette().ink))
+                                .group_focus_visible(|s| s.text_color(|| tokens::palette().ink))
+                                .truncate(),
+                        ))
+                        .child(motion::ease_out(
+                            text(row.detail.clone())
+                                .font_family(FONT_UI)
+                                .text_size(px(TYPE_UI))
+                                .line_height(px(TYPE_UI_LINE))
+                                .text_color(move || tokens::palette().ink_caption)
+                                .transition_colors()
+                                .duration(move || duration.get())
+                                .group_hover(|s| s.text_color(|| tokens::palette().ink_rest))
+                                .truncate(),
+                        ))
+                },
+            )),
+    )
+}
+
+fn notice(
+    state: &AppState,
+    palette: &Palette,
+    language: Language,
+    rows: Memo<Vec<Row>>,
+) -> Option<SharedString> {
+    if state.root.with(Option::is_none) && state.tabs.with(Vec::is_empty) {
+        return Some(SharedString::from(s(S::NoFolder, language)));
+    }
+    match palette.mode.get() {
+        PaletteMode::Files => {
+            let typed = palette.filter.get();
+            let empty = rows.with(Vec::is_empty);
+            (empty && !typed.trim().is_empty())
+                .then(|| SharedString::from(i18n::t(language, Key::NoMatches)))
+        }
+        PaletteMode::Search => {
+            if state.search_busy() {
+                Some(SharedString::from(i18n::t(language, Key::Searching)))
+            } else if state.search_ran.get() && state.search_results.with(Vec::is_empty) {
+                Some(SharedString::from(i18n::t(language, Key::NoMatches)))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Enter in the palette: open the row the keyboard is on; in the search, the
+/// first Enter sends the query and the next opens what it found.
+fn submit(state: &AppState, palette: Palette) {
+    let text = palette.text(state);
+    if palette.mode.get() == PaletteMode::Search && palette.submitted.get() != text {
+        palette.submitted.set(text.clone());
+        state.run_search(&text);
+        return;
+    }
+    let Some(row) = palette.current_row(state) else {
+        return;
+    };
+    let path = row.path.clone();
+    palette.close(state);
+    state.open_file(path);
+}
