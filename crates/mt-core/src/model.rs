@@ -17,6 +17,7 @@ mod scope;
 #[cfg(feature = "model-transport")]
 pub(crate) mod transport;
 
+pub(crate) use agent_skill::normalize_relative_path;
 pub use agent_skill::{
     AGENT_SKILL_MAX_FILE_BYTES, AGENT_SKILL_MAX_TOTAL_BYTES, AgentSkillContentKind, AgentSkillFile,
     AgentSkillInventory, AgentSkillInventoryError, AgentSkillOmission, AgentSkillPayloadProof,
