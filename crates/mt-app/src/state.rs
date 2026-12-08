@@ -97,7 +97,7 @@ mod types;
 mod view;
 mod workspace;
 
-use editor_bridge::{EditorAnchor, SourceSelection, restore_editor_anchor};
+use editor_bridge::{EditorAnchor, SourceSelection};
 pub(crate) use guard_types::SaveAsOutcome;
 pub use guard_types::{GuardChoice, GuardKind, GuardRequest};
 pub(crate) use layer::ClosedLayer;

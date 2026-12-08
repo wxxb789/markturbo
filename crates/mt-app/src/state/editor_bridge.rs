@@ -67,58 +67,103 @@ fn line_bounds(text: &str, start: usize) -> (usize, Option<usize>) {
 /// line/column terms, the scroll offset it was read at, and whether the
 /// caret was visible then — a reader who scrolled away keeps the viewport.
 pub(super) struct EditorAnchor {
-    pub(super) editor: ComponentRef<Editor>,
-    pub(super) selections: Vec<EditorSelection>,
-    pub(super) scroll: Point<Points>,
-    pub(super) caret_visible: bool,
+    editor: ComponentRef<Editor>,
+    selections: Vec<EditorSelection>,
+    scroll: Point<Points>,
+    caret_visible: bool,
 }
 
-/// Puts the mounted editor's anchor back once the adopted text is in it, if
-/// that adoption is still the shown one. The new value commits on a later
-/// frame, so a few frames are spent waiting for it; then a caret is restored
-/// by line and column — the editor's own offset mapping would land it on
-/// another line when the text above it changed length — while a non-empty
-/// selection keeps the editor's own mapping, which the Selection review scope
-/// reads as it shows it (see `review.rs`'s stale-selection test). The scroll offset is
-/// restored first, and a caret the restored offset cannot show is revealed,
-/// so the caret line stays inside the viewport even when the new text wraps
-/// more rows above it.
-pub(super) fn restore_editor_anchor(
-    anchor: EditorAnchor,
-    text: String,
-    revision: Signal<u64>,
-    version: u64,
-    frames_left: u8,
-) {
-    request_animation_frame(move |_| {
-        if revision.get_untracked() != version {
-            return;
-        }
-        let Some(api) = anchor.editor.api::<EditorApi>() else {
-            return;
+impl EditorAnchor {
+    const RESTORE_RETRIES: u8 = 2;
+
+    /// Capture the mounted editor's caret, selection, scroll offset, and
+    /// whether its caret is visible within the current viewport.
+    pub(super) fn capture(editor: ComponentRef<Editor>) -> Option<Self> {
+        let api = editor.api::<EditorApi>()?;
+        let selections = api.selections();
+        let visible = api.visible_range();
+        // The visible range names the first and last wrapped rows, so its
+        // columns tell wrapped segments of one line apart: a caret the reader
+        // scrolled past on the same line is not visible.
+        // `visible.end` is the exclusive end of the last visible row. A caret
+        // there is visible only when that row ends its line: a wrapped
+        // continuation would draw the caret on the off-screen row below.
+        let last_row_ends_line = {
+            let line_end = api.offset_to_position(
+                api.position_to_offset(EditorPosition::new(visible.end.line, u32::MAX)),
+            );
+            line_end == visible.end
         };
-        if api.value() != text {
-            // The shown text is not the reloaded version — the retries ran
-            // out, or something else replaced it. Its position is meaningless
-            // against other text, so it is never applied there.
-            if frames_left > 0 {
-                restore_editor_anchor(anchor, text, revision, version, frames_left - 1);
+        let caret_visible = selections.last().is_none_or(|selection| {
+            visible.start <= selection.head
+                && (selection.head < visible.end
+                    || (selection.head == visible.end && last_row_ends_line))
+        });
+        Some(Self {
+            editor,
+            selections,
+            scroll: api.scroll_offset(),
+            caret_visible,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn caret_visible(&self) -> bool {
+        self.caret_visible
+    }
+
+    /// Puts the mounted editor's anchor back once the adopted text is in it,
+    /// if that adoption is still the shown one. The new value commits on a
+    /// later frame, so a few frames are spent waiting for it; then a caret is
+    /// restored by line and column — the editor's own offset mapping would
+    /// land it on another line when the text above it changed length — while a
+    /// non-empty selection keeps the editor's own mapping, which the Selection
+    /// review scope reads as it shows it (see `review.rs`'s stale-selection
+    /// test). The scroll offset is restored first, and a caret the restored
+    /// offset cannot show is revealed, so the caret line stays inside the
+    /// viewport even when the new text wraps more rows above it.
+    pub(super) fn restore(self, text: String, revision: Signal<u64>, version: u64) {
+        self.restore_with_retries(text, revision, version, Self::RESTORE_RETRIES);
+    }
+
+    fn restore_with_retries(
+        self,
+        text: String,
+        revision: Signal<u64>,
+        version: u64,
+        frames_left: u8,
+    ) {
+        request_animation_frame(move |_| {
+            if revision.get_untracked() != version {
+                return;
             }
-            return;
-        }
-        if !anchor.selections.is_empty()
-            && anchor
-                .selections
-                .iter()
-                .all(|selection| selection.anchor == selection.head)
-        {
-            api.set_selections(anchor.selections.clone());
-        }
-        api.set_scroll_offset(anchor.scroll);
-        if anchor.caret_visible
-            && let Some(head) = anchor.selections.last().map(|selection| selection.head)
-        {
-            api.reveal_position(head, false);
-        }
-    });
+            let Some(api) = self.editor.api::<EditorApi>() else {
+                return;
+            };
+            if api.value() != text {
+                // The shown text is not the reloaded version — the retries ran
+                // out, or something else replaced it. Its position is
+                // meaningless against other text, so it is never applied there.
+                if frames_left > 0 {
+                    self.restore_with_retries(text, revision, version, frames_left - 1);
+                }
+                return;
+            }
+            let primary_head = self.selections.last().map(|selection| selection.head);
+            if !self.selections.is_empty()
+                && self
+                    .selections
+                    .iter()
+                    .all(|selection| selection.anchor == selection.head)
+            {
+                api.set_selections(self.selections);
+            }
+            api.set_scroll_offset(self.scroll);
+            if self.caret_visible
+                && let Some(head) = primary_head
+            {
+                api.reveal_position(head, false);
+            }
+        });
+    }
 }

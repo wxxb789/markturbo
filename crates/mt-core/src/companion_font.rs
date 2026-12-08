@@ -244,11 +244,10 @@ impl CompanionFont {
         if len != self.size {
             return Ok(None);
         }
+        let file = fs::File::open(path)?;
         let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
         // The file can change after the metadata check; read at most one extra byte.
-        fs::File::open(path)?
-            .take(self.size + 1)
-            .read_to_end(&mut bytes)?;
+        file.take(self.size + 1).read_to_end(&mut bytes)?;
         Ok(self.verifies(&bytes).then_some(bytes))
     }
 

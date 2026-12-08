@@ -473,7 +473,7 @@ fn CaretAtVisibleEndProbe() -> impl IntoElement {
                             api.set_scroll_offset(offset);
                             press_state
                                 .mounted_editor_anchor(&press_tab)
-                                .is_none_or(|anchor| anchor.caret_visible)
+                                .is_none_or(|anchor| anchor.caret_visible())
                         })
                         .unwrap_or(true);
                     std::fs::write(&path, wrapped_line('B')).unwrap();
@@ -557,7 +557,7 @@ fn LineEndCaretProbe() -> impl IntoElement {
                     }
                     let caret_visible = press_state
                         .mounted_editor_anchor(&press_tab)
-                        .is_none_or(|anchor| anchor.caret_visible);
+                        .is_none_or(|anchor| anchor.caret_visible());
                     std::fs::write(&path, &reloaded).unwrap();
                     let loaded = io::load(&path).unwrap();
                     press_state.adopt_disk_version(&press_tab, loaded);
