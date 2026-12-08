@@ -15,6 +15,10 @@ from typing import Any
 
 from scripts.markturbo_tools import evaluation
 from scripts.markturbo_tools import revision_evaluation as revision
+from scripts.markturbo_tools.revision_evaluation import (
+    machine as revision_machine,
+    schema as revision_schema,
+)
 from scripts.markturbo_tools.native import evidence as native_evidence
 from scripts.markturbo_tools.native import goal07 as native_goal07
 
@@ -811,7 +815,7 @@ class RevisionEvaluationV2Tests(unittest.TestCase):
             approved_runner_executable_sha256=self.fixtures.runner_anchor,
         )
         with self.assertRaisesRegex(revision.RevisionEvaluationError, "exactly match"):
-            revision._ensure_machine_receipt(
+            revision_machine._ensure_machine_receipt(
                 receipt,
                 self.fixtures.verification,
                 self.fixtures.registry,
@@ -834,7 +838,7 @@ class RevisionEvaluationV2Tests(unittest.TestCase):
             with self.subTest(intent_ids=intent_ids), self.assertRaisesRegex(
                 revision.RevisionEvaluationError, "exactly match"
             ):
-                revision._ensure_machine_receipt(
+                revision_machine._ensure_machine_receipt(
                     receipt,
                     self.fixtures.verification,
                     self.fixtures.registry,
@@ -1012,14 +1016,14 @@ class RevisionEvaluationV2Tests(unittest.TestCase):
         path = Path(self.temp.name) / "oversized-integer.json"
         path.write_text('{"value": ' + ("7" * 5000) + "}\n", encoding="utf-8")
         with self.assertRaises(revision.RevisionEvaluationError):
-            revision._json_load(path)
+            revision_schema._json_load(path)
 
     def test_forbidden_content_depth_fails_closed(self) -> None:
         value: object = {}
         for _ in range(998):
             value = [value]
         with self.assertRaises(revision.RevisionEvaluationError):
-            revision._reject_forbidden_content(value, field="deep input")
+            revision_schema._reject_forbidden_content(value, field="deep input")
 
     def test_external_json_duplicate_keys_are_rejected(self) -> None:
         path = Path(self.temp.name) / "duplicate-registry.json"
