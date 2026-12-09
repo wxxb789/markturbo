@@ -9,7 +9,7 @@
 //! Stable `test_id`s: `api-key`, `usage-counters`, `usage-summary`,
 //! `usage-retention`, `usage-details`.
 //!
-//! `shell_root` re-keys on language change, so labels read once; choices,
+//! The page is rebuilt when the language changes, so labels read once; choices,
 //! validation notes, usage counters and credential status stay signal-bound.
 
 use mt_core::settings::{Language, SettingsData};

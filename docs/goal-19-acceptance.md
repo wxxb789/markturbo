@@ -1,6 +1,6 @@
 # Goal 19 implementation evidence
 
-Contract: [Preview links open in the system browser](goals/19-links-system-browser.md).
+Contract: [Preview links open in the system browser](goals/archive/19-links-system-browser.md).
 The implementation stage does not publish a PR and does not claim native acceptance.
 
 ## Locked-source inspection

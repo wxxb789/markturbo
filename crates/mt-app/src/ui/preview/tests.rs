@@ -826,7 +826,7 @@ fn web_view_node_id(app: &Headless) -> u32 {
 }
 
 /// The shell with the fixture open in Split — chosen here, not left to
-/// the default pane — re-keyed at each breakpoint as `app.rs` re-keys it.
+/// the default pane — laid out at each breakpoint the app's shell reads.
 #[component]
 fn SplitShellProbe() -> impl IntoElement {
     use crate::ui::{shell, tokens::Layout};

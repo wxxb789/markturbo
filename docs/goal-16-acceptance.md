@@ -1,6 +1,6 @@
 # Goal 16 implementation and acceptance record
 
-Contract: [Crisp afterglow](goals/16-crisp-afterglow-motion.md).
+Contract: [Crisp afterglow](goals/archive/16-crisp-afterglow-motion.md).
 
 ## Frequency map
 

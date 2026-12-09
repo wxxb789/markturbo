@@ -1,6 +1,6 @@
 # Goal 14 implementation evidence
 
-Contract: [Upgrade every nsh crate to 0.6.1](goals/14-upgrade-nsh-0-6.md).
+Contract: [Upgrade every nsh crate to 0.6.1](goals/archive/14-upgrade-nsh-0-6.md).
 The implementation stage does not publish a PR or assert native acceptance.
 
 ## Dependency and API changes

@@ -1,6 +1,6 @@
 # Goal 17 implementation and acceptance record
 
-Contract: [Layout and content polish](goals/17-layout-content-polish.md).
+Contract: [Layout and content polish](goals/archive/17-layout-content-polish.md).
 
 ## Local checks
 

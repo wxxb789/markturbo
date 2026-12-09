@@ -11,8 +11,8 @@ use crate::{
     ui::{
         context, document, motion, notices, preview, review, revision, settings,
         shell::{
-            banner_slot, client_width_now, field_overlays_source, sidebar_width_now, stage_width,
-            surface_pointer,
+            banner_slot, client_width_now, copy_region, field_overlays_source, sidebar_width_now,
+            stage_width, surface_pointer,
         },
         tokens::{self, Layout},
         welcome,
@@ -47,7 +47,7 @@ fn preview_owns_chrome(state: &AppState, layout: Layout) -> bool {
 
 pub(super) fn stage(
     state: AppState,
-    language: Language,
+    language: Memo<Language>,
     layout: Memo<Layout>,
     status: notices::StatusPresence,
 ) -> impl IntoElement {
@@ -269,7 +269,7 @@ fn screen_fade<T: Copy + PartialEq + 'static>(
 fn divider(
     source_width: Memo<f32>,
     dragging: Signal<bool>,
-    language: Language,
+    language: Memo<Language>,
 ) -> impl IntoElement {
     let hover = signal(false);
     let strong = move || dragging.get() || hover.get();
@@ -283,7 +283,7 @@ fn divider(
         .w(px(tokens::DIVIDER_HIT_W))
         .z_index(2)
         .role(AccessibilityRole::Button)
-        .label(match language {
+        .label(move || match language.get() {
             Language::English => "Resize the panes",
             Language::Chinese => "调整窗格大小",
         })
@@ -324,7 +324,7 @@ fn divider(
 
 fn column(
     state: AppState,
-    language: Language,
+    language: Memo<Language>,
     layout: Memo<Layout>,
     status: notices::StatusPresence,
     dock_chrome: Memo<bool>,
@@ -382,7 +382,12 @@ fn column(
                     "recovery-banner-slot",
                     "banner-fade",
                     move || recovery_open.get(),
-                    move || notices::recovery_banner(state.clone(), language),
+                    move || {
+                        let state = state.clone();
+                        copy_region(language, move |language| {
+                            notices::recovery_banner(state.clone(), language)
+                        })
+                    },
                     track_reflow(recovery_deadline.clone()),
                 )
             },
@@ -434,7 +439,12 @@ fn column(
                 })
                 .child(when(
                     move || !dock_chrome.get(),
-                    move || notices::status_line(state.clone(), language, status),
+                    move || {
+                        let state = state.clone();
+                        copy_region(language, move |language| {
+                            notices::status_line(state.clone(), language, status)
+                        })
+                    },
                 )),
         )
 }
@@ -448,7 +458,7 @@ fn track_reflow(deadline: Rc<Cell<Option<nsh_core::time::Instant>>>) -> impl Fn(
 
 fn column_content(
     state: AppState,
-    language: Language,
+    language: Memo<Language>,
     dock_chrome: Memo<bool>,
     on_layout: impl Fn() + 'static,
     on_reflow: impl Fn(f32) + Clone + 'static,
@@ -472,7 +482,9 @@ fn column_content(
                         let content_reflow = content_reflow.clone();
                         // Stays mounted under Settings so comparison/focus survive;
                         // J/K/Escape are gated while Settings covers the room.
-                        notices::conflict_banner(draw.clone(), language, content_reflow.clone())
+                        copy_region(language, move |language| {
+                            notices::conflict_banner(draw.clone(), language, content_reflow.clone())
+                        })
                     },
                     on_reflow.clone(),
                 )
@@ -490,7 +502,12 @@ fn column_content(
                     let state = state.clone();
                     move || document::column(state.clone()).into_element()
                 })
-                .otherwise(move || welcome::welcome(state.clone(), language).into_element()),
+                .otherwise(move || {
+                    let state = state.clone();
+                    copy_region(language, move |language| {
+                        welcome::welcome(state.clone(), language).into_element()
+                    })
+                }),
             )
             .into_element(),
     ]
@@ -501,7 +518,7 @@ fn column_content(
 /// is the dock's leading edge.
 fn dock(
     state: AppState,
-    language: Language,
+    language: Memo<Language>,
     layout: Memo<Layout>,
     source_width: Memo<f32>,
     opacity: AnimatedValue,
@@ -592,7 +609,7 @@ fn dock(
 
 fn field_surface(
     state: AppState,
-    language: Language,
+    language: Memo<Language>,
     layout: Memo<Layout>,
     status: notices::StatusPresence,
     dock_chrome: Memo<bool>,
@@ -612,7 +629,10 @@ fn field_surface(
                 )
             },
             move || {
-                notices::status_line_at(notice.clone(), language, status, StatusSurface::Review)
+                let notice = notice.clone();
+                copy_region(language, move |language| {
+                    notices::status_line_at(notice.clone(), language, status, StatusSurface::Review)
+                })
             },
         ));
     for want in [
@@ -624,14 +644,24 @@ fn field_surface(
         let draw_state = state.clone();
         field = field.child(when(
             move || condition_state.surface() == want,
-            move || draw_field(draw_state.clone(), language, want),
+            move || {
+                let draw_state = draw_state.clone();
+                copy_region(language, move |language| {
+                    draw_field(draw_state.clone(), language, want)
+                })
+            },
         ));
     }
     let preview_state = state.clone();
     field
         .child(when(move || dock_chrome.get(), {
             let state = state.clone();
-            move || preview_banners(state.clone(), language)
+            move || {
+                let state = state.clone();
+                copy_region(language, move |language| {
+                    preview_banners(state.clone(), language)
+                })
+            }
         }))
         .child(when(
             move || {
@@ -641,12 +671,22 @@ fn field_surface(
             },
             {
                 let state = state.clone();
-                move || preview::field(state.clone(), language)
+                move || {
+                    let state = state.clone();
+                    copy_region(language, move |language| {
+                        preview::field(state.clone(), language)
+                    })
+                }
             },
         ))
         .child(when(
             move || dock_chrome.get(),
-            move || notices::status_line(state.clone(), language, status),
+            move || {
+                let state = state.clone();
+                copy_region(language, move |language| {
+                    notices::status_line(state.clone(), language, status)
+                })
+            },
         ))
 }
 

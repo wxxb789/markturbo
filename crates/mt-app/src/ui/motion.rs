@@ -3,7 +3,7 @@
 //! The Afterglow motion tokens, and [`Heat`]: one emitter's temperature,
 //! rising to HOT and cooling to ember on the spec's curve.
 //!
-//! See [Goal 16](../../../../docs/goals/16-crisp-afterglow-motion.md) for the motion frequency map.
+//! See [Goal 16](../../../../docs/goals/archive/16-crisp-afterglow-motion.md) for the motion frequency map.
 
 use std::{
     cell::{Cell, RefCell},

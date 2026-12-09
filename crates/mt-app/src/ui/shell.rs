@@ -31,7 +31,12 @@ pub(super) use overlay::overlay_layer;
 /// The window at `layout`: the probe's shell, laid out at one breakpoint.
 pub fn shell(state: AppState, language: Language, layout: Layout) -> impl IntoElement {
     let status = notices::StatusPresence::new(state.clone());
-    shell_for(state, language, computed(move || layout), status)
+    shell_for(
+        state,
+        computed(move || language),
+        computed(move || layout),
+        status,
+    )
 }
 
 /// The app's window: the layout follows the shell's measured client width.
@@ -42,7 +47,7 @@ pub fn shell(state: AppState, language: Language, layout: Layout) -> impl IntoEl
 /// undo history survive crossing 1040 or 1280.
 fn shell_live(
     state: AppState,
-    language: Language,
+    language: Memo<Language>,
     status: notices::StatusPresence,
 ) -> impl IntoElement {
     shell_for(
@@ -53,27 +58,21 @@ fn shell_live(
     )
 }
 
-/// The app's window root: keyed by language so copy rebuilds on language change
-/// while layout stays reactive without remounting the shell.
+/// The app's window root, mounted once.
+///
+/// Copy-bearing surfaces are [`copy_region`]s bound to `settings.language`, so
+/// a language switch replaces only the copy that reads it. The shell, the
+/// stage and the mounted source editor are never keyed by the language.
 pub(crate) fn shell_root(state: AppState, status: notices::StatusPresence) -> impl IntoElement {
-    let shell_state = state.clone();
+    let language_state = state.clone();
+    let language = computed(move || language_state.settings.get().language);
     view()
         .flex_1()
         .h(relative(1.0))
         .w_full()
         .bg(move || tokens::palette().room)
         .text_color(move || tokens::palette().ink)
-        .child(each(
-            move || vec![shell_state.settings.get().language],
-            |key: &Language| language_code(*key),
-            {
-                let state = state.clone();
-                move |key: ReadSignal<Language>, _| {
-                    let language = key.get();
-                    shell_live(state.clone(), language, status).into_element()
-                }
-            },
-        ))
+        .child(shell_live(state, language, status))
 }
 
 fn language_code(language: Language) -> u8 {
@@ -83,9 +82,24 @@ fn language_code(language: Language) -> u8 {
     }
 }
 
+/// `surface` built from the language now, and again when it changes.
+///
+/// A region, not a re-key of the window: the copy that reads the language is
+/// replaced, while the room, the stage and the mounted editor stay.
+pub(super) fn copy_region<E: IntoElements>(
+    language: Memo<Language>,
+    surface: impl Fn(Language) -> E + 'static,
+) -> impl IntoElement {
+    each(
+        move || vec![language.get()],
+        |language: &Language| language_code(*language),
+        move |key: ReadSignal<Language>, _| surface(key.get_untracked()),
+    )
+}
+
 fn shell_for(
     state: AppState,
-    language: Language,
+    language: Memo<Language>,
     layout: Memo<Layout>,
     status: notices::StatusPresence,
 ) -> impl IntoElement {
@@ -108,6 +122,8 @@ fn shell_for(
     let palette = rail::Palette::new(&state);
     room::bind_room_keys(&state, room::RoomKeys::new(palette, layout));
     let body_state = state.clone();
+    let title_state = state.clone();
+    let overlay_state = state.clone();
     let capture_state = state.clone();
     let drag_state = state.clone();
     let leave_state = state.clone();
@@ -144,7 +160,9 @@ fn shell_for(
         .font_family(tokens::FONT_UI)
         .text_size(px(tokens::TYPE_UI))
         .line_height(px(tokens::TYPE_UI_LINE))
-        .child(titlebar::title_row(state.clone(), language))
+        .child(copy_region(language, move |language| {
+            titlebar::title_row(title_state.clone(), language)
+        }))
         .child(
             view()
                 .test_id("room")
@@ -166,14 +184,16 @@ fn shell_for(
                     },
                 )),
         )
-        .child(overlay_layer(state, language))
+        .child(copy_region(language, move |language| {
+            overlay_layer(overlay_state.clone(), language)
+        }))
 }
 
 /// Settings overlaid over the still-mounted room; `AppState::open_settings`
 /// blurs the editor and makes it read-only while covered.
 fn settings_layer(
     state: AppState,
-    language: Language,
+    language: Memo<Language>,
     status: notices::StatusPresence,
 ) -> impl IntoElement {
     view()
@@ -183,7 +203,9 @@ fn settings_layer(
         .z_index(1)
         .flex_col()
         .bg(move || tokens::palette().room)
-        .child(settings::page(state, language, status))
+        .child(copy_region(language, move |language| {
+            settings::page(state.clone(), language, status)
+        }))
 }
 
 /// The shell's own width in points, as laid out (single source of truth for
@@ -236,7 +258,7 @@ pub(super) fn field_overlays_source(state: &AppState) -> bool {
 
 fn workspace(
     state: AppState,
-    language: Language,
+    language: Memo<Language>,
     layout: Memo<Layout>,
     status: notices::StatusPresence,
     palette: rail::Palette,
@@ -258,10 +280,10 @@ fn workspace(
         .pointer_events(move || surface_pointer(!open()))
         // Only the rail re-keys on breakpoint change; the document stage stays mounted.
         .child(each(
-            move || vec![layout.get()],
-            |layout: &Layout| layout_code(*layout),
-            move |row: ReadSignal<Layout>, _| {
-                let layout = row.get_untracked();
+            move || vec![(layout.get(), language.get())],
+            |(layout, language)| (layout_code(*layout), language_code(*language)),
+            move |row: ReadSignal<(Layout, Language)>, _| {
+                let (layout, language) = row.get_untracked();
                 rail::rail(rail_state.clone(), language, layout, palette)
             },
         ))
