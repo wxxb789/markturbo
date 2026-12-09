@@ -263,6 +263,78 @@ fn settings_round_trip_keeps_the_editor_and_its_state() {
     );
 }
 
+/// Done-when 5, language half: a language switch inside Settings rebuilds
+/// the copy, not the mounted editor, so the caret, the selection, the
+/// scroll offset and the undo history cross the switch.
+#[test]
+fn a_language_switch_inside_settings_keeps_the_editor_and_its_state() {
+    let mut app = retention_app(1440.0);
+    let editor = node(&app, "source-editor").id;
+
+    // Line 2 is plain text, as in the Settings half.
+    app.press_key("ctrl+home").expect("the document start");
+    app.press_key("down").expect("to the blank line");
+    app.press_key("down").expect("to line 2");
+    app.type_text("id:source-editor", "P")
+        .expect("type at line 2's start");
+    app.press_key("home").expect("the line start");
+    app.press_key("right").expect("after the typed character");
+    app.press_key("shift+right")
+        .expect("select the fixture line's first character");
+    app.wait_for("id:source-editor >> text:/^Pline 0$/")
+        .expect("the fixture line with the typed prefix");
+
+    app.scroll("id:source-editor", px(700.0))
+        .expect("scroll the editor");
+    let scrolled = top_numbered_row(&app);
+    assert_ne!(
+        scrolled.0, "line 0",
+        "the test must scroll away from the document start"
+    );
+
+    visit_settings(&mut app);
+    press_and_catch_up(&mut app, "id:settings-language-chinese");
+    app.wait_for("id:settings-page >> text:设置")
+        .expect("the Settings copy in Chinese");
+    app.wait_for_gone("id:settings-page >> text:Settings", Duration::from_secs(5))
+        .expect("the English Settings copy is gone");
+    // The title row stays visible above the page: it is a second copy region,
+    // rebuilt from the new language while the editor waits below.
+    app.wait_for("id:title-settings >> text:设置")
+        .expect("the title row's Settings copy in Chinese");
+    app.wait_for("id:title-review >> text:审查")
+        .expect("the title row's Review copy in Chinese");
+    assert_eq!(
+        node(&app, "source-editor").id,
+        editor,
+        "a language switch inside Settings must not rebuild the source editor"
+    );
+
+    leave_settings(&mut app);
+    assert_eq!(
+        node(&app, "source-editor").id,
+        editor,
+        "closing Settings after a language switch keeps the same editor"
+    );
+    let returned = top_numbered_row(&app);
+    assert!(
+        returned.0 == scrolled.0 && (returned.1 - scrolled.1).abs() <= 0.5,
+        "the scroll offset survived the language switch: {scrolled:?} -> {returned:?}"
+    );
+
+    // The selection crossed the switch: typing replaces the selected `l`.
+    app.type_text("id:source-editor", "X")
+        .expect("type over the selection");
+    app.wait_for("id:source-editor >> text:/^PXine 0$/")
+        .expect("the caret and selection survived the language switch");
+    app.press_key("mod+z").expect("undo the edit");
+    app.wait_for("id:source-editor >> text:/^Pline 0$/")
+        .expect("the first undo survived the language switch");
+    app.press_key("mod+z").expect("undo the pre-switch edit");
+    app.wait_for("id:source-editor >> text:/^line 0$/")
+        .expect("the pre-switch undo history survived");
+}
+
 /// Done-when 5, breakpoint half: crossing 1280 and 1040 points re-lays
 /// the room out on the same editor, keeping the caret, the selection, the
 /// undo history and the scroll offset.

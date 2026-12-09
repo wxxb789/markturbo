@@ -8,7 +8,7 @@ Contract: [Apple-grade motion](goals/21-apple-grade-motion.md).
 | --- | --- | --- |
 | 21-B | Layout stability (WebView status, Compare, cards, sidebar) | merged in `c909b91` (PR #120) |
 | 21-E | Frame-time probe and the `before` baseline | probe landed in `a6f6d46` (PR #122); live `before`/`after` capture remains deferred to [Goal 24](goals/24-gui-e2e-verification.md) |
-| 21-D | Editor retention | merged in `4b94739` (PR #123) |
+| 21-D | Editor retention | merged in `4b94739` (PR #123); language re-key closed 2026-12-09 |
 | 21-A | Emission (`glow.rs`, `motion.rs` Heat, rail dot, stale drain) | merged in `cc46964` (PR #124) |
 | 21-C | Pointer and keyboard motion (sidebar, prims, titlebar) | merged in `a305277` (PR #125) |
 
@@ -251,12 +251,15 @@ or non-presenting run is `probe.frame_probe_summary` with tests in
 
 ## Lane 21-D: editor retention (Done when 5)
 
-The window is no longer re-keyed by the layout breakpoint. The window root
-(`shell_root`, `ui/shell.rs`, called from `app.rs`) re-keys the shell when the
-language changes, but a breakpoint is a value the mounted shell reads
+The window is no longer re-keyed by the layout breakpoint or by the language.
+A breakpoint is a value the mounted shell reads
 (`Layout::of(shell::client_width_now())`); the rail is the only surface keyed
-by it. Crossing 1040 or 1280 re-lays the room out on the same editor. Settings
-mounts as an opaque layer over the still-mounted room
+by it. The language is a memo over `settings.language`: the rail re-keys on
+`(layout, language)` and the other copy-bearing surfaces are rebuild regions
+bound to it (`copy_region`, `ui/shell.rs`), while the shell, the stage and the
+mounted editor stay. Crossing 1040 or 1280
+re-lays the room out on the same editor. Settings mounts as an opaque layer
+over the still-mounted room
 instead of replacing it (`ui/shell.rs`). `AppState::open_settings` blurs the
 source editor, and the covered source editor is read-only, so an edit or an
 undo typed for the page cannot change the hidden document; a divider drag
@@ -298,6 +301,12 @@ Proof tests (Headless, `crates/mt-app/src/ui/shell.rs`):
 - `returning_from_settings_keeps_the_room_mounted_in_place` keeps the recovery
   banner and the document slot mounted with no layout animation across the
   Settings round trip.
+- `a_language_switch_inside_settings_keeps_the_editor_and_its_state` presses
+  the Settings language choice, waits for the page's heading and the title
+  row's visible controls to read `设置`/`审查` (the English copy is gone), and
+  reads the same editor node with its selection, scroll offset and undo
+  history intact; the type over the selection replaces in place, and two
+  undos take back the post-switch and the pre-switch edits.
 
 **Not probed: the focus hand-off.** `close_settings` asks the retained editor
 for the keyboard, but Headless does not deliver a plain key to the editor after
@@ -318,10 +327,12 @@ Keeping every open tab mounted would need one editor and native input per tab
 and a hand-off of the single `attach_source_editor` owner, which this lane did
 not take on; the limit is recorded here rather than claimed as preserved.
 
-**Second limit: a language switch inside Settings.** The window root
-(`shell_root`, `ui/shell.rs`) still re-keys the shell on a language change,
-because the app's copy is read at build time; a language switch therefore
-rebuilds the source editor, even from inside Settings. Opening and closing
-Settings without a language change, and crossing the breakpoints, keep the
-editor as the proofs above show. Making the copy reactive would remove the
-re-key and is the next step if the owner wants this limit closed.
+**Language switch inside Settings: closed 2026-12-09.** The window root
+(`shell_root`, `ui/shell.rs`) mounts once. The language is a memo over
+`settings.language`; the copy-bearing surfaces (title row, Settings page,
+overlay layer, banners, status lines and docked fields) are `copy_region`s
+bound to it, and the rail re-keys on `(layout, language)`, so a switch replaces
+those regions and leaves the room, the stage and the mounted editor as they
+are. The proof above presses the Settings language choice and reads the
+unchanged editor node with its selection, scroll offset and undo history, so
+the second limit recorded by this lane no longer holds.

@@ -1,10 +1,9 @@
 //! The application root: startup, the checkpoint ticker, and the shell.
 //!
-//! Components run once; every changing value is a signal. The shell is re-keyed
-//! when the language changes, so its copy is rebuilt from the new language. The
-//! layout breakpoints are reactive inside the shell instead: crossing 1040 or
-//! 1280 points re-lays the room out without replacing the mounted editor
-//! (Goal 21's owner decision, 2026-11-24).
+//! Components run once; every changing value is a signal. The shell mounts
+//! once: its copy-bearing regions follow the language, and crossing 1040 or
+//! 1280 points re-lays the room out, both without replacing the mounted
+//! editor (Goal 21's owner decisions, 2026-11-24 and 2026-12-08).
 
 use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 

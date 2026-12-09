@@ -12,7 +12,7 @@
 
 |Module|Responsibility|
 |---|---|
-|`app.rs`|Application root: startup, the checkpoint ticker and the disk-drain ticker, the main window's close request (routed to the unsaved-changes guard), and the shell, re-keyed on language or layout-breakpoint changes.|
+|`app.rs`|Application root: startup, the checkpoint ticker and the disk-drain ticker, the main window's close request (routed to the unsaved-changes guard), and the shell, mounted once: layout breakpoints and the language are values it reads.|
 |`ui/`|The Afterglow UI: `shell` (title row, sidebar, two-screen stage, overlay layer), `titlebar` (file name, view control, Review, settings menu), `rail` (sidebar and palette), `welcome`, `document`/`preview`, `context`, `review`/`glow`, `revision`, `consent`, `notices`, `settings`, and the `tokens`/`fonts`/`prims`/`motion` foundation.|
 |`state.rs`|The `AppState` struct, its construction and the helpers several slices share. Slice-specific types live in their slice and are re-exported here; see the slice map below.|
 |`state/`|One module per feature slice; see the slice map below.|
