@@ -209,7 +209,7 @@
     outside Edit, and `chosen_pane`/`chosen_web` mirror each other.
   - The renderer choice made in Edit is not persisted (`document_pane` stores `Source`), so it is lost across a
     restart; before this lane a stored `Web`/`SplitWeb` survived only while the last view was not Edit.
-  - Crossing the 1280 px key mid-slide re-keys the shell, so the sidebar lands at its target instead of
+  - Crossing the 1280 px key mid-slide re-keys the rail, so the sidebar lands at its target instead of
     continuing the slide; accepted (a re-key is not a movement), but noted.
   - Two quick opens of one path before its read returns can still create two tabs, and the tree's path -> tab
     map keeps one of them (pre-existing race in the open path).
