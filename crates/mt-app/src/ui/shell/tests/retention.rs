@@ -298,6 +298,12 @@ fn a_language_switch_inside_settings_keeps_the_editor_and_its_state() {
         .expect("the Settings copy in Chinese");
     app.wait_for_gone("id:settings-page >> text:Settings", Duration::from_secs(5))
         .expect("the English Settings copy is gone");
+    // The title row stays visible above the page: it is a second copy region,
+    // rebuilt from the new language while the editor waits below.
+    app.wait_for("id:title-settings >> text:设置")
+        .expect("the title row's Settings copy in Chinese");
+    app.wait_for("id:title-review >> text:审查")
+        .expect("the title row's Review copy in Chinese");
     assert_eq!(
         node(&app, "source-editor").id,
         editor,

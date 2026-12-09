@@ -254,9 +254,10 @@ or non-presenting run is `probe.frame_probe_summary` with tests in
 The window is no longer re-keyed by the layout breakpoint or by the language.
 A breakpoint is a value the mounted shell reads
 (`Layout::of(shell::client_width_now())`); the rail is the only surface keyed
-by it. The language is a memo over `settings.language`: the copy-bearing
-surfaces are rebuild regions bound to it (`copy_region`, `ui/shell.rs`), while
-the shell, the stage and the mounted editor stay. Crossing 1040 or 1280
+by it. The language is a memo over `settings.language`: the rail re-keys on
+`(layout, language)` and the other copy-bearing surfaces are rebuild regions
+bound to it (`copy_region`, `ui/shell.rs`), while the shell, the stage and the
+mounted editor stay. Crossing 1040 or 1280
 re-lays the room out on the same editor. Settings mounts as an opaque layer
 over the still-mounted room
 instead of replacing it (`ui/shell.rs`). `AppState::open_settings` blurs the
@@ -301,11 +302,11 @@ Proof tests (Headless, `crates/mt-app/src/ui/shell.rs`):
   banner and the document slot mounted with no layout animation across the
   Settings round trip.
 - `a_language_switch_inside_settings_keeps_the_editor_and_its_state` presses
-  the Settings language choice, waits for the page's heading to read `设置`
-  (the English heading is gone), and reads the same editor node with its
-  selection, scroll offset and undo history intact; the type over the
-  selection replaces in place, and two undos take back the post-switch and
-  the pre-switch edits.
+  the Settings language choice, waits for the page's heading and the title
+  row's visible controls to read `设置`/`审查` (the English copy is gone), and
+  reads the same editor node with its selection, scroll offset and undo
+  history intact; the type over the selection replaces in place, and two
+  undos take back the post-switch and the pre-switch edits.
 
 **Not probed: the focus hand-off.** `close_settings` asks the retained editor
 for the keyboard, but Headless does not deliver a plain key to the editor after
@@ -328,10 +329,10 @@ not take on; the limit is recorded here rather than claimed as preserved.
 
 **Language switch inside Settings: closed 2026-12-09.** The window root
 (`shell_root`, `ui/shell.rs`) mounts once. The language is a memo over
-`settings.language`; the copy-bearing surfaces (title row, rail, Settings page,
+`settings.language`; the copy-bearing surfaces (title row, Settings page,
 overlay layer, banners, status lines and docked fields) are `copy_region`s
-bound to it, so a switch replaces those regions and leaves the room, the stage
-and the mounted editor as they are. The proof above presses the Settings
-language choice and reads the unchanged editor node with its selection, scroll
-offset and undo history, so the second limit recorded by this lane no longer
-holds.
+bound to it, and the rail re-keys on `(layout, language)`, so a switch replaces
+those regions and leaves the room, the stage and the mounted editor as they
+are. The proof above presses the Settings language choice and reads the
+unchanged editor node with its selection, scroll offset and undo history, so
+the second limit recorded by this lane no longer holds.
