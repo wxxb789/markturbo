@@ -74,6 +74,11 @@ they apply or present them as verified Effective Agent Context.
 Ordinary Markdown remains the source format. No import, export, database, or
 proprietary workspace conversion is required.
 
+MarkTurbo claims ordinary Markdown files (`md`, `markdown`, `mdown`, `mkd`) as
+an editor in the operating system and runs one instance: opening a file from
+the system, or launching the app again with one, reaches the window already
+running instead of starting a second copy.
+
 ### Capability roles
 
 | Capability | Role | Contract |

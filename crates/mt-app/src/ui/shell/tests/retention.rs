@@ -1,6 +1,61 @@
-use nsh_core::NodeId;
+use nsh_core::{NodeId, WorkCounts};
 
 use super::*;
+
+/// What a transition cost, as the engine's work counters differ from before
+/// it: counts that depend on the app and its input alone, so a test holds
+/// them to a number where a timing would vary with the machine.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Work {
+    commits: u64,
+    mount_items: u64,
+    text_measures: u64,
+}
+
+fn work(app: &Headless) -> WorkCounts {
+    app.work_counts()
+        .expect("the engine answers with its work counts")
+}
+
+fn since(before: WorkCounts, after: WorkCounts) -> Work {
+    Work {
+        commits: after.commits.saturating_sub(before.commits),
+        mount_items: after.mount_items.saturating_sub(before.mount_items),
+        text_measures: after.text_measures.saturating_sub(before.text_measures),
+    }
+}
+
+/// The mount items one editor remount adds on this fixture's 300-line
+/// document, as the negative control at the end of this module measures it.
+/// Every transition's bound below it, so a regression that remounts the
+/// editor fails instead of fitting the bound.
+const EDITOR_REMOUNT_MOUNT_ITEMS: u64 = 2_000;
+
+/// What one Goal 21 transition may mount, measured on this fixture: 90 and
+/// 254 for the breakpoint crossings, 149–963 for the Settings round trip and
+/// the language switch. The rail re-keys on a breakpoint or a language, which
+/// is the crossing's own cost; the editor's subtree (a remount) is not in it.
+const CROSSING_MAX_MOUNT_ITEMS: u64 = 400;
+const OVERLAY_MAX_MOUNT_ITEMS: u64 = 1_100;
+
+const _: () = assert!(
+    CROSSING_MAX_MOUNT_ITEMS < EDITOR_REMOUNT_MOUNT_ITEMS,
+    "a crossing's bound lies below one editor remount"
+);
+const _: () = assert!(
+    OVERLAY_MAX_MOUNT_ITEMS < EDITOR_REMOUNT_MOUNT_ITEMS,
+    "the overlay's bound lies below one editor remount"
+);
+
+/// A crossing re-wraps the visible lines (2 and 101 measured). A remount
+/// reads none of them when the text measure cache holds the text, so this
+/// bounds the re-wrap only; [`CROSSING_MAX_MOUNT_ITEMS`] is what catches a
+/// remount.
+const MAX_TEXT_MEASURES: u64 = 160;
+
+/// What the Settings page costs in commits, opened and closed (4 and 2
+/// measured; the same again on a second round trip).
+const OVERLAY_MAX_COMMITS: u64 = 6;
 
 #[test]
 fn returning_from_settings_keeps_the_room_mounted_in_place() {
@@ -188,7 +243,16 @@ fn settings_round_trip_keeps_the_editor_and_its_state() {
     app.wait_for("id:source-editor >> text:/^Pline 0$/")
         .expect("the fixture line with the typed prefix");
 
+    let before = work(&app);
     visit_settings(&mut app);
+    let opened = since(before, work(&app));
+    assert!(
+        opened.mount_items <= OVERLAY_MAX_MOUNT_ITEMS && opened.commits <= OVERLAY_MAX_COMMITS,
+        "opening Settings mounts its page, not the document again: {} mount items and {} \
+         commits (an editor remount adds {EDITOR_REMOUNT_MOUNT_ITEMS})",
+        opened.mount_items,
+        opened.commits
+    );
     assert_eq!(
         node(&app, "source-editor").id,
         editor,
@@ -215,7 +279,16 @@ fn settings_round_trip_keeps_the_editor_and_its_state() {
         laid_out_text(&app, "Pline 0"),
         "an undo meant for the page changed the covered document"
     );
+    let before = work(&app);
     leave_settings(&mut app);
+    let closed = since(before, work(&app));
+    assert!(
+        closed.mount_items <= OVERLAY_MAX_MOUNT_ITEMS && closed.commits <= OVERLAY_MAX_COMMITS,
+        "closing Settings mounts the room again, not the document: {} mount items and {} \
+         commits",
+        closed.mount_items,
+        closed.commits
+    );
     assert_eq!(
         node(&app, "source-editor").id,
         editor,
@@ -249,8 +322,24 @@ fn settings_round_trip_keeps_the_editor_and_its_state() {
         scrolled.0, "line 0",
         "the test must scroll away from the document start"
     );
+    let before = work(&app);
     visit_settings(&mut app);
+    let reopened = since(before, work(&app));
+    let before = work(&app);
     leave_settings(&mut app);
+    let reclosed = since(before, work(&app));
+    assert_eq!(
+        (reopened.commits, reclosed.commits),
+        (opened.commits, closed.commits),
+        "a second round trip costs exactly the commits of the first"
+    );
+    assert!(
+        reopened.mount_items <= OVERLAY_MAX_MOUNT_ITEMS
+            && reclosed.mount_items <= OVERLAY_MAX_MOUNT_ITEMS,
+        "the second round trip mounts no more than the first: {} and {} mount items",
+        reopened.mount_items,
+        reclosed.mount_items
+    );
     assert_eq!(
         node(&app, "source-editor").id,
         editor,
@@ -293,6 +382,7 @@ fn a_language_switch_inside_settings_keeps_the_editor_and_its_state() {
     );
 
     visit_settings(&mut app);
+    let before = work(&app);
     press_and_catch_up(&mut app, "id:settings-language-chinese");
     app.wait_for("id:settings-page >> text:设置")
         .expect("the Settings copy in Chinese");
@@ -304,6 +394,18 @@ fn a_language_switch_inside_settings_keeps_the_editor_and_its_state() {
         .expect("the title row's Settings copy in Chinese");
     app.wait_for("id:title-review >> text:审查")
         .expect("the title row's Review copy in Chinese");
+    let switched = since(before, work(&app));
+    assert!(
+        switched.mount_items <= OVERLAY_MAX_MOUNT_ITEMS,
+        "a language switch rebuilds the copy, not the document: {} mount items \
+         (an editor remount adds {EDITOR_REMOUNT_MOUNT_ITEMS})",
+        switched.mount_items
+    );
+    assert!(
+        switched.text_measures <= MAX_TEXT_MEASURES,
+        "a language switch measures its own copy, not the document: {} text measures",
+        switched.text_measures
+    );
     assert_eq!(
         node(&app, "source-editor").id,
         editor,
@@ -355,9 +457,19 @@ fn crossing_the_breakpoints_keeps_the_editor_and_its_state() {
         .expect("select the fixture line's first character");
 
     // Wide -> Medium: across 1280.
+    let before = work(&app);
     app.set_viewport(nsh_core::Size::new(Points(1200.0), Points(900.0)))
         .expect("the 1200 point window");
     wait_for_shell_width(&mut app, 1200.0);
+    let wide_to_medium = since(before, work(&app));
+    assert!(
+        wide_to_medium.mount_items <= CROSSING_MAX_MOUNT_ITEMS
+            && wide_to_medium.text_measures <= MAX_TEXT_MEASURES,
+        "crossing 1280 re-lays the room out, not the document: {} mount items and {} text \
+         measures (an editor remount adds {EDITOR_REMOUNT_MOUNT_ITEMS})",
+        wide_to_medium.mount_items,
+        wide_to_medium.text_measures
+    );
     assert_eq!(
         node(&app, "source-editor").id,
         editor,
@@ -405,9 +517,19 @@ fn crossing_the_breakpoints_keeps_the_editor_and_its_state() {
     );
 
     // Medium -> Narrow: across 1040.
+    let before = work(&app);
     app.set_viewport(nsh_core::Size::new(Points(1000.0), Points(900.0)))
         .expect("the 1000 point window");
     wait_for_shell_width(&mut app, 1000.0);
+    let medium_to_narrow = since(before, work(&app));
+    assert!(
+        medium_to_narrow.mount_items <= CROSSING_MAX_MOUNT_ITEMS
+            && medium_to_narrow.text_measures <= MAX_TEXT_MEASURES,
+        "crossing 1040 re-lays the room out, not the document: {} mount items and {} text \
+         measures (an editor remount adds {EDITOR_REMOUNT_MOUNT_ITEMS})",
+        medium_to_narrow.mount_items,
+        medium_to_narrow.text_measures
+    );
     assert_eq!(
         node(&app, "source-editor").id,
         editor,
@@ -460,9 +582,19 @@ fn crossing_the_breakpoints_keeps_the_editor_and_its_state() {
     );
 
     // Narrow -> Wide: across both breakpoints at once.
+    let before = work(&app);
     app.set_viewport(nsh_core::Size::new(Points(1300.0), Points(900.0)))
         .expect("the 1300 point window");
     wait_for_shell_width(&mut app, 1300.0);
+    let narrow_to_wide = since(before, work(&app));
+    assert!(
+        narrow_to_wide.mount_items <= CROSSING_MAX_MOUNT_ITEMS
+            && narrow_to_wide.text_measures <= MAX_TEXT_MEASURES,
+        "crossing 1280 upward re-lays the room out, not the document: {} mount items and {} \
+         text measures (an editor remount adds {EDITOR_REMOUNT_MOUNT_ITEMS})",
+        narrow_to_wide.mount_items,
+        narrow_to_wide.text_measures
+    );
     assert_eq!(
         node(&app, "source-editor").id,
         editor,
@@ -569,5 +701,33 @@ fn a_rebuilt_editor_loses_the_state_the_retention_proofs_watch() {
         "the negative control must rebuild the editor ({first} -> {second}) and lose the \
          selection, scroll offset and undo history the retention proofs watch \
          (top row: {top:?} -> {reset:?}, replaced: {replaced}, undone: {undone})"
+    );
+}
+
+/// The work-count bounds' sensitivity: a rebuilt editor costs more mount
+/// items than any Goal 21 transition may, so a regression that remounts the
+/// editor fails those bounds rather than fitting them.
+#[test]
+fn an_editor_remount_costs_more_than_the_retention_bounds() {
+    let mut app = Headless::start(EngineConfig::new(
+        nsh_testing::windowed_root::<EditorRebuildProbe>().tokens(tokens::theme()),
+    ))
+    .expect("start the rebuild probe");
+    app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
+        .expect("the rebuild window");
+    app.wait_for("label:Markdown source")
+        .expect("the source editor");
+    app.settle();
+
+    let before = work(&app);
+    press(&mut app, "probe-rebuild-editor");
+    app.wait_for("id:source-editor")
+        .expect("the rebuilt source editor");
+    let rebuilt = since(before, work(&app));
+    assert!(
+        rebuilt.mount_items >= EDITOR_REMOUNT_MOUNT_ITEMS,
+        "the negative control remounts the document: {} mount items, at least \
+         {EDITOR_REMOUNT_MOUNT_ITEMS} expected",
+        rebuilt.mount_items
     );
 }

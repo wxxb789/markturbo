@@ -104,7 +104,19 @@ impl AppState {
         let request = self.begin_folder_open();
         let state = self.clone();
         self.spawn_task(async move {
-            let _ = state.finish_folder_open(path, request, false).await;
+            let _ = state.finish_folder_open(path, request, false, true).await;
+        });
+    }
+
+    /// Opens `path` as the workspace without announcing it: the folder is
+    /// context for a document the user asked for, whose own notice (opened,
+    /// or why it failed) is the one that must stand
+    /// ([`crate::launch::open_launch_path`]).
+    pub(crate) fn open_folder_as_context(&self, path: PathBuf) {
+        let request = self.begin_folder_open();
+        let state = self.clone();
+        self.spawn_task(async move {
+            let _ = state.finish_folder_open(path, request, false, false).await;
         });
     }
 
@@ -140,11 +152,14 @@ impl AppState {
     /// no canonical spelling. `from_drop` re-checks the open surfaces once
     /// the scan returns: a card that went up while the folder was scanned
     /// owns the interaction, and the drop commits nothing behind it.
+    /// `announce` says whether the commit's success line belongs to the
+    /// user's own folder open or replaces itself with the document's notice.
     pub(super) async fn finish_folder_open(
         &self,
         path: PathBuf,
         request: FolderOpenRequest,
         from_drop: bool,
+        announce: bool,
     ) -> bool {
         let path = absolute_path(path);
         let state = self.clone();
@@ -181,7 +196,11 @@ impl AppState {
                 // the first scan read (and before the watch, which leaves no
                 // event behind) still reaches the tree.
                 state.refresh_tree_from_disk();
-                state.notify_named(crate::i18n::Key::Opened, &root);
+                if announce {
+                    state.notify_named(crate::i18n::Key::Opened, &root);
+                } else {
+                    state.clear_folder_open_notice(request);
+                }
                 true
             }
             Ok(Err(error)) => {
@@ -297,10 +316,13 @@ impl AppState {
     // The key covers the literal spelling, a symbolic link's resolved target
     // and a target a read detected before the conflict resolved, so a file
     // reached through a relative path, a link or its target is one tab. The
-    // match is by the exact spelling, so two files that differ only in case
-    // stay two tabs.
+    // lookup takes the file system's long spelling, which a read registers
+    // (`io::load`), so a launch that names a directory through its 8.3 short
+    // form (`C:\Users\RUNNER~1\.tmp…`, as a CI runner's `%TEMP%` does) still
+    // meets the tab it names. The match itself is by that exact spelling, so
+    // two files that differ only in case stay two tabs.
     pub(super) fn tab_showing(&self, path: &Path) -> Option<Tab> {
-        let key = mt_core::workspace::normalize_path(path);
+        let key = mt_core::workspace::long_path(path);
         self.open_tabs_untracked()
             .iter()
             .find(|tab| tab.reads_key_exactly(&key))

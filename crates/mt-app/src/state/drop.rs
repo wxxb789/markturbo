@@ -236,7 +236,8 @@ impl AppState {
                 } else if state.folder_request.accepts(folder_started_at) {
                     let request = state.begin_folder_open();
                     notice_request = request.ticket;
-                    may_publish_skipped = state.finish_folder_open(folder, request, true).await;
+                    may_publish_skipped =
+                        state.finish_folder_open(folder, request, true, true).await;
                 }
             }
             if skipped > 0 && may_publish_skipped && state.folder_request.accepts(notice_request) {

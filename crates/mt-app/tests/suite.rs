@@ -62,6 +62,8 @@ mod save_as_boundary;
 mod save_as_overwrite;
 #[path = "save_twice.rs"]
 mod save_twice;
+#[path = "second_instance.rs"]
+mod second_instance;
 #[path = "settings.rs"]
 mod settings;
 #[path = "shell.rs"]
@@ -88,6 +90,8 @@ mod untitled_numbers;
 mod untitled_recovery;
 #[path = "view_pane.rs"]
 mod view_pane;
+#[path = "virtual_lists.rs"]
+mod virtual_lists;
 #[path = "welcome.rs"]
 mod welcome;
 #[path = "window_minimum.rs"]
