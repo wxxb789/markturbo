@@ -304,3 +304,51 @@ fn closing_a_tab_disposes_its_ticket_signals() {
         "a closed tab's ticket signals stayed in the reactive graph"
     );
 }
+
+#[cfg(windows)]
+static SPELLING_LOOKUP: std::sync::Mutex<Option<(bool, bool)>> = std::sync::Mutex::new(None);
+
+/// A tab is keyed by the long spelling its read registered
+/// (`crates/mt-core/src/document/io.rs`); a path naming the same file through
+/// another spelling must still meet it.
+#[cfg(windows)]
+#[component]
+fn SpellingLookupProbe() -> impl IntoElement {
+    let state = state_with_test_vault();
+    let folder = std::rc::Rc::new(tempfile::tempdir().expect("the probe's folder"));
+    let first = folder.path().join("first.md");
+    std::fs::write(&first, "# First\n").expect("write the document");
+    let id = state.add_tab(mt_core::document::io::load(&first).expect("load the document"));
+    // On a case-insensitive volume `FIRST.MD` names the same file, the way an
+    // 8.3 `C:\Users\RUNNER~1\…` path names the same directory; a
+    // case-sensitive one keeps the two apart, and there is nothing to meet.
+    let alias = folder.path().join("FIRST.MD");
+    let resolved = alias.exists();
+    let met = state.tab_showing(&alias).is_some_and(|tab| tab.id == id);
+    *SPELLING_LOOKUP.lock().expect("the outcome") = Some((resolved, met));
+    view()
+}
+
+#[cfg(windows)]
+#[test]
+fn a_tab_meets_another_spelling_of_its_path() {
+    let mut app =
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            SpellingLookupProbe,
+        >()))
+        .expect("start the probe");
+    app.first_render().expect("render the probe");
+    let (resolved, met) = SPELLING_LOOKUP
+        .lock()
+        .expect("the outcome")
+        .take()
+        .expect("the probe ran");
+    if !resolved {
+        return;
+    }
+    assert!(
+        met,
+        "the lookup takes the on-disk spelling a read registers, so a launch \
+         through an 8.3 short path meets its tab"
+    );
+}

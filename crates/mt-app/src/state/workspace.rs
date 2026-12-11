@@ -316,10 +316,13 @@ impl AppState {
     // The key covers the literal spelling, a symbolic link's resolved target
     // and a target a read detected before the conflict resolved, so a file
     // reached through a relative path, a link or its target is one tab. The
-    // match is by the exact spelling, so two files that differ only in case
-    // stay two tabs.
+    // lookup takes the file system's long spelling, which a read registers
+    // (`io::load`), so a launch that names a directory through its 8.3 short
+    // form (`C:\Users\RUNNER~1\.tmp…`, as a CI runner's `%TEMP%` does) still
+    // meets the tab it names. The match itself is by that exact spelling, so
+    // two files that differ only in case stay two tabs.
     pub(super) fn tab_showing(&self, path: &Path) -> Option<Tab> {
-        let key = mt_core::workspace::normalize_path(path);
+        let key = mt_core::workspace::long_path(path);
         self.open_tabs_untracked()
             .iter()
             .find(|tab| tab.reads_key_exactly(&key))
