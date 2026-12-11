@@ -6,6 +6,12 @@
 
 use std::path::Path;
 
+/// The extensions of ordinary Markdown, the document kind MarkTurbo exists
+/// for. `DocType::of` classifies exactly these as [`DocType::Markdown`], and
+/// the app claims them as its file types (`nsh.json` `fileTypes`), so a
+/// double-clicked file and an opened one are the same kind.
+pub const MARKDOWN_EXTENSIONS: [&str; 4] = ["md", "markdown", "mdown", "mkd"];
+
 /// What kind of artifact a file is, from the perspective of human-agent work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DocType {
@@ -104,7 +110,7 @@ impl DocType {
             return DocType::CursorRule;
         }
 
-        if matches!(ext.as_str(), "md" | "markdown" | "mdown" | "mkd") {
+        if MARKDOWN_EXTENSIONS.contains(&ext.as_str()) {
             return DocType::Markdown;
         }
 

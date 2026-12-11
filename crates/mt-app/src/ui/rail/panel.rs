@@ -176,7 +176,7 @@ fn tab_group(
                         file_line(
                             &ctx,
                             "sidebar-outside-row",
-                            0,
+                            || 0,
                             move || Some(id),
                             title,
                             folder,
@@ -191,7 +191,6 @@ fn tab_group(
 fn tree(ctx: PanelContext, collapsed: Signal<HashSet<PathBuf>>) -> impl IntoElement {
     let entries = ctx.state.entries;
     let tabs = ctx.state.tabs;
-    let open = ctx.open;
     let open_files = computed(move || {
         tabs.with(|tabs| {
             let mut open = HashMap::new();
@@ -205,110 +204,151 @@ fn tree(ctx: PanelContext, collapsed: Signal<HashSet<PathBuf>>) -> impl IntoElem
             open
         })
     });
-    view()
-        .test_id("sidebar-tree")
-        .w_full()
-        .flex_col()
-        .gap(px(HAIRLINE))
-        .child(each(
-            move || {
-                collapsed.with(|collapsed| {
-                    entries.with(|entries| {
-                        if collapsed.is_empty() {
-                            return entries.clone();
-                        }
-                        open_files.with(|open_files| {
-                            let mut hidden_below = None;
-                            entries
-                                .iter()
-                                .filter(|entry| {
-                                    if hidden_below.is_some_and(|depth| entry.depth > depth) {
-                                        // Folded folders keep their open tabs one click away.
-                                        return !entry.is_dir
-                                            && open_files.contains_key(&entry.path);
-                                    }
-                                    hidden_below = (entry.is_dir
-                                        && collapsed.contains(&entry.path))
-                                    .then_some(entry.depth);
-                                    true
-                                })
-                                .cloned()
-                                .collect()
-                        })
-                    })
-                })
-            },
-            |entry| (entry.path.clone(), entry.is_dir),
-            move |row: ReadSignal<Entry>, _| {
-                let entry = row.get_untracked();
-                let title = SharedString::from(entry.name);
-                if entry.is_dir {
-                    let path = entry.path.clone();
-                    let expanded =
-                        computed(move || collapsed.with(|folders| !folders.contains(&path)));
-                    let duration = prims::press_color_duration();
-                    press_row_with_duration(
-                        "sidebar-folder",
-                        title.clone(),
-                        move || open.get(),
-                        duration,
-                    )
-                    .w_full()
-                    .h(px(SIDEBAR_ROW_H))
-                    .pl(px(indentation(entry.depth)))
-                    .gap(px(SPACE_2))
-                    .accessibility_state(move || AccessibilityState {
-                        expanded: Some(expanded.get()),
-                        ..Default::default()
-                    })
-                    .on_press(move || {
-                        collapsed.update(|folders| {
-                            if !folders.remove(&entry.path) {
-                                folders.insert(entry.path.clone());
-                            }
-                        })
-                    })
-                    .child(
-                        mark_slot().child(prims::faint(
-                            move || {
-                                if expanded.get() { "▾" } else { "▸" }
-                            },
-                        )),
-                    )
-                    .child(row_name(title, || false, duration))
-                    .into_element()
-                } else {
-                    let path = entry.path.clone();
-                    let tab = computed(move || open_files.with(|open| open.get(&path).copied()));
-                    let press_state = ctx.state.clone();
-                    let palette = ctx.palette;
-                    let narrow = ctx.narrow;
-                    let press_tab = tab;
-                    file_line(
-                        &ctx,
-                        "sidebar-file",
-                        entry.depth,
-                        move || tab.get(),
-                        move || title.clone(),
-                        None,
-                        move || {
-                            if let Some(id) = press_tab.get() {
-                                activate(&press_state, palette, id, narrow);
-                                return;
-                            }
-                            if narrow {
-                                press_state.sidebar_overlay.set(false);
-                            }
-                            if palette.open.get() {
-                                palette.close(&press_state);
-                            }
-                            press_state.open_file(entry.path.clone());
-                        },
-                    )
-                    .into_element()
+    let rows = computed(move || {
+        collapsed.with(|collapsed| {
+            entries.with(|entries| {
+                if collapsed.is_empty() {
+                    return entries.clone();
                 }
-            },
-        ))
+                open_files.with(|open_files| {
+                    let mut hidden_below = None;
+                    entries
+                        .iter()
+                        .filter(|entry| {
+                            if hidden_below.is_some_and(|depth| entry.depth > depth) {
+                                // Folded folders keep their open tabs one click away.
+                                return !entry.is_dir && open_files.contains_key(&entry.path);
+                            }
+                            hidden_below = (entry.is_dir && collapsed.contains(&entry.path))
+                                .then_some(entry.depth);
+                            true
+                        })
+                        .cloned()
+                        .collect()
+                })
+            })
+        })
+    });
+    view().test_id("sidebar-tree").w_full().flex_col().child(
+        // A vault of thousands keeps only the rows near the viewport
+        // mounted: the panel's own scroll view is the list's viewport.
+        list(move || rows.with(Vec::len), {
+            let ctx = ctx.clone();
+            move |at: Position| tree_row(ctx.clone(), at, rows, open_files, collapsed)
+        })
+        .key_at(move |index| {
+            rows.with(|rows| {
+                rows.get(index)
+                    .map(|entry| (entry.path.clone(), entry.is_dir))
+            })
+        })
+        .estimated_item_size(px(SIDEBAR_ROW_H))
+        .row_gap(px(HAIRLINE))
+        .viewport(ListViewport::Parent),
+    )
+}
+
+/// One tree row, reused by whichever entry the list binds to it: a folder
+/// toggles folded state, a file activates its document or opens the file.
+fn tree_row(
+    ctx: PanelContext,
+    at: Position,
+    rows: Memo<Vec<Entry>>,
+    open_files: Memo<HashMap<PathBuf, u64>>,
+    collapsed: Signal<HashSet<PathBuf>>,
+) -> impl IntoElement {
+    let entry = computed(move || rows.with(|rows| rows.get(at.index()).cloned()));
+    let folder = computed(move || entry.get().is_some_and(|entry| entry.is_dir));
+    let open = ctx.open;
+    dynamic(move || match folder.get() {
+        true => folder_row(entry, collapsed, open).into_element(),
+        false => file_row(&ctx, entry, open_files).into_element(),
+    })
+}
+
+fn folder_row(
+    entry: Memo<Option<Entry>>,
+    collapsed: Signal<HashSet<PathBuf>>,
+    open: Signal<bool>,
+) -> impl IntoElement {
+    let duration = prims::press_color_duration();
+    let expanded = computed(move || {
+        entry
+            .get()
+            .is_some_and(|entry| collapsed.with(|folders| !folders.contains(&entry.path)))
+    });
+    let title = move || {
+        entry
+            .get()
+            .map(|entry| SharedString::from(entry.name))
+            .unwrap_or_default()
+    };
+    press_row_with_duration("sidebar-folder", title, move || open.get(), duration)
+        .w_full()
+        .h(px(SIDEBAR_ROW_H))
+        .pl(move || px(indentation(entry.get().map_or(0, |entry| entry.depth))))
+        .gap(px(SPACE_2))
+        .accessibility_state(move || AccessibilityState {
+            expanded: Some(expanded.get()),
+            ..Default::default()
+        })
+        .on_press(move || {
+            let Some(entry) = entry.get() else {
+                return;
+            };
+            collapsed.update(|folders| {
+                if !folders.remove(&entry.path) {
+                    folders.insert(entry.path);
+                }
+            });
+        })
+        .child(mark_slot().child(prims::faint(move || if expanded.get() { "▾" } else { "▸" })))
+        .child(row_name(title, || false, duration))
+        .into_element()
+}
+
+fn file_row(
+    ctx: &PanelContext,
+    entry: Memo<Option<Entry>>,
+    open_files: Memo<HashMap<PathBuf, u64>>,
+) -> impl IntoElement {
+    let tab = move || {
+        let path = entry.get()?.path;
+        open_files.with(|open| open.get(&path).copied())
+    };
+    let title = move || {
+        entry
+            .get()
+            .map(|entry| SharedString::from(entry.name))
+            .unwrap_or_default()
+    };
+    let press_state = ctx.state.clone();
+    let palette = ctx.palette;
+    let narrow = ctx.narrow;
+    file_line(
+        ctx,
+        "sidebar-file",
+        move || entry.get().map_or(0, |entry| entry.depth),
+        tab,
+        title,
+        None,
+        move || {
+            if let Some(id) = tab() {
+                activate(&press_state, palette, id, narrow);
+                return;
+            }
+            if narrow {
+                press_state.sidebar_overlay.set(false);
+            }
+            if palette.open.get() {
+                palette.close(&press_state);
+            }
+            if let Some(entry) = entry.get() {
+                press_state.open_file(entry.path);
+            }
+        },
+    )
+    .into_element()
 }
 
 fn indentation(depth: usize) -> f32 {
@@ -386,7 +426,7 @@ fn row_name(
 fn file_line(
     ctx: &PanelContext,
     id: &str,
-    depth: usize,
+    depth: impl Fn() -> usize + Copy + 'static,
     tab: impl Fn() -> Option<u64> + Copy + 'static,
     title: impl Fn() -> SharedString + Clone + 'static,
     folder: Option<SharedString>,
@@ -420,7 +460,7 @@ fn file_line(
                 .min_h(px(min_height))
                 .flex_1()
                 .min_w(px(0.0))
-                .pl(px(indentation(depth)))
+                .pl(move || px(indentation(depth())))
                 .gap(px(SPACE_2))
                 .on_press(on_press)
                 .child(mark_slot().child(when(

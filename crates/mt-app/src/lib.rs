@@ -19,6 +19,7 @@ pub mod companion;
 mod frame_probe;
 pub mod i18n;
 pub(crate) mod keys;
+pub mod launch;
 mod links;
 pub mod logging;
 pub mod state;

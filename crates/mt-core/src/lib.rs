@@ -35,7 +35,7 @@ pub use agent_artifacts::skill::{Discovery, Origin, Skill, SkillMeta};
 pub use diagnostic::{Diagnostic, Severity};
 pub use document::block::{Block, BlockKind, DiagramKind};
 pub use document::doc::Document;
-pub use document::doctype::DocType;
+pub use document::doctype::{DocType, MARKDOWN_EXTENSIONS};
 pub use document::outline::{Heading, Outline};
 pub use review::{
     ArtifactLens, ByteRange, ClarificationPriority, ClarificationQuestion, Finding, FindingKind,

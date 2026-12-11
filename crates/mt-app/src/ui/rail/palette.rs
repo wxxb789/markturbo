@@ -32,6 +32,9 @@ pub(in crate::ui) struct Palette {
     filter: Signal<String>,
     highlighted: Signal<Option<String>>,
     submitted: Signal<String>,
+    /// The rows list, so the keyboard's highlight scrolls its row into the
+    /// mounted window.
+    list: Signal<Option<ElementRef>>,
 }
 
 /// Which list the palette shows.
@@ -51,6 +54,7 @@ impl Palette {
             filter: signal(String::new()),
             highlighted: signal(None),
             submitted: signal(String::new()),
+            list: signal(None),
         }
     }
 
@@ -109,6 +113,11 @@ impl Palette {
         let last = rows.len() as isize - 1;
         let next = (at + step).clamp(0, last) as usize;
         self.highlighted.set(Some(rows[next].key.clone()));
+        // Only the rows near the viewport are mounted: the highlighted one
+        // must be one of them, or stepping shows nothing.
+        if let Some(list) = self.list.get() {
+            list.scroll_to_index(next as u32, Percentage(0.5), Points::ZERO, false);
+        }
     }
 
     /// The rows it lists now.
@@ -295,71 +304,90 @@ fn palette_input(state: AppState, language: Language, palette: Palette) -> impl 
 }
 
 fn palette_rows(state: AppState, palette: Palette, rows: Memo<Vec<Row>>) -> impl IntoElement {
+    let reference = element_ref();
+    palette.list.set(Some(reference));
     scroll().max_h(px(360.0)).child(
         view()
             .test_id("palette-rows")
             .flex_col()
             .py(px(SPACE_1))
-            .child(each(
-                move || rows.get(),
-                |row: &Row| row.key.clone(),
-                move |row: ReadSignal<Row>, _| {
-                    let row = row.get();
-                    let open_state = state.clone();
-                    let path = row.path.clone();
-                    let highlight = palette.highlighted;
-                    // Keyed by row identity, not index, because filtering reuses elements.
-                    let key = row.key.clone();
-                    let highlighted = key.clone();
-                    let duration = prims::hover_duration(move || {
-                        highlight.get().as_deref() == Some(highlighted.as_str())
-                    });
-                    prims::press_feedback_with_duration(view(), duration)
-                        .test_id("palette-row")
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(SPACE_3))
-                        .px(px(SPACE_2))
-                        .py(px(SPACE_1))
-                        .cursor_pointer()
-                        .group()
-                        .on_press(move |_event: &PressEvent| {
-                            palette.close(&open_state);
-                            open_state.open_file(path.clone());
-                        })
-                        .child(motion::ease_out(
-                            text(row.label.clone())
-                                .font_family(FONT_UI)
-                                .text_size(px(TYPE_UI))
-                                .line_height(px(TYPE_UI_LINE))
-                                .text_color(move || {
-                                    if highlight.get().as_deref() == Some(key.as_str()) {
-                                        tokens::palette().ink
-                                    } else {
-                                        tokens::palette().ink_rest
-                                    }
-                                })
-                                .transition_colors()
-                                .duration(move || duration.get())
-                                .group_hover(|s| s.text_color(|| tokens::palette().ink))
-                                .group_focus_visible(|s| s.text_color(|| tokens::palette().ink))
-                                .truncate(),
-                        ))
-                        .child(motion::ease_out(
-                            text(row.detail.clone())
-                                .font_family(FONT_UI)
-                                .text_size(px(TYPE_UI))
-                                .line_height(px(TYPE_UI_LINE))
-                                .text_color(move || tokens::palette().ink_caption)
-                                .transition_colors()
-                                .duration(move || duration.get())
-                                .group_hover(|s| s.text_color(|| tokens::palette().ink_rest))
-                                .truncate(),
-                        ))
-                },
-            )),
+            // The scroll view above is the list's viewport: a large result set
+            // keeps only the rows near it mounted, and the keyboard's
+            // highlight scrolls its row into it (`Palette::step`).
+            .child(
+                list(
+                    move || rows.with(Vec::len),
+                    move |at: Position| palette_row(state.clone(), palette, rows, at),
+                )
+                .element_ref(&reference)
+                .key_at(move |index| rows.with(|rows| rows.get(index).map(|row| row.key.clone())))
+                .estimated_item_size(px(TYPE_UI_LINE + 2.0 * SPACE_1))
+                .viewport(ListViewport::Parent),
+            ),
     )
+}
+
+/// One palette row, reused by whichever result the list binds to it.
+fn palette_row(
+    state: AppState,
+    palette: Palette,
+    rows: Memo<Vec<Row>>,
+    at: Position,
+) -> impl IntoElement {
+    let row = computed(move || rows.with(|rows| rows.get(at.index()).cloned()));
+    let key = computed(move || row.get().map(|row| row.key).unwrap_or_default());
+    let highlight = palette.highlighted;
+    let highlighted = move || {
+        let key = key.get();
+        highlight.with(|highlight| highlight.as_deref() == Some(key.as_str()))
+    };
+    let duration = prims::hover_duration(highlighted);
+    prims::press_feedback_with_duration(view(), duration)
+        .test_id("palette-row")
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap(px(SPACE_3))
+        .px(px(SPACE_2))
+        .py(px(SPACE_1))
+        .cursor_pointer()
+        .group()
+        .on_press(move |_event: &PressEvent| {
+            let Some(row) = row.get() else {
+                return;
+            };
+            palette.close(&state);
+            state.open_file(row.path);
+        })
+        .child(motion::ease_out(
+            text(move || row.get().map(|row| row.label).unwrap_or_default())
+                .font_family(FONT_UI)
+                .text_size(px(TYPE_UI))
+                .line_height(px(TYPE_UI_LINE))
+                .text_color(move || {
+                    if highlighted() {
+                        tokens::palette().ink
+                    } else {
+                        tokens::palette().ink_rest
+                    }
+                })
+                .transition_colors()
+                .duration(move || duration.get())
+                .group_hover(|s| s.text_color(|| tokens::palette().ink))
+                .group_focus_visible(|s| s.text_color(|| tokens::palette().ink))
+                .truncate(),
+        ))
+        .child(motion::ease_out(
+            text(move || row.get().map(|row| row.detail).unwrap_or_default())
+                .font_family(FONT_UI)
+                .text_size(px(TYPE_UI))
+                .line_height(px(TYPE_UI_LINE))
+                .text_color(move || tokens::palette().ink_caption)
+                .transition_colors()
+                .duration(move || duration.get())
+                .group_hover(|s| s.text_color(|| tokens::palette().ink_rest))
+                .truncate(),
+        ))
 }
 
 fn notice(

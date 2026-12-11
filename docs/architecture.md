@@ -73,6 +73,14 @@ overlay and leaves the stage anchored to the 44 px strip, and the divider is
 not drawn (the dock keeps the legacy overlay geometry). `AppState` keeps the
 saved push preference and the transient overlay state separate.
 
+The workspace tree and the command palette are virtualized
+`nsh_core::element::list` elements in the panel's and the line's own scroll
+views (`ListViewport::Parent`): each row is built once per recycled cell and
+reads its entry through `Position`, so a vault of thousands and a
+two-hundred-row palette keep only the rows near the viewport mounted. The
+palette's keyboard highlight scrolls its row into that window. Tabs, notices
+and the other bounded groups stay `each` rows.
+
 The source screen keeps its editor mounted by tab identity. The dock shows
 the preview or the active Review, Revision, or Context surface. In document
 views the shared ratio places the divider at Edit (1), Split (0.5), or
@@ -83,6 +91,19 @@ changes the preview renderer without adding a view stop, and the reading body
 is keyed by tab and renderer so Split to Preview keeps one subtree (a WebView
 does not reload). The recovery and conflict banners render on whichever screen
 is visible, so their actions stay reachable in full Preview.
+
+### Launch and file types
+
+`launch.rs` owns what the app opens: `nsh.json` `fileTypes` (ordinary
+Markdown, the extensions `mt_core::MARKDOWN_EXTENSIONS` names) and
+`singleInstance`, compiled in with `include_str!` so the shipped
+`AppOptions` and the nsh toolchain read one declaration. The first launch's
+argument, a later launch's command line (`next_second_instance`) and the
+files the system opens with the app (`next_open_files`) all go through
+`open_launch_path`: a folder becomes the workspace, a file's folder is
+opened and the file with it (activating the tab already showing it). A launch
+brings the declared window forward — `show`, which restores it when
+minimized, then `focus` — and the platform's `reopen` does the same.
 
 ### Optional local usage counters
 

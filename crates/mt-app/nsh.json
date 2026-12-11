@@ -7,5 +7,14 @@
   "root": "App",
   "appearance": "system",
   "theme": "theme.json",
-  "icon": "icon.png"
+  "icon": "icon.png",
+  "singleInstance": true,
+  "fileTypes": [
+    {
+      "name": "Markdown",
+      "extensions": ["md", "markdown", "mdown", "mkd"],
+      "mimeTypes": ["text/markdown"],
+      "role": "editor"
+    }
+  ]
 }

@@ -14,7 +14,7 @@ use nsh_core::{
     prelude::*,
 };
 
-use crate::{state::AppState, ui};
+use crate::{launch, state::AppState, ui};
 
 pub const CHECKPOINT_TICK: Duration = Duration::from_secs(1);
 
@@ -35,15 +35,11 @@ pub fn App() -> impl IntoElement {
     state.companion_font.restore();
     if let Some(path) = startup_path() {
         log::debug!("startup: opening {}", path.display());
-        if path.is_dir() {
-            state.open_folder(path);
-        } else {
-            if let Some(parent) = path.parent() {
-                state.open_folder(parent.to_path_buf());
-            }
-            state.open_file(path);
-        }
+        launch::open_launch_path(&state, path);
     }
+    // Later launches, the files the system opens with the app and the
+    // platform's reopen reach this root for as long as it lives.
+    launch::forwarded(state.clone());
     // Lane 21-E: inert unless `MT_FRAME_PROBE=1` (see the module).
     crate::frame_probe::start(&state);
     let tick_state = state.clone();
