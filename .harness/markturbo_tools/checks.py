@@ -238,10 +238,35 @@ def format_check() -> None:
     run(cargo("fmt", "--all", "--", "--check"))
 
 
+def _run_tier_specs(
+    tier: str,
+    *,
+    base: str | None = None,
+    head: str | None = None,
+    root: Path | None = None,
+    ci_mode: bool | None = None,
+) -> None:
+    """Execute every ``CHECK_SPECS`` entry for ``tier`` and raise ``CheckFailure`` on failure."""
+    ctx = check_result.CheckContext(
+        root=ROOT if root is None else root,
+        ci=_ci_from_env() if ci_mode is None else ci_mode,
+        base=base,
+        head=head,
+    )
+    ok, _setup_error, _partial, executed = check_result.execute_checks(
+        specs_for_tier(tier), ctx
+    )
+    if not ok:
+        failed = [item for item in executed if item.status == "FAIL"]
+        if failed:
+            first = failed[0]
+            detail = "\n".join((first.detail, *first.lines)).strip()
+            raise CheckFailure(detail or f"check {first.id} failed")
+        raise CheckFailure(f"tier {tier!r} failed")
+
+
 def fast(*, base: str | None = None, head: str | None = None) -> None:
-    check_diff(base=base, head=head)
-    run_tooling_suite(TOOLING_TESTS)
-    format_check()
+    _run_tier_specs("fast", base=base, head=head)
 
 
 def _ci_from_env() -> bool:
@@ -255,6 +280,14 @@ def _run_step(fn: object, detail_ok: str) -> check_result.CheckResult:
         lines = tuple(line for line in str(error).splitlines() if line.strip())
         return check_result.CheckResult("FAIL", lines[0] if lines else str(error), lines[1:])
     return check_result.CheckResult("PASS", detail_ok)
+
+
+def _check_lockfile_hygiene_spec(ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return lockfile_hygiene.run(ctx)
+
+
+def _check_secrets_spec(ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return gitleaks_secrets.run(ctx)
 
 
 def _check_diff_spec(ctx: check_result.CheckContext) -> check_result.CheckResult:
@@ -311,13 +344,13 @@ CHECK_SPECS: tuple[check_result.CheckSpec, ...] = (
         "lockfile-hygiene",
         "Lockfiles free of corporate feeds and sha1- hashes",
         ("fast", "doc", "ci", "full"),
-        lockfile_hygiene.run,
+        _check_lockfile_hygiene_spec,
     ),
     check_result.CheckSpec(
         "secrets",
         "Secret scan (gitleaks, .gitleaks.toml)",
         ("fast", "doc", "ci", "full"),
-        gitleaks_secrets.run,
+        _check_secrets_spec,
         required=False,
     ),
     check_result.CheckSpec(
@@ -376,13 +409,13 @@ def run_tier_report(
     base: str | None = None,
     head: str | None = None,
     as_json: bool = False,
-    root: Path = ROOT,
+    root: Path | None = None,
     ci_mode: bool | None = None,
 ) -> int:
     """Execute all checks for ``tier`` and print the standard human or JSON report."""
     selected = specs_for_tier(tier)
     ctx = check_result.CheckContext(
-        root=root,
+        root=ROOT if root is None else root,
         ci=_ci_from_env() if ci_mode is None else ci_mode,
         base=base,
         head=head,
@@ -415,8 +448,7 @@ def format_check_list(tier: str | None = None, *, as_json: bool = False) -> str:
 def doc(*, base: str | None = None, head: str | None = None) -> None:
     """Validate the headless core without compiling the desktop app."""
 
-    fast(base=base, head=head)
-    run(cargo("test", "--profile", "ci", "-p", "mt-core", "--locked"))
+    _run_tier_specs("doc", base=base, head=head)
 
 
 def rust_commands(profile: str) -> tuple[tuple[str, ...], ...]:
@@ -441,15 +473,13 @@ def rust_checks(profile: str) -> None:
 
 
 def ci(*, base: str | None = None, head: str | None = None) -> None:
-    fast(base=base, head=head)
-    rust_checks("ci")
+    _run_tier_specs("ci", base=base, head=head)
 
 
 def native(*, base: str | None = None, head: str | None = None) -> None:
     """Native-harness unit tests only; not the native acceptance run."""
 
-    check_diff(base=base, head=head)
-    run_tooling_suite(NATIVE_TOOLING_TESTS)
+    _run_tier_specs("native", base=base, head=head)
 
 
 def build_release_binary() -> Path:
@@ -485,13 +515,7 @@ def build_release_binary() -> Path:
 
 
 def full(*, base: str | None = None, head: str | None = None) -> None:
-    fast(base=base, head=head)
-    rust_checks("release")
-    binary = build_release_binary()
-    try:
-        privacy.scan(ROOT, binary)
-    except privacy.PrivacyScanError as error:
-        raise CheckFailure(str(error)) from None
+    _run_tier_specs("full", base=base, head=head)
 
 
 CHECKS = {

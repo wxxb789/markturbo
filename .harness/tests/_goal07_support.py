@@ -866,5 +866,3 @@ def wait_once(check: Callable[[], Any], _timeout: float, code: str, **_kwargs: A
     if not value:
         raise runtime.HarnessFailure(code)
     return value
-
-

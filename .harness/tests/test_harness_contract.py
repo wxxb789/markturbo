@@ -4,15 +4,28 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+import zipfile
+from ctypes import wintypes as wt
 from pathlib import Path
 from unittest import mock
 
-from lib import lockfile_hygiene, proc, result, secrets as gitleaks_secrets
-from markturbo_tools import checks, cli, privacy
+from lib import (
+    install_gitleaks,
+    lockfile_hygiene,
+    proc,
+    result,
+    secrets as gitleaks_secrets,
+    worktree,
+)
+from markturbo_tools import checks, cli, privacy, win32_core
+from markturbo_tools.native.visual import capture as visual_capture
+from markturbo_tools.native.win32_desktop import Win32
 
 
 class ProcSafetyTests(unittest.TestCase):
@@ -53,15 +66,42 @@ class ProcSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             path = root / "big.txt"
-            payload = b"A" * 2048
+            payload = b"H" * 1024 + b"M" * 2048 + b"T" * 1024
             path.write_bytes(payload)
             with (
                 mock.patch.object(proc, "MAX_CAPTURE_BYTES", 1024),
+                mock.patch.object(proc, "HEAD_KEEP_BYTES", 256),
                 mock.patch.object(proc, "TAIL_KEEP_BYTES", 256),
             ):
                 text = proc._read_temp_output(path)
             self.assertIn("captured output truncated", text)
-            self.assertTrue(text.endswith("A" * 256))
+            self.assertTrue(text.startswith("H" * 256))
+            self.assertTrue(text.endswith("T" * 256))
+            self.assertNotIn("MMMM", text)
+
+    def test_resolve_executable_handles_relative_path_without_dereferencing_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            venv_bin = root / ".venv" / "bin"
+            venv_bin.mkdir(parents=True)
+            real_exe = root / "real_python.exe"
+            real_exe.write_bytes(b"")
+            link_exe = venv_bin / "python.exe"
+            try:
+                os.symlink(real_exe, link_exe)
+            except OSError:
+                # Fallback when Developer Mode / symlink privilege is absent on Windows:
+                # verify relative path still resolves via abspath.
+                link_exe.write_bytes(b"")
+            rel = os.path.join(".venv", "bin", "python.exe")
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(root)
+                resolved = proc.resolve_executable(rel)
+            finally:
+                os.chdir(old_cwd)
+            self.assertIsNotNone(resolved)
+            self.assertEqual(os.path.normcase(resolved or ""), os.path.normcase(os.path.abspath(link_exe)))
 
 
 class SecretsAndLockfileTests(unittest.TestCase):
@@ -84,13 +124,78 @@ class SecretsAndLockfileTests(unittest.TestCase):
             self.assertEqual(ci_res.status, "FAIL")
             self.assertIn("CI=true", ci_res.detail)
 
-    def test_lockfile_hygiene_rejects_corporate_feeds_and_sha1_hashes(self) -> None:
+    def test_gitleaks_fails_closed_when_zero_files_are_staged(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            (root / ".gitleaks.toml").write_text("title = 'test'\n", encoding="utf-8")
+            (root / ".gitignore").write_text(".gitleaks.toml\n.gitignore\n", encoding="utf-8")
+            with mock.patch.object(
+                gitleaks_secrets, "resolve_executable", return_value=sys.executable
+            ):
+                res = gitleaks_secrets.run(result.CheckContext(root=root, ci=True))
+            self.assertEqual(res.status, "FAIL")
+            self.assertTrue(res.setup_error)
+            self.assertIn("0 working-tree files staged", res.detail)
+
+    def test_worktree_staging_rejects_symlink_escaping_repo_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            outside = base / "outside.txt"
+            outside.write_text("external\n", encoding="utf-8")
+            repo = base / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "--quiet"], cwd=repo, check=True)
+            escape = repo / "escape.txt"
+            with (
+                mock.patch.object(worktree, "list_working_tree_paths", return_value=(["escape.txt"], None)),
+                mock.patch.object(worktree, "canonical_path", side_effect=lambda p: str(outside) if Path(p).name == "escape.txt" else os.path.realpath(str(p))),
+            ):
+                staged, error = worktree.stage_working_tree(repo, base / "dest")
+            self.assertEqual(staged, 0)
+            self.assertIsNotNone(error)
+            self.assertIn("escapes repository root", error or "")
+
+    def test_gitleaks_end_to_end_detects_synthetic_secret_and_ignores_gitignored_file(self) -> None:
+        gitleaks_bin = proc.resolve_executable("gitleaks")
+        if gitleaks_bin is None:
+            self.skipTest("gitleaks not installed locally")
+        # Assemble a high-entropy synthetic GitHub PAT at runtime so this test file
+        # stays clean while reliably triggering gitleaks' default github-pat rule.
+        synthetic_secret = "ghp_" + "9kL2mN5pQ8rS1tV4wX7yZ0aB3cD6eF9gH2jK"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            shutil.copy2(checks.ROOT / ".gitleaks.toml", root / ".gitleaks.toml")
+            (root / ".gitignore").write_text("ignored_secret.txt\n", encoding="utf-8")
+            (root / "clean.txt").write_text("hello world\n", encoding="utf-8")
+            (root / "ignored_secret.txt").write_text(
+                f"token = \"{synthetic_secret}\"\n", encoding="utf-8"
+            )
+            # Gitignored secret must pass while tracked/untracked clean files are scanned.
+            clean_res = gitleaks_secrets.run(result.CheckContext(root=root, ci=True))
+            self.assertEqual(clean_res.status, "PASS", clean_res.detail)
+
+            # Untracked non-ignored file containing synthetic secret must fail.
+            (root / "leak.txt").write_text(
+                f"token = \"{synthetic_secret}\"\n", encoding="utf-8"
+            )
+            leak_res = gitleaks_secrets.run(result.CheckContext(root=root, ci=True))
+            self.assertEqual(leak_res.status, "FAIL")
+            self.assertIn("leak(s) found", leak_res.detail)
+            # Redacted diagnostics must never echo the raw secret value.
+            self.assertNotIn(synthetic_secret, "\n".join(leak_res.lines))
+
+    def test_lockfile_hygiene_rejects_corporate_feeds_non_public_registries_and_sha1(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
             lock = root / "uv.lock"
             lock.write_text(
                 'source = { registry = "https://packagefeedproxy.microsoft.io/pypi/simple/" }\n'
+                'source = { registry = "https://artifacts.dev.azure.com/org/_packaging/feed/pypi/simple/" }\n'
+                'source = { registry = "https://internal.microsoft.io/pypi/simple/" }\n'
+                'source = { registry = "https://mirror.example.org/pypi/simple/" }\n'
                 'integrity = "sha1-dGVzdGhhc2g="\n',
                 encoding="utf-8",
             )
@@ -99,11 +204,76 @@ class SecretsAndLockfileTests(unittest.TestCase):
             self.assertEqual(res.status, "FAIL")
             joined = "\n".join(res.lines)
             self.assertIn("packagefeedproxy.microsoft.io", joined)
+            self.assertIn("artifacts.dev.azure.com", joined)
+            self.assertIn("internal.microsoft.io", joined)
+            self.assertIn("non-public registry URL https://mirror.example.org/pypi/simple/", joined)
             self.assertIn("sha1-dGVzdGhhc2g=", joined)
 
     def test_repo_lockfiles_pass_hygiene_check(self) -> None:
         res = lockfile_hygiene.run(result.CheckContext(root=checks.ROOT, ci=False))
         self.assertEqual(res.status, "PASS", res.lines)
+
+
+class GitleaksInstallerTests(unittest.TestCase):
+    def test_detect_target_maps_all_ci_platforms(self) -> None:
+        self.assertEqual(install_gitleaks.detect_target("Linux", "x86_64"), ("linux", "x64"))
+        self.assertEqual(install_gitleaks.detect_target("Linux", "aarch64"), ("linux", "arm64"))
+        self.assertEqual(install_gitleaks.detect_target("Darwin", "arm64"), ("darwin", "arm64"))
+        self.assertEqual(install_gitleaks.detect_target("Windows", "AMD64"), ("windows", "x64"))
+        self.assertEqual(install_gitleaks.detect_target("Windows", "ARM64"), ("windows", "arm64"))
+
+    def test_verify_sha256_and_extract_tar_and_zip(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tar_path = root / "gitleaks.tar.gz"
+            bin_src = root / "gitleaks"
+            bin_src.write_bytes(b"fake-linux-binary")
+            with tarfile.open(tar_path, "w:gz") as tar:
+                tar.add(bin_src, arcname="gitleaks")
+            digest = install_gitleaks.sha256_file(tar_path)
+            install_gitleaks.verify_sha256(tar_path, digest)
+            with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                install_gitleaks.verify_sha256(tar_path, "0" * 64)
+            tar_asset = install_gitleaks.ReleaseAsset("gitleaks.tar.gz", digest, "tar.gz", "gitleaks")
+            extracted = install_gitleaks.extract_binary(tar_path, tar_asset, root / "out-tar")
+            self.assertEqual(extracted.read_bytes(), b"fake-linux-binary")
+
+            zip_path = root / "gitleaks.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("gitleaks.exe", b"fake-win-binary")
+            zip_asset = install_gitleaks.ReleaseAsset(
+                "gitleaks.zip", install_gitleaks.sha256_file(zip_path), "zip", "gitleaks.exe"
+            )
+            extracted_win = install_gitleaks.extract_binary(zip_path, zip_asset, root / "out-zip")
+            self.assertEqual(extracted_win.read_bytes(), b"fake-win-binary")
+
+            gh_path = root / "github_path.txt"
+            self.assertTrue(
+                install_gitleaks.register_github_path(root / "out-zip", str(gh_path))
+            )
+            self.assertEqual(gh_path.read_text(encoding="utf-8").strip(), str(root / "out-zip"))
+
+
+class Win32StructConsistencyTests(unittest.TestCase):
+    def test_win32_core_geometry_types_are_standard_wintypes(self) -> None:
+        self.assertIs(win32_core.RECT, wt.RECT)
+        self.assertIs(win32_core.POINT, wt.POINT)
+        self.assertIs(win32_core.FILETIME, wt.FILETIME)
+        self.assertIs(visual_capture.RECT, wt.RECT)
+        self.assertIs(visual_capture.POINT, wt.POINT)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only Win32 prototype check")
+    def test_visual_capture_app_window_accepts_wintypes_with_declared_win32(self) -> None:
+        win32 = Win32()
+        hwnd = int(win32.user32.GetDesktopWindow())
+        fake_win = mock.Mock(handle=hwnd)
+        app_window = visual_capture.AppWindow(win32, fake_win)
+        left, top, right, bottom = app_window.client_rect()
+        self.assertGreaterEqual(right, left)
+        self.assertGreaterEqual(bottom, top)
+        width, height = app_window.window_size()
+        self.assertGreaterEqual(width, 0)
+        self.assertGreaterEqual(height, 0)
 
 
 class RunnerContractTests(unittest.TestCase):
@@ -178,6 +348,20 @@ class RunnerContractTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(completed.returncode, 2)
+
+    def test_legacy_tier_wrappers_route_through_check_specs(self) -> None:
+        seen: list[str] = []
+
+        def fake_execute(specs: list[result.CheckSpec], _ctx: result.CheckContext):
+            seen.extend(spec.id for spec in specs)
+            return True, False, [], []
+
+        with mock.patch.object(checks.check_result, "execute_checks", side_effect=fake_execute):
+            checks.fast()
+        self.assertEqual(
+            seen,
+            [spec.id for spec in checks.specs_for_tier("fast")],
+        )
 
 
 class PrivacySentinelContractTests(unittest.TestCase):

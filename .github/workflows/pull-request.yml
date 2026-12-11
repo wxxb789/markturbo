@@ -124,6 +124,9 @@ jobs:
           rustup default stable
           rustup component add rustfmt
 
+      - name: Install pinned gitleaks
+        run: uv run --locked --project .harness python .harness/lib/install_gitleaks.py
+
       - name: Prepare check range
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

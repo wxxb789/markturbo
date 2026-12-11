@@ -233,8 +233,11 @@ def recorded_commands(tier_function: Callable[[], None]) -> list[tuple[str, ...]
     def record(command: Iterable[str], **_: object) -> None:
         commands.append(tuple(command))
 
+    ok = checks.check_result.CheckResult("PASS", "ok")
     with (
         mock.patch.object(checks, "check_diff"),
+        mock.patch.object(checks.lockfile_hygiene, "run", return_value=ok),
+        mock.patch.object(checks.gitleaks_secrets, "run", return_value=ok),
         mock.patch.object(checks, "run_tooling_suite"),
         mock.patch.object(checks, "require_nextest"),
         mock.patch.object(checks, "cargo", side_effect=lambda *args: ("cargo", *args)),

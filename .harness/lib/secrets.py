@@ -58,11 +58,17 @@ def run(ctx: CheckContext) -> CheckResult:
     ) as tmpdir:
         tmp = Path(tmpdir)
         scan_root = tmp / "tree"
-        stage_error = stage_working_tree(ctx.root, scan_root)
+        staged_count, stage_error = stage_working_tree(ctx.root, scan_root)
         if stage_error is not None:
             return CheckResult(
                 "FAIL",
                 f"cannot stage the working tree for gitleaks: {stage_error}",
+                setup_error=True,
+            )
+        if staged_count == 0:
+            return CheckResult(
+                "FAIL",
+                "gitleaks: 0 working-tree files staged; failing closed",
                 setup_error=True,
             )
         report = tmp / "report.json"
@@ -75,8 +81,9 @@ def run(ctx: CheckContext) -> CheckResult:
                 ".",
                 "--config",
                 str(config),
+                "-v",
                 "--no-banner",
-                "--redact",
+                "--redact=100",
                 "--exit-code",
                 "1",
                 "--report-format",
@@ -90,17 +97,20 @@ def run(ctx: CheckContext) -> CheckResult:
         if outcome.setup_error:
             return CheckResult("FAIL", outcome.stderr, setup_error=True)
         if outcome.returncode == 0:
-            return CheckResult("PASS", "gitleaks: no leaks found")
+            return CheckResult("PASS", f"gitleaks: 0 leaks ({staged_count} files)")
         if outcome.returncode == 1:
             leaks = _leak_lines(report)
             if leaks is None:
                 return CheckResult(
-                    "FAIL", "gitleaks reported leaks but its JSON report was unreadable"
+                    "FAIL",
+                    "gitleaks reported leaks but its JSON report was unreadable",
+                    failure_lines(outcome),
                 )
             if not leaks:
                 return CheckResult(
                     "FAIL",
                     "gitleaks exited 1 but its JSON report contains no findings",
+                    failure_lines(outcome),
                 )
             return CheckResult(
                 "FAIL", f"gitleaks: {len(leaks)} leak(s) found", leaks[:25]

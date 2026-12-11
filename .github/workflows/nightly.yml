@@ -63,6 +63,9 @@ jobs:
         with:
           tool: nextest
 
+      - name: Install pinned gitleaks
+        run: uv run --locked --project .harness python .harness/lib/install_gitleaks.py
+
       - name: Check
         run: uv run --locked --project .harness .harness/mt.py check ci
 

@@ -382,14 +382,22 @@ class CheckIntegrationTests(unittest.TestCase):
                     "executable": str(binary),
                 })
 
-            def scan(repository: Path, release_binary: Path) -> None:
+            def scan(
+                repository: Path, release_binary: Path, *, require_sentinels: bool = False
+            ) -> privacy.PrivacyScanOutcome:
                 self.assertEqual((repository, release_binary), (root, binary))
                 events.append("scan")
+                return privacy.PrivacyScanOutcome("PASS", "ok")
 
+            ok = checks.check_result.CheckResult("PASS", "ok")
             with (
                 mock.patch.object(checks, "ROOT", root),
                 mock.patch.object(checks.sys, "platform", "win32"),
-                mock.patch.object(checks, "fast"),
+                mock.patch.object(checks, "check_diff"),
+                mock.patch.object(checks.lockfile_hygiene, "run", return_value=ok),
+                mock.patch.object(checks.gitleaks_secrets, "run", return_value=ok),
+                mock.patch.object(checks, "run_tooling_suite"),
+                mock.patch.object(checks, "format_check"),
                 mock.patch.object(checks, "rust_checks") as rust_checks,
                 mock.patch.object(checks, "cargo", side_effect=lambda *args: ("cargo", *args)),
                 mock.patch.object(checks, "run", side_effect=run),
@@ -413,10 +421,15 @@ class CheckIntegrationTests(unittest.TestCase):
                     "executable": str(binary),
                 })
 
+            ok = checks.check_result.CheckResult("PASS", "ok")
             with (
                 mock.patch.object(checks, "ROOT", root),
                 mock.patch.object(checks.sys, "platform", "win32"),
-                mock.patch.object(checks, "fast"),
+                mock.patch.object(checks, "check_diff"),
+                mock.patch.object(checks.lockfile_hygiene, "run", return_value=ok),
+                mock.patch.object(checks.gitleaks_secrets, "run", return_value=ok),
+                mock.patch.object(checks, "run_tooling_suite"),
+                mock.patch.object(checks, "format_check"),
                 mock.patch.object(checks, "rust_checks") as rust_checks,
                 mock.patch.object(checks, "cargo", side_effect=lambda *args: ("cargo", *args)),
                 mock.patch.object(checks, "run", side_effect=run),

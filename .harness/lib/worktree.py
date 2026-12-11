@@ -41,20 +41,42 @@ def _link_or_copy(src: Path, dst: Path) -> None:
         shutil.copy2(src, dst)
 
 
-def stage_working_tree(root: Path, dest: Path) -> str | None:
-    """Materialize tracked + untracked-non-ignored existing files into ``dest``."""
+def _is_within_root(resolved: Path, canonical_root: Path) -> bool:
+    try:
+        common = os.path.commonpath([str(canonical_root), str(resolved)])
+    except ValueError:
+        return False
+    return os.path.normcase(common) == os.path.normcase(str(canonical_root))
+
+
+def stage_working_tree(root: Path, dest: Path) -> tuple[int, str | None]:
+    """Materialize tracked + untracked-non-ignored existing files into ``dest``.
+
+    Returns ``(staged_count, error)``. Rejects symlinks, junctions, and any path
+    whose ``os.path.realpath`` escapes ``root``.
+    """
     root = Path(canonical_path(root))
     paths, error = list_working_tree_paths(root)
     if error is not None:
-        return error
+        return 0, error
     dest.mkdir(parents=True, exist_ok=True)
+    staged = 0
     for relpath in paths:
         src_path = root / relpath
+        # Check symlink containment before skipping: a symlink (or directory
+        # symlink/junction ancestor) that resolves outside the repo root fails
+        # closed rather than silently bypassing the scan.
+        resolved = Path(canonical_path(src_path))
+        if not _is_within_root(resolved, root):
+            return (
+                staged,
+                f"working-tree path escapes repository root via symlink/junction: {relpath}",
+            )
         if src_path.is_symlink():
             continue
         if not src_path.is_file():
             continue
-        resolved = Path(canonical_path(src_path))
         if resolved.is_file():
             _link_or_copy(resolved, dest / relpath)
-    return None
+            staged += 1
+    return staged, None

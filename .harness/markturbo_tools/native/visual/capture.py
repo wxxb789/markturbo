@@ -16,6 +16,12 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from ...win32_core import (
+    POINT,
+    RECT,
+    declare_user32_window_core,
+    load_dll,
+)
 from ..runtime import wait_until
 from ..selectors import WEB_VIEW_AUTOMATION_ID
 from ..win32 import Win32
@@ -170,16 +176,17 @@ def cdp_page_png(port: int) -> bytes:
 
 
 def dpi_awareness() -> tuple[int, int, tuple[int, int, int, int]]:
+    user32 = load_dll("user32")
+    declare_user32_window_core(user32)
     try:
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     except (AttributeError, OSError):
-        ctypes.windll.user32.SetProcessDPIAware()
-    user32 = ctypes.windll.user32
+        user32.SetProcessDPIAware()
     width = int(user32.GetSystemMetrics(0))
     height = int(user32.GetSystemMetrics(1))
-    rect = wt.RECT()
+    rect = RECT()
     if not user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
-        rect = wt.RECT(0, 0, width, height)
+        rect = RECT(0, 0, width, height)
     return width, height, (rect.left, rect.top, rect.right, rect.bottom)
 
 
@@ -207,9 +214,10 @@ def capture_window(hwnd: int) -> Any:
     """The window's client area through PrintWindow, without screen focus."""
     from PIL import Image
 
-    user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
-    rect = wt.RECT()
+    user32 = load_dll("user32")
+    declare_user32_window_core(user32)
+    gdi32 = load_dll("gdi32")
+    rect = RECT()
     if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
         raise VisualFailure("CAPTURE_CLIENT_RECT_FAILED")
     width, height = rect.right, rect.bottom
@@ -297,8 +305,8 @@ class AppWindow:
     def resize_client(self, width: int, height: int, work: tuple[int, int, int, int]) -> None:
         user32 = self.win32.user32
         for _ in range(3):
-            outer = wt.RECT()
-            client = wt.RECT()
+            outer = RECT()
+            client = RECT()
             if not user32.GetWindowRect(self.hwnd, ctypes.byref(outer)):
                 raise VisualFailure("WINDOW_RECT_MISSING")
             if not user32.GetClientRect(self.hwnd, ctypes.byref(client)):
@@ -410,16 +418,16 @@ class AppWindow:
         return wait_until(locate, timeout, "WEBVIEW_RECT_MISSING", interval=0.25)
 
     def client_rect(self) -> tuple[int, int, int, int]:
-        client = wt.RECT()
+        client = RECT()
         if not self.win32.user32.GetClientRect(self.hwnd, ctypes.byref(client)):
             raise VisualFailure("CLIENT_RECT_MISSING")
-        origin = wt.POINT(0, 0)
+        origin = POINT(0, 0)
         if not self.win32.user32.ClientToScreen(self.hwnd, ctypes.byref(origin)):
             raise VisualFailure("CLIENT_ORIGIN_MISSING")
         return origin.x, origin.y, origin.x + client.right, origin.y + client.bottom
 
     def window_size(self) -> tuple[int, int]:
-        outer = wt.RECT()
+        outer = RECT()
         if not self.win32.user32.GetWindowRect(self.hwnd, ctypes.byref(outer)):
             raise VisualFailure("WINDOW_RECT_MISSING")
         return outer.right - outer.left, outer.bottom - outer.top
@@ -440,7 +448,8 @@ class AppWindow:
             user32.SetWindowPos(self.hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
         )
         try:
-            ctypes.windll.dwmapi.DwmFlush()
+            dwmapi = load_dll("dwmapi")
+            dwmapi.DwmFlush()
         except (AttributeError, OSError):
             pass
         return placed
@@ -458,7 +467,7 @@ class AppWindow:
         }
         hits: dict[str, bool] = {}
         for name, (x, y) in points.items():
-            hit = int(user32.WindowFromPoint(wt.POINT(x, y)) or 0)
+            hit = int(user32.WindowFromPoint(POINT(x, y)) or 0)
             hits[name] = bool(hit) and (
                 hit == self.hwnd or bool(user32.IsChild(self.hwnd, hit))
             )

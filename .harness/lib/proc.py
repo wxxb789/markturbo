@@ -25,7 +25,8 @@ from pathlib import Path
 DEFAULT_CMD_TIMEOUT_SECS = 300.0
 WAIT_POLL_INTERVAL_SECS = 0.25
 MAX_CAPTURE_BYTES = 4_000_000
-TAIL_KEEP_BYTES = 1_000_000
+HEAD_KEEP_BYTES = 1_500_000
+TAIL_KEEP_BYTES = 2_000_000
 
 
 @dataclass(frozen=True)
@@ -53,11 +54,25 @@ def resolve_executable(name: str) -> str | None:
     """Resolve via full PATHEXT search (`shutil.which`), never ``name + '.exe'``.
 
     Do not follow symlinks on the final executable path: multicall proxies like
-    ``cargo.exe -> rustup.exe`` dispatch based on ``argv[0]``'s basename.
+    ``cargo.exe -> rustup.exe`` and venv Python interpreters dispatch based on
+    ``argv[0]``'s path/basename.
     """
-    if os.path.isabs(name) and os.path.isfile(name):
-        return os.path.abspath(name)
+    if os.path.isabs(name):
+        if os.path.isfile(name):
+            return os.path.abspath(name)
+        found = shutil.which(name)
+        return os.path.abspath(found) if found else None
+    # Relative paths containing a directory separator (e.g. ".venv/bin/python"
+    # or ".\\tool.exe"): resolve via abspath/PATHEXT without dereferencing
+    # interpreter symlinks.
+    if os.sep in name or (os.altsep and os.altsep in name):
+        if os.path.isfile(name):
+            return os.path.abspath(name)
+        found = shutil.which(name)
+        return os.path.abspath(found) if found else None
     found = shutil.which(name)
+    if found is None and os.path.isfile(name):
+        return os.path.abspath(name)
     return os.path.abspath(found) if found else None
 
 
@@ -103,10 +118,24 @@ def _read_temp_output(path: Path) -> str:
     size = path.stat().st_size
     with path.open("rb") as handle:
         if size > MAX_CAPTURE_BYTES:
-            _ = handle.seek(-TAIL_KEEP_BYTES, os.SEEK_END)
-            body = handle.read()
-            header = f"[captured output truncated; showing last {TAIL_KEEP_BYTES} bytes]\n"
-            return header + body.decode("utf-8", errors="replace")
+            head_budget = min(HEAD_KEEP_BYTES, MAX_CAPTURE_BYTES // 2)
+            tail_budget = min(TAIL_KEEP_BYTES, max(MAX_CAPTURE_BYTES - head_budget, 0))
+            head = handle.read(head_budget)
+            omitted = max(size - head_budget - tail_budget, 0)
+            if tail_budget > 0:
+                _ = handle.seek(-tail_budget, os.SEEK_END)
+                tail = handle.read(tail_budget)
+            else:
+                tail = b""
+            marker = (
+                f"\n[captured output truncated: {size} bytes total, "
+                f"{omitted} bytes omitted; showing first {len(head)} and last {len(tail)} bytes]\n"
+            )
+            return (
+                head.decode("utf-8", errors="replace")
+                + marker
+                + tail.decode("utf-8", errors="replace")
+            )
         return handle.read().decode("utf-8", errors="replace")
 
 

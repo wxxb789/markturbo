@@ -23,21 +23,11 @@ GMEM_MOVEABLE = 0x0002
 CF_UNICODETEXT = 13
 
 
-class FILETIME(ctypes.Structure):
-    _fields_ = [("dwLowDateTime", wt.DWORD), ("dwHighDateTime", wt.DWORD)]
-
-
-class RECT(ctypes.Structure):
-    _fields_ = [
-        ("left", ctypes.c_long),
-        ("top", ctypes.c_long),
-        ("right", ctypes.c_long),
-        ("bottom", ctypes.c_long),
-    ]
-
-
-class POINT(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+# Reuse ctypes.wintypes geometry/time structs so every Win32 caller across
+# native, probe, and visual capture shares identical ctypes structure classes.
+FILETIME = wt.FILETIME
+RECT = wt.RECT
+POINT = wt.POINT
 
 
 def load_dll(name: str) -> Any:
@@ -153,10 +143,14 @@ def declare_user32_window_core(user32: Any) -> None:
     user32.GetClassNameW.restype = ctypes.c_int
     user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
     user32.PostMessageW.restype = wt.BOOL
+    user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(RECT)]
+    user32.GetWindowRect.restype = wt.BOOL
     user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(RECT)]
     user32.GetClientRect.restype = wt.BOOL
     user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(POINT)]
     user32.ClientToScreen.restype = wt.BOOL
+    user32.WindowFromPoint.argtypes = [POINT]
+    user32.WindowFromPoint.restype = wt.HWND
     user32.SetWindowPos.argtypes = [
         wt.HWND,
         wt.HWND,
