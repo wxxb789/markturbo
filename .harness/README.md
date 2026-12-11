@@ -3,7 +3,8 @@
 One command tells a human, an agent or CI whether the tree passes:
 
 ```sh
-uv run --locked --project .harness .harness/mt.py check <tier>
+uv run --locked --project .harness .harness/mt.py check <tier> [--json]
+uv run --locked --project .harness .harness/mt.py check --list [--json]
 ```
 
 `mt.py` resolves the repository root from its own file, so it works from the
@@ -15,7 +16,7 @@ The extended command reference is [docs/harness.md](../docs/harness.md).
 
 | Tier | Runs |
 | --- | --- |
-| `fast` | whitespace over the worktree/index, the explicit tooling tests, `cargo fmt --check` |
+| `fast` | whitespace, lockfile hygiene, `gitleaks` secret scan, explicit tooling tests, `cargo fmt --check` |
 | `doc` | `fast` plus locked `mt-core` tests in the `ci` profile; never compiles `mt-app` |
 | `ci` | `fast`, optimized Clippy and both nextest suites in the `ci` profile |
 | `native` | whitespace and the native-harness unit tests only; not acceptance |
@@ -26,12 +27,13 @@ The extended command reference is [docs/harness.md](../docs/harness.md).
 
 ## Verdict
 
-The runner prints every command before it runs it and exits `0` when all of
-them passed, `1` when a check failed and `2` for a bad invocation. There are no
-waivers and no optional checks: every command in a tier is required, so a
-missing tool fails the run instead of skipping. The test list is explicit in
-`markturbo_tools/checks.py`; discovery never adds native acceptance to a gate.
-Test totals are not documented here: the command output is the evidence.
+The runner prints per-check `PASS`/`FAIL`/`SKIP` lines, a slowest-first timing
+summary and `GATE: PASS`, `GATE: PASS (partial: ...)` or `GATE: FAIL` (`--json`
+emits `schema_version: 1`). Exit codes: `0` pass, `1` failure, `2` bad usage or
+setup error. `secrets` (`gitleaks`, `.gitleaks.toml`) and `release-privacy`
+(env sentinels) emit explicit `SKIP` locally when unconfigured and fail closed
+under `CI=true`; every other check is required. There are no waivers. The test
+list is explicit in `markturbo_tools/checks.py`.
 
 ## CI wiring
 

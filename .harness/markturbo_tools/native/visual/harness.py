@@ -17,6 +17,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from ...win32_core import load_dll
 from ..app import NativeHarness, RunningApp
 from ..runtime import (
     HarnessBlocked,
@@ -436,7 +437,7 @@ def companion_font_data_dir() -> Path:
     )
     path = ctypes.c_void_p()
     try:
-        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell32 = load_dll("shell32")
         shell32.SHGetKnownFolderPath.argtypes = (
             ctypes.POINTER(Guid),
             wt.DWORD,
@@ -456,7 +457,7 @@ def companion_font_data_dir() -> Path:
         raise HarnessBlocked("CJK_COMPANION_DATA_DIR_UNAVAILABLE") from None
     finally:
         if path.value:
-            ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+            ole32 = load_dll("ole32")
             ole32.CoTaskMemFree.argtypes = (ctypes.c_void_p,)
             ole32.CoTaskMemFree(path)
 

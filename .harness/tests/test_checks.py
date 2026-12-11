@@ -106,8 +106,13 @@ class ValidationBoundaryTests(unittest.TestCase):
             if "clippy" in command:
                 raise checks.CheckFailure("lint failed")
 
+        ok = checks.check_result.CheckResult("PASS", "ok")
         with (
-            mock.patch.object(checks, "fast"),
+            mock.patch.object(checks, "check_diff"),
+            mock.patch.object(checks.lockfile_hygiene, "run", return_value=ok),
+            mock.patch.object(checks.gitleaks_secrets, "run", return_value=ok),
+            mock.patch.object(checks, "run_tooling_suite"),
+            mock.patch.object(checks, "format_check"),
             mock.patch.object(checks, "cargo", side_effect=lambda *args: ("cargo", *args)),
             mock.patch.object(checks, "run", side_effect=run),
         ):
@@ -121,8 +126,13 @@ class ValidationBoundaryTests(unittest.TestCase):
 
 class RustCheckTests(unittest.TestCase):
     def test_full_uses_the_release_profile(self) -> None:
+        ok = checks.check_result.CheckResult("PASS", "ok")
         with (
-            mock.patch.object(checks, "fast"),
+            mock.patch.object(checks, "check_diff"),
+            mock.patch.object(checks.lockfile_hygiene, "run", return_value=ok),
+            mock.patch.object(checks.gitleaks_secrets, "run", return_value=ok),
+            mock.patch.object(checks, "run_tooling_suite"),
+            mock.patch.object(checks, "format_check"),
             mock.patch.object(checks, "rust_checks") as rust_checks,
             mock.patch.object(
                 checks, "build_release_binary", side_effect=checks.CheckFailure("stop")
@@ -151,9 +161,14 @@ class ReleaseArtifactTests(unittest.TestCase):
             stale = root / "target" / "release" / "markturbo"
             stale.parent.mkdir(parents=True)
             stale.write_bytes(b"old build")
+            ok = checks.check_result.CheckResult("PASS", "ok")
             with (
                 mock.patch.object(checks, "ROOT", root),
-                mock.patch.object(checks, "fast"),
+                mock.patch.object(checks, "check_diff"),
+                mock.patch.object(checks.lockfile_hygiene, "run", return_value=ok),
+                mock.patch.object(checks.gitleaks_secrets, "run", return_value=ok),
+                mock.patch.object(checks, "run_tooling_suite"),
+                mock.patch.object(checks, "format_check"),
                 mock.patch.object(checks, "rust_checks"),
                 mock.patch.object(checks, "cargo", side_effect=lambda *args: ("cargo", *args)),
                 mock.patch.object(checks, "run", return_value='{"reason":"build-finished","success":true}'),
@@ -164,8 +179,13 @@ class ReleaseArtifactTests(unittest.TestCase):
             scan.assert_not_called()
 
     def test_build_failure_does_not_scan_an_old_artifact(self) -> None:
+        ok = checks.check_result.CheckResult("PASS", "ok")
         with (
-            mock.patch.object(checks, "fast"),
+            mock.patch.object(checks, "check_diff"),
+            mock.patch.object(checks.lockfile_hygiene, "run", return_value=ok),
+            mock.patch.object(checks.gitleaks_secrets, "run", return_value=ok),
+            mock.patch.object(checks, "run_tooling_suite"),
+            mock.patch.object(checks, "format_check"),
             mock.patch.object(checks, "rust_checks"),
             mock.patch.object(checks, "cargo", side_effect=lambda *args: ("cargo", *args)),
             mock.patch.object(checks, "run", side_effect=checks.CheckFailure("build failed")),

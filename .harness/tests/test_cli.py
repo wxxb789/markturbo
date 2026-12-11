@@ -124,19 +124,16 @@ class ToolingCliTests(unittest.TestCase):
             self.assertTrue(plan.required_case_ids)
 
     def test_check_failure_returns_one_and_reports_the_error(self) -> None:
-        stderr = StringIO()
         with (
             mock.patch.object(
                 cli.checks,
-                "run_check",
-                side_effect=cli.checks.CheckFailure("validation failed"),
+                "run_tier_report",
+                return_value=1,
             ),
-            redirect_stderr(stderr),
         ):
             result = cli.main(["check", "fast"])
 
         self.assertEqual(result, 1)
-        self.assertEqual(stderr.getvalue(), "error: validation failed\n")
 
     def test_native_exit_code_preserves_pass_fail_and_blocked_statuses(self) -> None:
         for expected in (0, 1, 2):

@@ -11,7 +11,7 @@ from pathlib import Path
 from . import checks
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = checks.ROOT
 UTILITY_COMMANDS = {
     "fixtures": "markturbo_tools.perf_fixtures",
     "probe": "markturbo_tools.probe",
@@ -45,7 +45,9 @@ def parser() -> argparse.ArgumentParser:
     subcommands = result.add_subparsers(dest="command", required=True)
 
     check = subcommands.add_parser("check", help="Run a named validation tier.")
-    check.add_argument("tier", choices=tuple(checks.CHECKS))
+    check.add_argument("tier", nargs="?", choices=tuple(checks.CHECKS))
+    check.add_argument("--list", action="store_true", help="list check IDs and tiers")
+    check.add_argument("--json", action="store_true", dest="as_json", help="emit JSON report")
     check.add_argument("--base", help="optional Git base revision for a CI diff check")
     check.add_argument("--head", help="optional Git head revision for a CI diff check")
 
@@ -140,12 +142,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_module(UTILITY_COMMANDS[raw_argv[0]], ("--help",))
     namespace = parser().parse_args(argv)
     if namespace.command == "check":
-        try:
-            checks.run_check(namespace.tier, base=namespace.base, head=namespace.head)
-        except checks.CheckFailure as error:
-            print(f"error: {error}", file=sys.stderr)
-            return 1
-        return 0
+        if namespace.list:
+            if namespace.base is not None or namespace.head is not None:
+                print("error: --list cannot be combined with --base or --head", file=sys.stderr)
+                return 2
+            print(checks.format_check_list(namespace.tier, as_json=namespace.as_json))
+            return 0
+        if namespace.tier is None:
+            print("error: check requires a tier (or --list)", file=sys.stderr)
+            return 2
+        if namespace.as_json:
+            return checks.run_tier_report(
+                namespace.tier,
+                base=namespace.base,
+                head=namespace.head,
+                as_json=True,
+            )
+        return checks.run_tier_report(
+            namespace.tier,
+            base=namespace.base,
+            head=namespace.head,
+            as_json=False,
+        )
     if namespace.command == "accept":
         if namespace.goal == "all":
             return native_exit_code(accept_all(namespace.args))

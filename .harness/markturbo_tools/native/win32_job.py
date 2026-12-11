@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..win32_core import declare_kernel32_job
 from .runtime import HarnessFailure, safe_exception_name
 
 
@@ -139,35 +140,7 @@ class ProcessApi:
     kernel32: Any
 
     def _declare_job_api(self) -> None:
-        self.kernel32.CreateJobObjectW.argtypes = [wt.LPVOID, wt.LPCWSTR]
-        self.kernel32.CreateJobObjectW.restype = wt.HANDLE
-        self.kernel32.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, wt.LPVOID, wt.DWORD]
-        self.kernel32.SetInformationJobObject.restype = wt.BOOL
-        self.kernel32.QueryInformationJobObject.argtypes = [
-            wt.HANDLE,
-            ctypes.c_int,
-            wt.LPVOID,
-            wt.DWORD,
-            ctypes.POINTER(wt.DWORD),
-        ]
-        self.kernel32.QueryInformationJobObject.restype = wt.BOOL
-        self.kernel32.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
-        self.kernel32.AssignProcessToJobObject.restype = wt.BOOL
-        self.kernel32.TerminateJobObject.argtypes = [wt.HANDLE, wt.UINT]
-        self.kernel32.TerminateJobObject.restype = wt.BOOL
-        self.kernel32.CreateIoCompletionPort.argtypes = [wt.HANDLE, wt.HANDLE, ctypes.c_size_t, wt.DWORD]
-        self.kernel32.CreateIoCompletionPort.restype = wt.HANDLE
-        self.kernel32.GetQueuedCompletionStatus.argtypes = [
-            wt.HANDLE, ctypes.POINTER(wt.DWORD), ctypes.POINTER(ctypes.c_size_t),
-            ctypes.POINTER(wt.LPVOID), wt.DWORD,
-        ]
-        self.kernel32.GetQueuedCompletionStatus.restype = wt.BOOL
-        self.kernel32.ResumeThread.argtypes = [wt.HANDLE]
-        self.kernel32.ResumeThread.restype = wt.DWORD
-        self.kernel32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
-        self.kernel32.WaitForSingleObject.restype = wt.DWORD
-        self.kernel32.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
-        self.kernel32.GetExitCodeProcess.restype = wt.BOOL
+        declare_kernel32_job(self.kernel32)
 
     def create_suspended_process(self, spec: LaunchSpec) -> tuple[int, int, int]:
         # CPython's Windows primitive retains the primary thread handle (Popen
