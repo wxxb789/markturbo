@@ -17,13 +17,27 @@ WORKFLOW_DIR = checks.ROOT / ".github" / "workflows"
 PRE_PUSH = checks.ROOT / ".githooks" / "pre-push"
 FORMAT_COMMAND = ("cargo", "fmt", "--all", "--", "--check")
 SHELL_PUNCTUATION = frozenset({"&&", "||", ";", "|", "&", "(", ")", "!"})
-RESTATED_CARGO = frozenset({"fmt", "clippy", "check", "test", "nextest"})
-DISABLED_EXPRESSIONS = frozenset({"false", "${{ false }}"})
+RESTATED_CARGO = frozenset({"clippy", "check", "test", "nextest"})
+
+
+def logical_lines(script: str) -> Iterator[str]:
+    """Join backslash continuations so `cargo \\` + newline cannot hide a check."""
+
+    pending = ""
+    for raw in script.splitlines():
+        line = raw.rstrip()
+        if line.endswith("\\"):
+            pending += line[:-1] + " "
+            continue
+        yield pending + raw
+        pending = ""
+    if pending:
+        yield pending
 
 
 def command_lines(script: str) -> Iterator[list[str]]:
-    """Split a shell snippet into one token list per command line."""
-    for raw in script.splitlines():
+    """Split a shell snippet into one token list per logical command line."""
+    for raw in logical_lines(script):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -67,18 +81,35 @@ def restated_check(tokens: Iterable[str]) -> str | None:
     return None
 
 
+def restated_format(tokens: Iterable[str]) -> bool:
+    """True when one command reruns the formatting check the tier owns."""
+    arguments = list(tokens)
+    return any(
+        token == "cargo" and index + 1 < len(arguments) and arguments[index + 1] == "fmt"
+        for index, token in enumerate(arguments)
+    )
+
+
+def normalized_expression(value: str) -> str:
+    """The inner `${{ ... }}` expression, stripped and lowercased."""
+    text = value.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    return text.strip().lower()
+
+
 def disabled(value: object) -> bool:
     """True when an `if:` expression can never run."""
     if value is False:
         return True
-    return isinstance(value, str) and value.strip().lower() in DISABLED_EXPRESSIONS
+    return isinstance(value, str) and normalized_expression(value) == "false"
 
 
 def soft_failure(value: object) -> bool:
     """True when `continue-on-error` can turn a failed step green."""
     if value is False:
         return False
-    return not (isinstance(value, str) and value.strip().lower() in DISABLED_EXPRESSIONS)
+    return not (isinstance(value, str) and normalized_expression(value) == "false")
 
 
 def step_label(step: dict[str, Any], index: int) -> str:
@@ -123,6 +154,10 @@ def workflow_failures(name: str, document: Any, tier: str) -> list[str]:
                 continue
             for tokens in command_lines(script):
                 job_tiers.extend(tier_invocations(tokens))
+                if restated_format(tokens):
+                    failures.append(
+                        f"{name}: job {job_id} {label} restates cargo fmt"
+                    )
                 restated = restated_check(tokens)
                 if restated is not None:
                     job_restatements.append(f"{restated} in {label}")
@@ -178,6 +213,8 @@ def hook_failures(script: str, tier: str) -> list[str]:
         )
     for tokens in commands:
         restated = restated_check(tokens)
+        if restated_format(tokens):
+            failures.append("pre-push: restates cargo fmt")
         if restated is not None:
             failures.append(f"pre-push: restates {restated}")
     announced = any(
@@ -267,6 +304,24 @@ class ParityMutationTests(unittest.TestCase):
             any("restates cargo fmt" in failure for failure in self.workflow_errors())
         )
 
+    def test_rejects_a_separate_formatting_job(self) -> None:
+        self.document["jobs"]["fmt"] = {
+            "name": "fmt",
+            "runs-on": "ubuntu-24.04",
+            "steps": [{"name": "Format", "run": "cargo fmt --all -- --check"}],
+        }
+        self.assertTrue(
+            any("restates cargo fmt" in failure for failure in self.workflow_errors())
+        )
+
+    def test_rejects_a_backslash_continued_formatting_command(self) -> None:
+        self.preflight_steps().append(
+            {"name": "Format", "run": "cargo \\\n  fmt --all -- --check"}
+        )
+        self.assertTrue(
+            any("restates cargo fmt" in failure for failure in self.workflow_errors())
+        )
+
     def test_rejects_a_restated_individual_check(self) -> None:
         self.preflight_steps().append(
             {"name": "Clippy", "run": "cargo clippy --profile ci --workspace --all-targets"}
@@ -312,6 +367,18 @@ class ParityMutationTests(unittest.TestCase):
                     "if", "${{ false }}"
                 ),
             ),
+            (
+                "step compact expression",
+                lambda: self.document["jobs"]["preflight"]["steps"][0].__setitem__(
+                    "if", "${{false}}"
+                ),
+            ),
+            (
+                "step padded expression",
+                lambda: self.document["jobs"]["preflight"]["steps"][0].__setitem__(
+                    "if", "${{  false  }}"
+                ),
+            ),
         ):
             with self.subTest(case=label):
                 self.setUp()
@@ -321,6 +388,9 @@ class ParityMutationTests(unittest.TestCase):
                 )
 
     def test_rejects_continue_on_error_on_a_job_or_step(self) -> None:
+        def set_step_soft_failure(value: object) -> None:
+            self.document["jobs"]["preflight"]["steps"][0]["continue-on-error"] = value
+
         for label, mutate in (
             (
                 "job",
@@ -328,12 +398,9 @@ class ParityMutationTests(unittest.TestCase):
                     "continue-on-error", True
                 ),
             ),
-            (
-                "step",
-                lambda: self.document["jobs"]["preflight"]["steps"][0].__setitem__(
-                    "continue-on-error", "${{ true }}"
-                ),
-            ),
+            ("step spaced expression", lambda: set_step_soft_failure("${{ true }}")),
+            ("step compact expression", lambda: set_step_soft_failure("${{true}}")),
+            ("step padded expression", lambda: set_step_soft_failure("${{  true  }}")),
         ):
             with self.subTest(case=label):
                 self.setUp()
@@ -342,8 +409,18 @@ class ParityMutationTests(unittest.TestCase):
                     any("sets continue-on-error" in failure for failure in self.workflow_errors())
                 )
 
+    def test_accepts_an_explicitly_disabled_soft_failure_expression(self) -> None:
+        self.document["jobs"]["preflight"]["steps"][0]["continue-on-error"] = "${{  false  }}"
+        self.assertEqual(self.workflow_errors(), [])
+
     def test_rejects_a_hook_with_a_second_formatting_step(self) -> None:
         script = self.script + "\ncargo fmt --all -- --check\n"
+        self.assertTrue(
+            any("restates cargo fmt" in failure for failure in hook_failures(script, "fast"))
+        )
+
+    def test_rejects_a_backslash_continued_hook_formatting_step(self) -> None:
+        script = self.script + "\ncargo \\\n  fmt --all -- --check\n"
         self.assertTrue(
             any("restates cargo fmt" in failure for failure in hook_failures(script, "fast"))
         )
