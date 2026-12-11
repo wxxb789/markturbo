@@ -2546,7 +2546,7 @@ dependencies = [
 
 [[package]]
 name = "mt-app"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "dirs",
  "encoding_rs",
@@ -2579,7 +2579,7 @@ dependencies = [
 
 [[package]]
 name = "mt-core"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "anyhow",

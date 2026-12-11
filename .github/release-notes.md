@@ -7,6 +7,28 @@ build, it must explicitly warn that the installer is unsigned; it must never
 describe an unsigned artifact as signed. -->
 __SIGNING_STATE__
 
+## What's new in __VERSION__
+
+- **The interface moves, the editor stays.** Opening Settings or crossing a
+  layout breakpoint re-lays out the surrounding room without remounting the
+  source editor, so caret, selection, scroll offset, and undo history survive.
+  Switching the interface language rebuilds only the copy, not the document.
+- **Motion that explains itself.** Hover ink, the sidebar collapse and expand,
+  command palette stepping, and revision hunk reveals share one easing
+  vocabulary. A reduced-motion preference turns them into instant changes
+  without hiding the state they showed.
+- **Large vaults stay responsive.** The sidebar tree and the command palette
+  are virtualized: a thousand entries mount tens of rows, and the palette's
+  keyboard highlight scrolls its row into view.
+- **Markdown opens in MarkTurbo.** The installer claims `.md`, `.markdown`,
+  `.mdown`, and `.mkd`, runs a single instance, and a later launch or a
+  system-opened file opens in the running window and brings it forward.
+- **Platform upgrade.** Every nsh crate is now 0.9.0, including the platform
+  fixes that release carries.
+- **Deeper modules.** The review, revision, settings, editor, and provider
+  slices were consolidated behind narrower interfaces. No behavior change is
+  intended; report anything that differs.
+
 ## Download
 
 Platform status: __PLATFORM_STATE__
@@ -45,9 +67,11 @@ rights, under `%LOCALAPPDATA%\Programs\MarkTurbo`. Launch **MarkTurbo** from the
 Start menu. The installer also registers Shell App Paths and an uninstaller.
 Uninstall removes application-owned installation files; user Markdown,
 settings, and recovery data live elsewhere and survive uninstall. A running
-instance is closed before application-owned files are removed. No untested
-upgrade path or compatibility with an older portable distribution is claimed.
-This is the first installer-based release.
+instance is closed before application-owned files are removed. Running this
+installer over an earlier installed version replaces the application files in
+the same per-user location; user documents, settings, and recovery data live
+outside the installation directory and are untouched. Compatibility with an
+older portable distribution is not claimed.
 
 ## First Review
 
@@ -112,5 +136,5 @@ The [Product Contract](https://github.com/wxxb789/markturbo/blob/v__VERSION__/PR
 defines the product scope; the archived
 [release contract](https://github.com/wxxb789/markturbo/blob/v__VERSION__/docs/goals/archive/10-ship-primary-platform-release.md)
 retains the acceptance gates as execution deferred, not accepted. A pending
-acceptance status is not a claim that this release passed them, and no
-public-quality release is approved or published.
+acceptance status is not a claim that this release passed them; publishing an
+installer does not assert that they passed.
