@@ -42,11 +42,15 @@ struct MenuMotionProbeProps {
 
 #[component]
 fn MenuMotionProbe(props: MenuMotionProbeProps) -> impl IntoElement {
+    provide_context(MenuMotion::new(signal(false)));
     props.content.unwrap().render("menu-motion", true)
 }
 
 fn menu_motion_contents(samples: Sender<(f32, f32)>) -> impl IntoElement {
-    let menu = MenuMotion::new(signal(false));
+    // The probe's component makes the motion once: the renderer makes its
+    // content again when the reduce-motion setting changes, and the panel and
+    // its exit timer must outlive that.
+    let menu: MenuMotion = use_context().expect("the probe provides its menu motion");
     let read_task = Cell::new(None::<Spawned<()>>);
 
     view()

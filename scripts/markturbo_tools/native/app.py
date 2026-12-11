@@ -542,7 +542,7 @@ class NativeHarness(AppControls):
             return actual
         self.win32.send_key(app.hwnd, VK_BACK)
         # An empty document copies line-wise as its one empty line, "\n"
-        # (nsh-base 0.8.0 `editor/commands.rs` `copy`). Backspace over Select
+        # (nsh-base 0.9.0 `editor/commands.rs` `copy`). Backspace over Select
         # All leaves no line break behind, so here "\n" can only mean empty.
         self.wait_editor_fingerprint(app, fingerprint_text("\n"), self.ui_timeout)
         return fingerprint_text("")

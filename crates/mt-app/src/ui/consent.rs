@@ -51,7 +51,7 @@ enum KeyRole {
     Other,
 }
 
-/// Classify a raw logical key event. nsh 0.8.0 reports Space as `" "` and
+/// Classify a raw logical key event. nsh 0.9.0 reports Space as `" "` and
 /// watched modifiers as `"Control"`/`"Meta"` (macOS Command), plus `code`
 /// spellings (`"Space"`, `ControlLeft`, `MetaLeft`).
 fn role_of(key: &str) -> KeyRole {

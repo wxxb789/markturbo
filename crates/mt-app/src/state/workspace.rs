@@ -335,7 +335,7 @@ impl AppState {
     pub fn new_from_clipboard(&self) {
         let state = self.clone();
         self.spawn_task(async move {
-            let text = clipboard_string().await;
+            let text = clipboard_text().await;
             if text.trim().is_empty() {
                 state.notify_held(SharedString::from(
                     crate::i18n::t(
