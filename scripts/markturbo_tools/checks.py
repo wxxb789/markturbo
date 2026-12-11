@@ -31,6 +31,7 @@ class CheckFailure(RuntimeError):
 # product and tooling changes.
 TOOLING_TESTS = (
     "scripts.tests.test_checks",
+    "scripts.tests.test_ci_parity",
     "scripts.tests.test_privacy",
     "scripts.tests.test_cli",
     "scripts.tests.test_evaluation",
@@ -198,16 +199,22 @@ def check_diff(*, base: str | None = None, head: str | None = None) -> None:
     run(("git", "diff", "--cached", "--check"))
 
 
+def format_check() -> None:
+    """Check Rust formatting; the cheap tier owns it exactly once."""
+
+    run(cargo("fmt", "--all", "--", "--check"))
+
+
 def fast(*, base: str | None = None, head: str | None = None) -> None:
     check_diff(base=base, head=head)
     run_tooling_suite(TOOLING_TESTS)
+    format_check()
 
 
 def doc(*, base: str | None = None, head: str | None = None) -> None:
     """Validate the headless core without compiling the desktop app."""
 
     fast(base=base, head=head)
-    run(cargo("fmt", "--all", "--", "--check"))
     run(cargo("test", "--profile", "ci", "-p", "mt-core", "--locked"))
 
 
@@ -226,7 +233,7 @@ def rust_commands(profile: str) -> tuple[tuple[str, ...], ...]:
 
 
 def rust_checks(profile: str) -> None:
-    run(cargo("fmt", "--all", "--", "--check"))
+    # `fast` already ran the formatting check; this compiles and tests only.
     require_nextest()
     for command in rust_commands(profile):
         run(command)
@@ -293,6 +300,20 @@ CHECKS = {
     "native": native,
     "full": full,
 }
+
+# Each validation workflow invokes exactly one tier and never restates its
+# checks. `fast` owns whitespace, Rust formatting and the tooling suite, so the
+# pull-request preflight and the opt-in pre-push hook run it without adding a
+# standalone `cargo fmt` composition. scripts/tests/test_ci_parity.py asserts
+# this mapping against the real workflow YAML and hook script.
+CI_TIERS = {
+    "pull-request.yml": "fast",
+    "nightly.yml": "ci",
+    "release.yml": "fast",
+    "version-bump.yml": "fast",
+}
+CI_TIER = CI_TIERS["pull-request.yml"]
+PRE_PUSH_TIER = "fast"
 
 
 def run_check(tier: str, *, base: str | None = None, head: str | None = None) -> None:

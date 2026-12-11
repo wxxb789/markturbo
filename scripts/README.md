@@ -20,15 +20,16 @@ uv run --project scripts scripts/mt.py check ci
 uv run --project scripts scripts/mt.py check full
 ```
 
-- `fast`: whitespace validation and every explicit non-desktop tooling test.
-- `doc`: `fast`, Rust formatting and locked `mt-core` tests in the optimized `ci`
-  profile; it does not compile the desktop app.
-- `ci`: `fast`, Rust formatting, locked Clippy and workspace tests in the
-  optimized `ci` profile (no LTO, 16 codegen units).
-- `full`: `fast`, formatting, production release-profile Clippy and workspace
-  tests, a locked production build, and the binary privacy scan. It does not
-  first run the `ci` profile, and never launches the desktop app. The privacy scan
-  uses Cargo's reported executable, honoring custom target directories/triples;
+- `fast`: whitespace validation, the Rust formatting check and every explicit
+  non-desktop tooling test.
+- `doc`: `fast` and locked `mt-core` tests in the optimized `ci` profile; it
+  does not compile the desktop app.
+- `ci`: `fast`, locked Clippy and workspace tests in the optimized `ci` profile
+  (no LTO, 16 codegen units).
+- `full`: `fast`, production release-profile Clippy and workspace tests, a
+  locked production build, and the binary privacy scan. It does not first run
+  the `ci` profile, and never launches the desktop app. The privacy scan uses
+  Cargo's reported executable, honoring custom target directories/triples;
   missing build artifact output is an error, even if an old binary exists.
 
 Choose the tier using [development validation](../docs/development.md).

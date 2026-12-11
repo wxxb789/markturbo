@@ -62,7 +62,7 @@ runs the Rust checks that its draft pushes skipped.
 | Job | Trigger | Command |
 | --- | --- | --- |
 | Classify changed paths | every pull request | `git fetch --no-tags --depth=1 origin "$BASE_SHA"` then name-only base..head classification |
-| preflight (fast + format) | every pull request | `check fast` over the same base..head range, then `cargo fmt --all -- --check` |
+| preflight (fast + format) | every pull request | `check fast` over the same base..head range; `fast` includes `cargo fmt --all -- --check` |
 | clippy (Linux) | code changes, not a draft | `cargo clippy --profile ci --workspace --all-targets --locked` |
 | mt-core tests (Linux) | code changes, not a draft | `cargo test --profile ci -p mt-core --features model-transport,test-support --locked` |
 | mt-app tests (Linux) | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite` |

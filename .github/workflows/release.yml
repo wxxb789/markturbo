@@ -124,10 +124,8 @@ jobs:
       # Tests and Clippy gate the pull requests that reach the default branch;
       # rebuilding the workspace tests under the release profile here took
       # hours. Packaging below builds the release binary and privacy-scans it.
-      - name: Check tooling and formatting
-        run: |
-          uv run --locked --project scripts scripts/mt.py check fast
-          cargo fmt --all -- --check
+      - name: Check tooling
+        run: uv run --locked --project scripts scripts/mt.py check fast
 
       - name: Stage signing credentials
         if: env.SIGNING_PFX_BASE64 != '' && env.SIGNING_PFX_PASSWORD != ''

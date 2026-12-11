@@ -51,9 +51,9 @@ Use `uv run --locked --project scripts scripts/mt.py check <tier>`:
 
 | Tier | Use |
 | --- | --- |
-| `fast` | Docs/tooling: whitespace and non-desktop Python tests |
-| `doc` | Headless core changes: fast, formatting and optimized mt-core tests |
-| `ci` | Settled Rust changes: fast, formatting, optimized Clippy and nextest suites |
+| `fast` | Docs/tooling: whitespace, formatting and non-desktop Python tests |
+| `doc` | Headless core changes: fast and optimized mt-core tests |
+| `ci` | Settled Rust changes: fast, optimized Clippy and nextest suites |
 | `native` | Native acceptance harness code only: parallel harness unit tests; not acceptance |
 | `full` | Release artifacts: production-profile checks, build and privacy scan |
 
