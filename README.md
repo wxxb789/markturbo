@@ -248,7 +248,7 @@ The binary is `markturbo`. Its entry point embeds `crates/mt-app/theme.json` as
 nsh tokens and registers the embedded Martian fonts on the root. A path argument
 opens that folder, or opens a file with its parent folder.
 
-Release builds ship this same binary: `scripts/mt.py release package` runs
+Release builds ship this same binary: `.harness/mt.py release package` runs
 `cargo build --release --locked -p mt-app --bin markturbo`, embeds the icon and
 wraps it in the Windows installer. `nsh package` is not used for releases: its
 generated runner is a separate Cargo workspace that bypasses the root lock,
@@ -258,7 +258,7 @@ per-platform toolchains.
 The release gate:
 
 ```sh
-uv run --locked --project scripts scripts/mt.py check full
+uv run --locked --project .harness .harness/mt.py check full
 ```
 
 The **Bump version** workflow (manual) releases from the default branch. It
@@ -296,7 +296,7 @@ cargo release version patch --workspace --execute --no-confirm
 ```
 
 Then set the same version in `crates/mt-app/nsh.json`;
-`scripts/mt.py release versions` fails when they disagree.
+`.harness/mt.py release versions` fails when they disagree.
 
 ## Architecture
 
@@ -488,9 +488,9 @@ keyboard and screen-reader acceptance is still pending.
 ## Tests
 
 ```sh
-uv run --locked --project scripts scripts/mt.py check fast   # whitespace, rustfmt, Python tooling tests
-uv run --locked --project scripts scripts/mt.py check doc    # + mt-core tests
-uv run --locked --project scripts scripts/mt.py check ci     # + Clippy and workspace tests
+uv run --locked --project .harness .harness/mt.py check fast   # whitespace, rustfmt, Python tooling tests
+uv run --locked --project .harness .harness/mt.py check doc    # + mt-core tests
+uv run --locked --project .harness .harness/mt.py check ci     # + Clippy and workspace tests
 ```
 
 Every PR runs the fast preflight, which owns the formatting check. The Rust
@@ -510,7 +510,7 @@ goal-07) have been ported to the nsh UI's automation IDs but have not yet run
 live against an nsh build, so no acceptance evidence exists for the current UI;
 see [docs/verification.md](docs/verification.md#native-harness-status). The
 measurement probes in
-`scripts/` were also written for the GPUI window structure and have not been
+`.harness/` were also written for the GPUI window structure and have not been
 revalidated on nsh.
 
 ## Contributing

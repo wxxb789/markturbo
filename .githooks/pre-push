@@ -18,7 +18,7 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 echo "pre-push: running mt.py check fast"
-if ! uv run --locked --project scripts scripts/mt.py check fast; then
+if ! uv run --locked --project .harness .harness/mt.py check fast; then
     echo "pre-push: check fast failed; push aborted (use --no-verify to override)" >&2
     exit 1
 fi

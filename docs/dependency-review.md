@@ -1,6 +1,6 @@
 # Dependency review — 2026-09-22
 
-Reviewed workspace Cargo.toml, Cargo.lock, scripts/pyproject.toml, scripts/uv.lock,
+Reviewed workspace Cargo.toml, Cargo.lock, .harness/pyproject.toml, .harness/uv.lock,
 and upstream registry metadata. Versions below are observations on this date,
 not a promise that an upstream update is compatible. This is not a complete
 transitive vulnerability audit. Validation results belong in the PR.

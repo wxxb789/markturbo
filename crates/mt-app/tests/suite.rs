@@ -13,7 +13,7 @@
 //! `support::AppFixture`): a threaded run of this binary serializes them
 //! instead of interleaving their environments.
 //!
-//! Keep the list in step with the directory; `scripts/tests/test_checks.py`
+//! Keep the list in step with the directory; `.harness/tests/test_checks.py`
 //! fails when a test file is missing here.
 
 // Each file declares its own `mod support;`, resolving to this directory's

@@ -77,11 +77,11 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: |
-            scripts/pyproject.toml
-            scripts/uv.lock
+            .harness/pyproject.toml
+            .harness/uv.lock
 
       - name: Verify tag, Cargo and nsh versions agree
-        run: uv run --locked --project scripts scripts/mt.py release versions --tag "$RELEASE_TAG"
+        run: uv run --locked --project .harness .harness/mt.py release versions --tag "$RELEASE_TAG"
 
   build:
     needs: contract
@@ -103,8 +103,8 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: |
-            scripts/pyproject.toml
-            scripts/uv.lock
+            .harness/pyproject.toml
+            .harness/uv.lock
 
       - name: Install Rust
         run: |
@@ -125,7 +125,7 @@ jobs:
       # rebuilding the workspace tests under the release profile here took
       # hours. Packaging below builds the release binary and privacy-scans it.
       - name: Check tooling
-        run: uv run --locked --project scripts scripts/mt.py check fast
+        run: uv run --locked --project .harness .harness/mt.py check fast
 
       - name: Stage signing credentials
         if: env.SIGNING_PFX_BASE64 != '' && env.SIGNING_PFX_PASSWORD != ''
@@ -155,7 +155,7 @@ jobs:
           } elseif ($env:MARKTURBO_SELF_SIGNED -eq "true") {
             $arguments += "--self-signed"
           }
-          uv run --locked --project scripts scripts/mt.py @arguments
+          uv run --locked --project .harness .harness/mt.py @arguments
 
       - name: Verify the packaged artifact
         run: |
@@ -163,7 +163,7 @@ jobs:
           if ($env:MARKTURBO_REQUIRE_SIGNATURE -eq "true") {
             $arguments += "--require-signature"
           }
-          uv run --locked --project scripts scripts/mt.py @arguments
+          uv run --locked --project .harness .harness/mt.py @arguments
 
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
@@ -242,8 +242,8 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: |
-            scripts/pyproject.toml
-            scripts/uv.lock
+            .harness/pyproject.toml
+            .harness/uv.lock
 
       - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
@@ -259,7 +259,7 @@ jobs:
           if [[ "$RELEASE_TAG" != *-* && "$signing" == authenticode ]]; then
             arguments+=(--require-signature)
           fi
-          uv run --locked --project scripts scripts/mt.py "${arguments[@]}"
+          uv run --locked --project .harness .harness/mt.py "${arguments[@]}"
 
       - name: Render the user-first release notes
         env:

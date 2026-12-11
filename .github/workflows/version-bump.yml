@@ -47,8 +47,8 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: |
-            scripts/pyproject.toml
-            scripts/uv.lock
+            .harness/pyproject.toml
+            .harness/uv.lock
 
       - name: Install Rust and rustfmt
         run: |
@@ -64,7 +64,7 @@ jobs:
         run: cargo install cargo-release --version "$CARGO_RELEASE_VERSION" --locked
 
       - name: Test tooling
-        run: uv run --locked --project scripts scripts/mt.py check fast
+        run: uv run --locked --project .harness .harness/mt.py check fast
 
       - name: Bump workspace version
         id: version

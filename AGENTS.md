@@ -47,7 +47,7 @@ Do not weaken a goal threshold or claim completion because its file is archived.
 
 ## Validation
 
-Use `uv run --locked --project scripts scripts/mt.py check <tier>`:
+Use `uv run --locked --project .harness .harness/mt.py check <tier>`:
 
 | Tier | Use |
 | --- | --- |
@@ -56,6 +56,9 @@ Use `uv run --locked --project scripts scripts/mt.py check <tier>`:
 | `ci` | Settled Rust changes: fast, optimized Clippy and nextest suites |
 | `native` | Native acceptance harness code only: parallel harness unit tests; not acceptance |
 | `full` | Release artifacts: production-profile checks, build and privacy scan |
+
+The harness contract is [`.harness/README.md`](.harness/README.md); the command
+reference is [`docs/harness.md`](docs/harness.md).
 
 For UI interactions, reuse `nsh_testing::Headless` with stable `.test_id(..)`
 ids (select `"id:…"`, accessible labels `"label:…"`) before adding native

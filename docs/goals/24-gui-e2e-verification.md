@@ -47,7 +47,7 @@ record.
 
 ```sh
 cargo build --release --locked -p mt-app --bin markturbo
-uv run --locked --project scripts scripts/mt.py probe frame \
+uv run --locked --project .harness .harness/mt.py probe frame \
     --out target/frame-probe-before.json
 ```
 
@@ -63,7 +63,7 @@ machine, settings, probe and fixture:
 
 ```sh
 cargo build --release --locked -p mt-app --bin markturbo
-uv run --locked --project scripts scripts/mt.py probe frame \
+uv run --locked --project .harness .harness/mt.py probe frame \
     --out target/frame-probe-after.json
 ```
 

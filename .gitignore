@@ -4,7 +4,7 @@
 # nsh generates an app-local describe crate and packaging output.
 crates/*/.nsh/
 crates/*/target/
-/scripts/.venv/
+/.harness/.venv/
 *.py[cod]
 # Anchored `/target` above only covers the workspace root. `vendor/ratex-parser`
 # is a crate in its own right, so `cargo` run from inside it leaves ~178MB here.

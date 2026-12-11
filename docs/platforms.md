@@ -106,7 +106,7 @@ verifies; do not treat `codesign --verify` as a notarization check.
 > **Migration note:** everything below this line describes the retired GPUI
 > shell. The current app is an nsh Rust app in `crates/mt-app`; run it with
 > `nsh run crates/mt-app` (or `cargo run -p mt-app`) and package it with
-> `scripts/mt.py release package`. The GPUI runtime, Wry host and
+> `.harness/mt.py release package`. The GPUI runtime, Wry host and
 > per-platform GPUI dependency notes below are historical.
 
 ## Where the support comes from
@@ -132,7 +132,7 @@ The stable platform identifier is `io.github.wxxb789.markturbo`.
   raw-executable build does not apply either or produce a `.app` bundle.
 
 The release icon is rendered from the 1024 px master `crates/mt-app/icon.png`
-by `scripts/mt.py release package`, which embeds it in `MarkTurbo.exe`.
+by `.harness/mt.py release package`, which embeds it in `MarkTurbo.exe`.
 
 **gpui-wry** (the WebView) states in its own README:
 
