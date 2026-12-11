@@ -21,7 +21,22 @@ struct StatusProbeProps {
 
 #[component]
 fn StatusProbe(props: StatusProbeProps) -> impl IntoElement {
+    let state = AppState::new();
+    let presence = StatusPresence::new(state.clone());
+    provide_context(Probe { state, presence });
     props.content.unwrap().render("status-probe", true)
+}
+
+/// The probe's status state and presence, made once by the probe's component.
+///
+/// A renderer makes its content again when what the closure read changes, and
+/// the status line reads the reduce-motion setting: made in the content, the
+/// presence (and the hold it started) would restart with the setting. nsh
+/// 0.9.0 `element/renderer.rs` keeps content by key and value.
+#[derive(Clone)]
+struct Probe {
+    state: AppState,
+    presence: StatusPresence,
 }
 
 #[component]
@@ -45,10 +60,9 @@ fn StatusClearProbe() -> impl IntoElement {
 }
 
 fn status_probe_content(samples: mpsc::Sender<f32>) -> impl IntoElement {
-    let state = AppState::new();
+    let Probe { state, presence } = use_context().expect("the probe provides its status state");
     let start = state.clone();
     let takeover = state.clone();
-    let presence = StatusPresence::new(state.clone());
     let opacity = presence.opacity;
     let read_task = Cell::new(None::<Spawned<()>>);
     view()

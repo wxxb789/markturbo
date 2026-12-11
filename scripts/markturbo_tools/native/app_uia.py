@@ -20,8 +20,8 @@ from .win32 import (
 )
 
 
-# How the nsh 0.8.0 UI appears in Windows UI Automation. Verified against the
-# nsh-platform-windows 0.8.0 crate source:
+# How the nsh 0.9.0 UI appears in Windows UI Automation. Verified against the
+# nsh-platform-windows 0.9.0 crate source:
 #
 # * AutomationId is the view's `.test_id(..)` (access/uia.rs), but only on a
 #   view that is itself a UIA element. Plain wrappers are looked through

@@ -40,19 +40,19 @@ listed. A target that no longer exists stays listed, disabled, named
 replaces the welcome with the workspace home, whose file rows are Buttons
 sharing `workspace-home-file`. Save As runs from Ctrl+Shift+S through the
 native IFileSaveDialog, whose own overwrite confirmation is the only overwrite
-decision: Yes replaces the existing file. nsh 0.8.0 owns that dialog by the
-hidden window its surface draws into, so the harness finds it among the
-process's task dialogs, not by main-window ownership. The harness samples the
-foreground every 25 ms on the injected clock and without activating, from a
-baseline sample taken before the input that closes each picker is issued on
-its own worker (a click that waits before and after its mouse event never
-blocks the sampler), and stops at the first sample that snapshots that input's
-issue before its own reads and finds the picker gone with the visible window
-in front: `picker_focus_return_ms` is measured from the input's issue to the
-start of that final unbroken main-window return, which never predates the
-issue, so a reading taken before the input was issued never counts. A NULL
-foreground breaks that return, and a NULL stretch whose neighbouring
-non-NULL samples bound it at half a second BLOCKs the run
+decision: Yes replaces the existing file. nsh 0.9.0 gives that dialog the
+focused visible window as its owner (`presenting::window_for`), so the harness
+finds it among the process's task dialogs rather than pinning one owner. The
+harness samples the foreground every 25 ms on the injected clock and without
+activating, from a baseline sample taken before the input that closes each
+picker is issued on its own worker (a click that waits before and after its
+mouse event never blocks the sampler), and stops at the first sample that
+snapshots that input's issue before its own reads and finds the picker gone
+with the visible window in front: `picker_focus_return_ms` is measured from
+the input's issue to the start of that final unbroken main-window return,
+which never predates the issue, so a reading taken before the input was
+issued never counts. A NULL foreground breaks that return, and a NULL stretch
+whose neighbouring non-NULL samples bound it at half a second BLOCKs the run
 (desktop unavailable) instead of counting a window the operator restored.
 The app writes the file before it swaps the tab, so the harness waits for the
 title row's file name
@@ -473,10 +473,11 @@ class Goal03Harness(BaseNativeHarness):
         """Wait for the Save As picker: the task dialog whose filename combo
         holds exactly one ready Edit.
 
-        nsh 0.8.0 owns the picker by the hidden window its surface draws
-        into, not the visible main window, so it is found among the
-        process's own task dialogs; the picker's nested overwrite
-        confirmation holds no `FileNameControlHost` and is skipped.
+        nsh 0.9.0 gives the picker the focused visible window as its owner
+        (`presenting::window_for`), so it is found among the process's own
+        task dialogs without relying on a single owner handle; the picker's
+        nested overwrite confirmation holds no `FileNameControlHost` and is
+        skipped.
         """
         last_error: str | None = None
 

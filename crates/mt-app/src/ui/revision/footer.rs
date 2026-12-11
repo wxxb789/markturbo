@@ -179,7 +179,7 @@ pub(super) fn key_hints(language: Language) -> impl IntoElement {
 
 fn copy_approved(state: &AppState, language: Language) {
     if let Some(text) = state.revision_approved_text() {
-        drop(set_clipboard(text.to_string()));
+        drop(set_clipboard_text(text.to_string()));
         state.notify_at(
             crate::state::StatusSurface::Review,
             crate::state::StatusKind::Success,
