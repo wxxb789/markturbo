@@ -277,7 +277,7 @@ useful only when removing it would spread a real rule back across its callers.
 
 ### Tooling, native acceptance, and test ownership
 
-`scripts/mt.py` is the one command entry point. `markturbo_tools/cli.py`
+`.harness/mt.py` is the one command entry point. `markturbo_tools/cli.py`
 dispatches canonical subcommands; `checks.py` owns the explicit portable test
 list and validation tiers. Native acceptance is never found by test discovery:
 `native/runtime.py` owns the shared primitives (errors, evidence writing and
@@ -321,7 +321,7 @@ in `workspace/tests/welcome.rs` and reuse the Workspace fixtures; DocumentView
 Apply/undo tests share file-backed setup but retain separate source and
 failure assertions. App/core integration tests retain real fixture and
 discovery coverage, while machine-dependent cost diagnostics stay ignored.
-Python fake-UIA/provider tests in `scripts/tests/` prove harness selection,
+Python fake-UIA/provider tests in `.harness/tests/` prove harness selection,
 ordering, privacy and evidence contracts, not the shipped GUI. GPUI Kit tests
 prove rendered element events and app state but not the OS clipboard, native
 dialogs, IME, WebView2 or DPAPI. Only full native runs on an eligible Windows
@@ -958,7 +958,7 @@ mismatched entries remain visible and removable, while valid entries re-enter
 the same file/workspace open paths used by pickers and drag-and-drop.
 The ten-target bound is covered in settings state by
 `settings::tests::recent_targets_are_mru_deduplicated_and_capped` and across a
-restart by the `RECENTS` phase of `scripts/mt.py accept goal-03`, which seeds
+restart by the `RECENTS` phase of `.harness/mt.py accept goal-03`, which seeds
 eleven isolated persisted targets, requires ten persisted after a restart and
 the Welcome's five rows, and proves a missing entry remains visibly marked and
 inert.

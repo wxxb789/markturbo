@@ -43,8 +43,8 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: |
-            scripts/pyproject.toml
-            scripts/uv.lock
+            .harness/pyproject.toml
+            .harness/uv.lock
 
       - name: Install Rust, rustfmt and clippy
         run: |
@@ -64,7 +64,7 @@ jobs:
           tool: nextest
 
       - name: Check
-        run: uv run --locked --project scripts scripts/mt.py check ci
+        run: uv run --locked --project .harness .harness/mt.py check ci
 
   # The workspace suite and the release-profile app suite on the two platforms
   # that no longer run them per pull request. The shared keys are the ones the

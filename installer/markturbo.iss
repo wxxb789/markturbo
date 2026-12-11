@@ -1,6 +1,6 @@
 ; MarkTurbo Windows installer.
 ;
-; Compile through `scripts/mt.py release package`, which supplies the payload,
+; Compile through `.harness/mt.py release package`, which supplies the payload,
 ; version defines and output path. This script only describes where the packaged
 ; files go: it never owns user documents, settings or recovery data.
 

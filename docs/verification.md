@@ -47,15 +47,15 @@ hash-bound milestone action and may be BLOCKED by the desktop/session.
 time: a changed path is documentation only when it is under `docs/**` or is a
 Markdown file at the repository root, because `sample/` is embedded into the
 executable and `fixtures/` is read by tests; everything else (`.github/**`,
-`crates/**`, `scripts/**`, `installer/**`, `sample/**`, `fixtures/**`, the Cargo
-manifests) is code. Within code changes it also marks whether anything can
-change what a Rust build produces (`crates/**`, `vendor/**`, `sample/**`,
+`crates/**`, `.harness/**`, `installer/**`, `sample/**`, `fixtures/**` and the
+Cargo manifests) is code. Within code changes it also marks whether anything
+can change what a Rust build produces (`crates/**`, `vendor/**`, `sample/**`,
 `.github/workflows/**`, a Cargo manifest or lock, `rust-toolchain*`); the app
-suites and the cross-platform builds require that second flag, so changes to
-scripts, the installer or other workflow files keep the cheap Linux checks and
-leave the expensive combinations to the nightly workflow. A workflow change
-counts as Rust work on purpose: it alters how the suite runs, so it must exercise
-the pipeline it changes. An unresolvable range falls back to running everything.
+suites and the cross-platform builds require that second flag, so harness,
+installer or other workflow-only changes keep the cheap Linux checks and leave
+the expensive combinations to the nightly workflow. A workflow change counts
+as Rust work on purpose: it alters how the suite runs, so it must exercise the
+pipeline it changes. An unresolvable range falls back to running everything.
 The workflow also listens for `ready_for_review`, so marking a pull request ready
 runs the Rust checks that its draft pushes skipped.
 
@@ -164,7 +164,7 @@ The probe does nothing unless both variables are set when the app starts:
 
 ```sh
 cargo build --release --locked -p mt-app --bin markturbo
-uv run --locked --project scripts scripts/mt.py probe frame
+uv run --locked --project .harness .harness/mt.py probe frame
 ```
 
 `mt.py probe frame` starts the release executable with the two variables, the
@@ -228,7 +228,7 @@ window size in points, the document's line count and view (no path, title or
 text), and per scenario `windows`, `windows_with_frames`, `frames`,
 `windows_incomplete`, `interval_ms` and `first_frame_ms` as `p50`, `p95` and
 `max`. Percentiles use the nearest-rank rule of
-`scripts/markturbo_tools/metrics.py`. A window is incomplete when its deadline
+`.harness/markturbo_tools/metrics.py`. A window is incomplete when its deadline
 passed before the trailing frame arrived; its closing frame's cost is missing,
 so the runner refuses the run. Top-level `intervals` counts every interval
 measured, `presented` is whether any exists, and `incomplete` counts the
@@ -249,7 +249,7 @@ preflight, is [Goal 24](goals/24-gui-e2e-verification.md).
 
 ## Native harness status
 
-The goal-02/03/06/07 harnesses (`scripts/markturbo_tools/native/`) are ported
+The goal-02/03/06/07 harnesses (`.harness/markturbo_tools/native/`) are ported
 to the nsh UI and synchronized with the merged Afterglow behavior below. They
 have not yet run live against an nsh build: no nsh acceptance evidence exists,
 and that absence stays pending, not a pass. Their unit tests run in
@@ -460,7 +460,7 @@ unlocked Windows 11 desktop.
 One command runs every goal on one executable:
 
 ```sh
-uv run --locked --project scripts scripts/mt.py accept all \
+uv run --locked --project .harness .harness/mt.py accept all \
     --exe target/release/markturbo.exe \
     --expect-exe-sha256 <sha256> --evidence-dir target/native-acceptance \
     [--keep-going] [--ui-timeout 15]
@@ -522,7 +522,7 @@ the 15 s default UI timeout, exact bytes) are unchanged.
 Goal 09's release-build screenshot matrix is produced by:
 
 ```sh
-uv run --locked --project scripts scripts/mt.py visual -- \
+uv run --locked --project .harness .harness/mt.py visual -- \
     --exe target/release/markturbo.exe \
     --out target/native-acceptance/goal-09
 ```

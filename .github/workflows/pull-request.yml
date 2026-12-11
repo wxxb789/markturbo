@@ -67,7 +67,7 @@ jobs:
             while IFS= read -r path; do
               [[ -z "$path" ]] && continue
               # Documentation is docs/** plus Markdown at the repository root.
-              # Everything else - .github/, crates/, scripts/, installer/,
+              # Everything else - .github/, crates/, .harness/, installer/,
               # sample/, fixtures/, the Cargo manifests - is code and keeps the
               # full cross-platform gate.
               case "$path" in
@@ -115,8 +115,8 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: |
-            scripts/pyproject.toml
-            scripts/uv.lock
+            .harness/pyproject.toml
+            .harness/uv.lock
 
       - name: Install Rust and rustfmt
         run: |
@@ -137,12 +137,12 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: uv run --locked --project scripts scripts/mt.py check fast
+        run: uv run --locked --project .harness .harness/mt.py check fast
 
   # `mt.py check ci` runs fast - whitespace, formatting and the tooling suite -
   # then clippy and the workspace suite in one process. CI splits those same
   # commands into parallel jobs - no check is dropped and no tier inside
-  # `scripts/` is relaxed - so the Linux wall clock is the slowest shard instead
+  # `.harness/` is relaxed - so the Linux wall clock is the slowest shard instead
   # of the sum. `check ci` remains the combined local command. The three shards
   # share one cache key, so the nightly run on the default branch warms all of
   # them.

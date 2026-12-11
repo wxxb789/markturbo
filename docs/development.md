@@ -89,7 +89,7 @@ development desktop (Windows 11 x64, 16 cores, warm `target/ci`):
 ```sh
 cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite   # ~22 s, app/UI behavior
 cargo nextest run --locked --cargo-profile ci -p mt-core --features model-transport,test-support   # core behavior
-uv run --locked --project scripts scripts/mt.py check ci   # the PR gate
+uv run --locked --project .harness .harness/mt.py check ci   # the PR gate
 ```
 
 `cargo nextest` is the parallel runner CI uses for both crates; install it once
@@ -115,7 +115,7 @@ The verification layering, invariant ownership and rules for adding tests live
 in [validation](verification.md). In short: current product/tooling contracts run
 in parallel shards in `check fast`; native harness unit tests moved to
 `check native`; large-document timing probes are opt-in and are not a PR gate.
-The Goal 23 size and coupling measures have one command: `uv run --locked --project scripts scripts/mt.py arch-metrics` prints them as JSON — the oversized files, the `state`→`ui` references, the test-only features derived from the crate manifests, and the total production Rust lines — and exits non-zero while a `state/` or `ui/` file exceeds 1500 production lines or `state` uses `crate::ui::` outside `ui::motion`.
+The Goal 23 size and coupling measures have one command: `uv run --locked --project .harness .harness/mt.py arch-metrics` prints them as JSON — the oversized files, the `state`→`ui` references, the test-only features derived from the crate manifests, and the total production Rust lines — and exits non-zero while a `state/` or `ui/` file exceeds 1500 production lines or `state` uses `crate::ui::` outside `ui::motion`.
 
 Focused examples (replace the filter with the behavior being changed):
 
@@ -123,7 +123,8 @@ Focused examples (replace the filter with the behavior being changed):
 cargo test --locked --profile ci -p mt-core review
 cargo test --locked --profile ci -p mt-core --features model-transport review::provider
 cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite review
-uv run --locked --project scripts python -m unittest scripts.tests.test_checks
+uv run --locked --project .harness python -m unittest discover \
+    -s .harness/tests -t .harness -p test_checks.py
 ```
 
 The `ci` profile inherits release optimization and assertion behavior but turns
@@ -175,12 +176,12 @@ custom identified elements can use `TestSupportExt::test_support()` (inert in
 production). Prefer IDs over coordinates and import test types explicitly to
 avoid glob-importing Kit's `test` macro over Rust's built-in `#[test]`.
 
-`scripts/mt.py check fast` runs the explicit current-tooling manifest as
+`.harness/mt.py check fast` runs the explicit current-tooling manifest as
 deterministically partitioned subprocess shards. It includes CLI/privacy,
 evaluation, performance-fixture and recovery-capacity contracts. Native
-acceptance harness unit tests moved to `scripts/mt.py check native`; run that
+acceptance harness unit tests moved to `.harness/mt.py check native`; run that
 only when changing the harness. Neither tier launches the app or a Windows UIA
-session. Real desktop automation runs through `scripts/mt.py accept all` (every
+session. Real desktop automation runs through `.harness/mt.py accept all` (every
 goal in one session, one evidence file per goal; see
 [verification](verification.md#running-native-acceptance)) with a final
 executable hash and full required case sets; `accept goal-0N` diagnoses one
@@ -201,10 +202,10 @@ unrelated profiles or redoing manual acceptance without a changed dependency.
 Build and check the Windows installer only through the release tooling:
 
 ```sh
-uv run --locked --project scripts scripts/mt.py release versions --tag v0.1.4-alpha.2
-uv run --locked --project scripts scripts/mt.py release package --out dist --no-sign
-uv run --locked --project scripts scripts/mt.py release package --out dist --self-signed
-uv run --locked --project scripts scripts/mt.py release verify --manifest dist/release.json
+uv run --locked --project .harness .harness/mt.py release versions --tag v0.1.4-alpha.2
+uv run --locked --project .harness .harness/mt.py release package --out dist --no-sign
+uv run --locked --project .harness .harness/mt.py release package --out dist --self-signed
+uv run --locked --project .harness .harness/mt.py release verify --manifest dist/release.json
 ```
 
 `release versions` requires `Cargo.toml`, `crates/mt-app/nsh.json` and the
@@ -260,7 +261,7 @@ acceptance of reviewed commits only; the run rejects `refs/pull/*` refs.
 ```sh
 gh workflow run acceptance-exe.yml -f ref=<branch-or-sha>
 gh run download <id> -n markturbo-exe-<short-sha> -D <dir>
-uv run --locked --project scripts scripts/mt.py accept all \
+uv run --locked --project .harness .harness/mt.py accept all \
     --exe "<dir>/markturbo.exe" --expect-exe-sha256 <sha256>
 ```
 
@@ -271,7 +272,7 @@ it.
 
 This artifact is the raw Cargo binary. The installer's executable also gets icon
 resources and, when configured, a signature
-(`scripts/markturbo_tools/release.py`), so its bytes differ; the acceptance hash
+(`.harness/markturbo_tools/release.py`), so its bytes differ; the acceptance hash
 is not the shipped file's hash.
 
 ## Implementation and acceptance are separate
@@ -336,7 +337,7 @@ from whether an implementation PR can merge.
 ## Dependency maintenance
 
 Prefer a small, reviewed compatible update over a workspace-wide `cargo update`.
-Keep Cargo.lock and scripts/uv.lock in the PR and use locked installs in CI.
+Keep Cargo.lock and .harness/uv.lock in the PR and use locked installs in CI.
 Update the nsh/runtime/WebView group coherently. Track the latest nsh release:
 nsh ships features and fixes quickly, so upgrade every nsh crate and the nsh
 CLI together to the newest version promptly instead of holding an older pin;

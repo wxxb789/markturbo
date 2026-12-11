@@ -23,7 +23,7 @@
   non-running binary separately; a new package does not explain its failure.
 - [ ] **静默 A/B** — Re-run the `opt-level = 3` versus `opt-level = "s"`
   startup and first-formula comparisons after
-  `uv run --project scripts scripts/mt.py probe -- quiet --wait-seconds 3600`
+  `uv run --locked --project .harness .harness/mt.py probe -- quiet --wait-seconds 3600`
   passes. Keep the current
   decision not to adopt `s` until the quiet-machine measurements are complete.
   See [ticket 05](../docs/evidence/perf-and-size/issues/05-opt-level-s.md).
@@ -89,7 +89,7 @@
   fails, `GetForegroundWindow` is None, the clipboard is unavailable and the
   visual matrix returns blank cells for low-content states, while the harness
   itself requires an active, unlocked input desktop (`input_desktop()` calls
-  `SwitchDesktop` in `scripts/markturbo_tools/native/win32_desktop.py`). Measured on
+  `SwitchDesktop` in `.harness/markturbo_tools/native/win32_desktop.py`). Measured on
   2026-11-14: Windows **virtual desktops do not isolate input** (`EnumDesktops`
   returns only `Default`), `tscon <id> /dest:console` needs administrator rights
   (Error 5 on this machine), `Get-VM` is permission-denied and this account has
@@ -102,7 +102,7 @@
   `installer/close-instances.ps1` is installed into `{app}\installer-support\`
   from a direct `[Files]` source outside the staged payload directory, so it is
   part of the installed application files but absent from the manifest payload
-  inventory (`scripts/markturbo_tools/release.py:281-285,771`). Either stage it
+  inventory (`.harness/markturbo_tools/release.py:281-285,771`). Either stage it
   with the payload so the inventory covers every installed file, or document the
   exclusion in the release-notes template; decide before the next candidate.
 - [ ] **Re-run goal-07 for the WebView2 popup fix** — every nsh crate is now

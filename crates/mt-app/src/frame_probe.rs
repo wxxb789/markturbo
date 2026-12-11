@@ -247,7 +247,7 @@ fn frames(windows: &[&ClosedWindow]) -> usize {
 }
 
 /// `p50`, `p95` and `max` by nearest rank, the tooling's percentile rule
-/// (`scripts/markturbo_tools/metrics.py`). Empty: all `null`.
+/// (`.harness/markturbo_tools/metrics.py`). Empty: all `null`.
 fn stats(values: &mut [f64]) -> Value {
     if values.is_empty() {
         return json!({"p50": Value::Null, "p95": Value::Null, "max": Value::Null});
