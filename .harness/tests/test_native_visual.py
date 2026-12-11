@@ -828,8 +828,15 @@ class CaptureCellTests(unittest.TestCase):
 
         def launch(_self: Any, target: Path | None, *_args: Any) -> None:
             self.assertEqual(target.name, visual.PLAN_NAME)
-            # The WebView2 profile (`%LOCALAPPDATA%`) is the cell's own.
-            self.assertTrue(Path(os.environ["LOCALAPPDATA"]).is_relative_to(profiles[0]))
+            # The WebView2 profile (`%LOCALAPPDATA%`) is the cell's own. The
+            # harness resolves the profile, and a `%TEMP%` whose spelling is
+            # an 8.3 or junction alias (`C:\Users\RUNNER~1\...`) would
+            # otherwise compare two spellings of one directory.
+            self.assertTrue(
+                Path(os.environ["LOCALAPPDATA"])
+                .resolve()
+                .is_relative_to(profiles[0].resolve())
+            )
             raise runtime.HarnessFailure("MAIN_WINDOW_UIA_TIMEOUT", "private document text")
 
         source = visual.SourceBinding("h" * 40, "t" * 40, False, None)
