@@ -1,6 +1,8 @@
 #!/bin/sh
-# Opt-in pre-push guard: catches the cheap failures (whitespace, tooling tests)
-# before a pull request pays for a CI run.
+# Opt-in pre-push guard: catches the cheap failures (whitespace, Rust
+# formatting, tooling tests) before a pull request pays for a CI run. It runs
+# the single `fast` tier, the same tier CI's preflight job runs, so the two
+# cannot drift into separate compositions of it.
 #
 # Enable once per clone:
 #   git config core.hooksPath .githooks
@@ -19,14 +21,6 @@ echo "pre-push: running mt.py check fast"
 if ! uv run --locked --project scripts scripts/mt.py check fast; then
     echo "pre-push: check fast failed; push aborted (use --no-verify to override)" >&2
     exit 1
-fi
-
-if command -v cargo >/dev/null 2>&1; then
-    echo "pre-push: checking Rust formatting"
-    if ! cargo fmt --all -- --check; then
-        echo "pre-push: cargo fmt --all -- --check failed; push aborted" >&2
-        exit 1
-    fi
 fi
 
 echo "pre-push: ok"

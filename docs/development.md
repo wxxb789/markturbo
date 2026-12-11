@@ -29,20 +29,22 @@ revision, not commands to rerun every time.
 | Save/recovery, focus/IME, clipboard, WebView, consent or credentials | Deterministic regressions plus `check ci` | Affected Windows workflows before accepting that capability |
 | Integrated milestone/public-quality release | `check full` | Applicable native suites, clean-machine and product evidence on the final artifact |
 
-`check fast` does not validate Rust. `check doc` does not validate `mt-app`.
+`check fast` compiles no Rust; its only Rust step is the formatting check.
+`check doc` does not validate `mt-app`.
 `check native` validates only native acceptance harness code; it does not run a
 desktop or an executable. Neither `check ci` nor `check full` launches a GUI.
 
 Per-PR CI runs one platform per tier instead of the workspace suite on every
 platform, and it splits `check ci` into parallel shards. Linux keeps the
-authoritative Rust gate as four jobs: `preflight` (`check fast` plus `cargo fmt
---all -- --check`), `clippy` (`cargo clippy --profile ci --workspace
+authoritative Rust gate as four jobs: `preflight` (`check fast`, which includes
+`cargo fmt --all -- --check`), `clippy` (`cargo clippy --profile ci --workspace
 --all-targets --locked`), `mt-core tests` (`cargo test --profile ci -p mt-core
 --features model-transport,test-support --locked`) and `mt-app tests` (`cargo
 nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite`).
-The local `check ci` runs the same checks in sequence: `check fast`, formatting,
-the `cargo nextest --version` preflight, the same Clippy command, then the two
-suites under nextest instead of the `mt-core` job's plain `cargo test` runner.
+The local `check ci` runs the same checks in sequence: `check fast` (formatting
+included), the `cargo nextest --version` preflight, the same Clippy command,
+then the two suites under nextest instead of the `mt-core` job's plain `cargo
+test` runner.
 Every heavier job needs `preflight`, so a whitespace or formatting error fails
 in about two minutes instead of after the workspace has compiled. Windows 11 x64 runs the app/UI suite (`cargo nextest
 run --locked --cargo-profile ci -p mt-app --lib --bins --test suite`, plus
@@ -107,8 +109,7 @@ runs it.
 For comparison, a code pull request spends roughly 15-18 minutes in CI and a
 documentation-only one about 2-3. `.githooks/pre-push` is an opt-in guard for the
 cheap failures; enable it per clone with `git config core.hooksPath .githooks`.
-It runs `check fast` and the formatting check only, and the push can still be
-forced with `--no-verify`.
+It runs `check fast` only, and the push can still be forced with `--no-verify`.
 
 The verification layering, invariant ownership and rules for adding tests live
 in [validation](verification.md). In short: current product/tooling contracts run
@@ -242,9 +243,10 @@ Setup version before running them.
 
 `check full` does not build the installer, and the release workflow does not
 run it: tests and Clippy gate the pull requests that reach the default branch.
-The release workflow runs `check fast` and the formatting check, then packages
-the tagged revision (building and privacy-scanning the release binary),
-smoke-tests install and uninstall, and publishes the release. There is no draft or manual approval step: a pushed tag
+The release workflow runs `check fast`, which includes the formatting check,
+then packages the tagged revision (building and privacy-scanning the release
+binary), smoke-tests install and uninstall, and publishes the release. There is
+no draft or manual approval step: a pushed tag
 that passes these checks is public.
 
 ## On-demand acceptance executable

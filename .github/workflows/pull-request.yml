@@ -91,12 +91,12 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
 
-  # Always-on and cheap: whitespace and the tooling suite over base..head plus
-  # the formatting check (`check ci` runs both before it compiles anything).
-  # Every heavier job needs this job, so a whitespace or formatting error fails
-  # in about two minutes instead of after the workspace has compiled, and a
-  # draft pull request costs only this far. It is also the whole gate a
-  # documentation-only pull request pays for.
+  # Always-on and cheap: `check fast` covers whitespace over base..head, the
+  # Rust formatting check and the tooling suite, the same checks `check ci`
+  # runs before it compiles anything. Every heavier job needs this job, so a
+  # whitespace or formatting error fails in about two minutes instead of after
+  # the workspace has compiled, and a draft pull request costs only this far.
+  # It is also the whole gate a documentation-only pull request pays for.
   preflight:
     name: preflight (fast + format)
     runs-on: ubuntu-24.04
@@ -139,15 +139,13 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: uv run --locked --project scripts scripts/mt.py check fast
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-  # `mt.py check ci` runs fast, formatting, clippy and the workspace suite in
-  # one process. CI splits those same commands into parallel jobs - no check is
-  # dropped and no tier inside `scripts/` is relaxed - so the Linux wall clock is
-  # the slowest shard instead of the sum. `check ci` remains the combined local
-  # command. The three shards share one cache key, so the nightly run on the
-  # default branch warms all of them.
+  # `mt.py check ci` runs fast - whitespace, formatting and the tooling suite -
+  # then clippy and the workspace suite in one process. CI splits those same
+  # commands into parallel jobs - no check is dropped and no tier inside
+  # `scripts/` is relaxed - so the Linux wall clock is the slowest shard instead
+  # of the sum. `check ci` remains the combined local command. The three shards
+  # share one cache key, so the nightly run on the default branch warms all of
+  # them.
   clippy:
     name: clippy (Linux)
     needs: [classify, preflight]
