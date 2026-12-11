@@ -56,7 +56,14 @@ fn run_app() -> impl std::process::Termination {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "com.markturbo.app".to_owned(),
             size: (1280, 800),
+            // macOS has no such runner options: its bundle's `Info.plist`
+            // (`nsh.json` `fileTypes` and `CFBundleURLTypes`, written by
+            // `nsh package`) is what claims the files and the single
+            // instance, and AppKit activates the running app instead of a
+            // second launch.
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             single_instance: mt_app::launch::single_instance(),
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             file_types: mt_app::launch::file_types(),
             ..Default::default()
         },

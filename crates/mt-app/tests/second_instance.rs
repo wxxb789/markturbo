@@ -1,7 +1,7 @@
 //! Later launches reach the running window: the single-instance command
 //! line (`nsh.json` `singleInstance`) and the files the system opens the app
 //! with (`fileTypes`) go through the same folder-and-document logic the
-//! first launch uses.
+//! first launch uses, and the two channels never open one file twice.
 
 use std::path::Path;
 use std::time::Duration;
@@ -14,7 +14,7 @@ mod support;
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Hands the running app a later launch's command line, as the platform's
-/// `WM_COPYDATA` path does.
+/// `WM_COPYDATA`/`command-line` path does.
 fn forward_launch(app: &Headless, path: &Path) {
     app.engine().control().dispatch_event(
         ROOT_ID,
@@ -32,6 +32,16 @@ fn forward_file(app: &Headless, path: &Path) {
         EventKind::UrlScheme,
         nsh_core::EventPayload::Map(vec![(url_scheme::URL, PayloadValue::Str(url.to_string()))]),
     );
+}
+
+/// A later launch naming `path`, as Windows (`relaunched`) and Linux
+/// (`connect_command_line`) report one: the command line, then — for an
+/// existing file of a declared type — that file as a system-opened one.
+fn relaunch(app: &Headless, path: &Path) {
+    forward_launch(app, path);
+    if path.is_file() {
+        forward_file(app, path);
+    }
 }
 
 /// Waits until a status line reports a failed open, in either form the
@@ -64,41 +74,55 @@ fn wait_for_title(app: &mut Headless, want: &str) {
     .unwrap_or_else(|why| panic!("{why}: on screen {:?}", app.screen().texts()));
 }
 
+/// The app as a native host runs it: `launch::root` claims the `file` scheme
+/// the system's files arrive as, which is what makes the file channel real.
+fn start(fixture: &support::AppFixture) -> Headless {
+    let mut app = fixture.start_root(support::Start::new(), mt_app::launch::root());
+    app.wait_for("id:welcome").expect("the welcome page");
+    app
+}
+
 #[test]
-fn a_second_launch_opens_the_document_it_names() {
+fn a_relaunch_opens_the_document_it_names_once() {
     let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let plan = workspace.path().join("plan.md");
     std::fs::write(&plan, "# Forwarded plan\n").expect("write plan.md");
-    let mut app = fixture.start();
-    app.wait_for("id:welcome").expect("the welcome page");
+    let mut app = start(&fixture);
 
-    forward_launch(&app, &plan);
+    relaunch(&app, &plan);
     wait_for_title(&mut app, "plan.md");
     app.wait_for("id:source-editor >> text:# Forwarded plan")
         .expect("the forwarded document is the one loaded");
     app.wait_for("role:button[plan.md]")
         .expect("the forwarded document's folder became the workspace");
+    assert!(
+        !mt_app::test_vault::open_superseded(workspace.path()),
+        "the launch scans the document's folder once, not twice"
+    );
+    assert!(
+        !mt_app::test_vault::duplicate_open_focused(&plan),
+        "the launch reads the document once"
+    );
 }
 
 #[test]
-fn a_second_launch_of_an_open_document_focuses_its_tab() {
+fn a_relaunch_of_an_open_document_focuses_its_tab() {
     let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
     let first = workspace.path().join("first.md");
     let second = workspace.path().join("second.md");
     std::fs::write(&first, "# First document\n").expect("write first.md");
     std::fs::write(&second, "# Second document\n").expect("write second.md");
-    let mut app = fixture.start();
-    app.wait_for("id:welcome").expect("the welcome page");
+    let mut app = start(&fixture);
 
-    forward_launch(&app, &first);
+    relaunch(&app, &first);
     app.wait_for("id:source-editor >> text:# First document")
         .expect("the first document opens");
-    forward_launch(&app, &second);
+    relaunch(&app, &second);
     app.wait_for("id:source-editor >> text:# Second document")
         .expect("the second document opens");
-    forward_launch(&app, &first);
+    relaunch(&app, &first);
     app.wait_for("id:source-editor >> text:# First document")
         .expect("the open tab is activated, not opened again");
     assert!(
@@ -111,6 +135,10 @@ fn a_second_launch_of_an_open_document_focuses_its_tab() {
             .expect("selector"),
         "the other document is no longer the shown one"
     );
+    assert!(
+        !mt_app::test_vault::open_superseded(workspace.path()),
+        "a relaunch of a document in the open workspace scans nothing twice"
+    );
 }
 
 #[test]
@@ -119,10 +147,7 @@ fn the_files_the_system_opens_reach_the_running_window() {
     let workspace = tempfile::tempdir().expect("workspace");
     let note = workspace.path().join("system-note.md");
     std::fs::write(&note, "# Opened by the system\n").expect("write note");
-    // The root a native host runs: the app's own, which claims the `file`
-    // scheme the system's files arrive as.
-    let mut app = fixture.start_root(support::Start::new(), mt_app::launch::root());
-    app.wait_for("id:welcome").expect("the welcome page");
+    let mut app = start(&fixture);
 
     forward_file(&app, &note);
     app.wait_for("id:source-editor >> text:# Opened by the system")
@@ -131,17 +156,27 @@ fn the_files_the_system_opens_reach_the_running_window() {
 }
 
 #[test]
-fn a_second_launch_of_a_missing_document_reports_it_without_opening_a_tab() {
+fn a_relaunch_of_a_missing_document_reports_it_without_opening_a_tab() {
     let fixture = support::AppFixture::new();
     let workspace = tempfile::tempdir().expect("workspace");
+    std::fs::write(workspace.path().join("present.md"), "# Present\n").expect("write present.md");
     let missing = workspace.path().join("deleted.md");
-    let mut app = fixture.start();
-    app.wait_for("id:welcome").expect("the welcome page");
+    let mut app = start(&fixture);
 
     forward_launch(&app, &missing);
     wait_for_open_failure(&mut app);
     app.wait_for("id:workspace-home")
         .expect("its folder became the workspace and no document opened");
+    // The folder's scan completing after the failed read must not replace
+    // the failure with its own success line.
+    app.settle();
+    assert!(
+        app.screen().texts().iter().any(|text| text
+            .trim_start_matches("status:")
+            .starts_with("Open failed")),
+        "the failed document's notice stands after the folder scan: {:?}",
+        app.screen().texts()
+    );
     assert!(
         !app.screen().matches("id:source-editor").expect("selector"),
         "no document opened for the missing path: {:?}",

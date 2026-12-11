@@ -158,7 +158,9 @@ fn the_palette_mounts_the_visible_rows_and_its_highlight_scrolls() {
         "the palette mounts the rows near its viewport, not two hundred: {mounted}"
     );
     assert!(
-        !app.screen().matches("text:file-0199.md").expect("selector"),
+        !app.screen()
+            .matches("id:palette-row >> text:file-0199.md")
+            .expect("selector"),
         "a row beyond the viewport is not mounted: {:?}",
         app.screen().texts()
     );
@@ -181,4 +183,96 @@ fn the_palette_mounts_the_visible_rows_and_its_highlight_scrolls() {
         .expect("open the highlighted row");
     app.wait_for("id:source-editor >> text:# Note 12")
         .expect("the highlighted file opens");
+}
+
+/// The y of the view `selector` names, as laid out.
+fn top_of(app: &Headless, selector: &str) -> f32 {
+    let id = app.screen().id(selector).expect("the named view");
+    app.screen()
+        .layout_nodes()
+        .iter()
+        .find(|node| node.id == id)
+        .expect("the named view is laid out")
+        .bounds
+        .origin
+        .y
+        .0
+}
+
+/// A new filter is a new list: it starts at its own first row, whatever
+/// offset the old results were scrolled to, and a recycled row carries no
+/// highlight from the row it showed before.
+#[test]
+fn filtering_the_palette_returns_to_the_top_of_its_results() {
+    let fixture = support::AppFixture::new();
+    let workspace = vault(500, "file");
+    let mut app = fixture.start_with(desktop().open(workspace.path()));
+    app.wait_for("id:workspace-home").expect("the workspace");
+    app.press_key("mod+p").expect("open the palette");
+    app.wait_for("id:palette-row >> text:file-0000.md")
+        .expect("the first row");
+    app.settle();
+    let top = top_of(&app, "id:palette-row >> text:file-0000.md");
+
+    for _ in 0..30 {
+        app.press_key("down").expect("step the highlight");
+    }
+    app.wait_for("id:palette-row >> text:file-0030.md")
+        .expect("the stepped row is in the mounted window");
+    assert!(
+        !app.screen()
+            .matches("id:palette-row >> text:file-0000.md")
+            .expect("selector"),
+        "the list scrolled away from its first row: {:?}",
+        app.screen().texts()
+    );
+
+    app.type_text("id:palette-input", "file-00")
+        .expect("filter the list");
+    app.wait_for("id:palette-row >> text:file-0000.md")
+        .expect("the filtered list starts at its own first row");
+    let returned = top_of(&app, "id:palette-row >> text:file-0000.md");
+    // Within a row of the baseline: the input's own line shifts the rows by
+    // a little when it holds a query instead of nothing, while a list left
+    // at the old offset would sit a whole viewport further up.
+    assert!(
+        (returned - top).abs() <= 8.0,
+        "the filtered list is back at the top: {top} -> {returned}"
+    );
+
+    // A row the highlight sat on is recycled onto another result when the
+    // filter changes: it must not carry the old highlight over.
+    for _ in 0..5 {
+        app.press_key("down").expect("step the highlight");
+    }
+    app.wait_for("id:palette-row >> text:file-0005.md")
+        .expect("the stepped row");
+    assert_eq!(
+        app.screen()
+            .span_style("id:palette-row >> text:file-0005.md")
+            .expect("the highlighted row's label")
+            .color,
+        tokens::LIGHT.ink,
+        "the fifth step highlights the fifth row"
+    );
+    app.clear("id:palette-input").expect("clear the filter");
+    app.type_text("id:palette-input", "file-01")
+        .expect("filter to another hundred rows");
+    app.wait_for("id:palette-row >> text:file-0105.md")
+        .expect("the recycled row shows the new result");
+    assert!(
+        !app.screen()
+            .matches("id:palette-row >> text:file-0005.md")
+            .expect("selector"),
+        "the old result left the list: {:?}",
+        app.screen().texts()
+    );
+    assert_eq!(
+        app.screen()
+            .span_style("id:palette-row >> text:file-0105.md")
+            .expect("the recycled row's label")
+            .color,
+        tokens::LIGHT.ink_rest,
+        "the recycled row carries no highlight from its old result"
+    );
 }

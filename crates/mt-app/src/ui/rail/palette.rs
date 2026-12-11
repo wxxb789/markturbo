@@ -65,6 +65,7 @@ impl Palette {
         self.highlighted.set(None);
         self.submitted.set(String::new());
         self.open.set(true);
+        self.scroll_to_top();
     }
 
     pub(super) fn close(&self, state: &AppState) {
@@ -85,6 +86,16 @@ impl Palette {
         match self.mode.get() {
             PaletteMode::Files => self.filter.set(text.to_owned()),
             PaletteMode::Search => state.search_query.set(text.to_owned()),
+        }
+        // A new query is a new list: it starts at its own first row, not at
+        // the offset the old results were scrolled to.
+        self.scroll_to_top();
+    }
+
+    /// Puts the mounted rows back at the top of the line.
+    fn scroll_to_top(&self) {
+        if let Some(list) = self.list.get() {
+            list.scroll_to_offset(Points::ZERO, false);
         }
     }
 

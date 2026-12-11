@@ -104,7 +104,19 @@ impl AppState {
         let request = self.begin_folder_open();
         let state = self.clone();
         self.spawn_task(async move {
-            let _ = state.finish_folder_open(path, request, false).await;
+            let _ = state.finish_folder_open(path, request, false, true).await;
+        });
+    }
+
+    /// Opens `path` as the workspace without announcing it: the folder is
+    /// context for a document the user asked for, whose own notice (opened,
+    /// or why it failed) is the one that must stand
+    /// ([`crate::launch::open_launch_path`]).
+    pub(crate) fn open_folder_as_context(&self, path: PathBuf) {
+        let request = self.begin_folder_open();
+        let state = self.clone();
+        self.spawn_task(async move {
+            let _ = state.finish_folder_open(path, request, false, false).await;
         });
     }
 
@@ -140,11 +152,14 @@ impl AppState {
     /// no canonical spelling. `from_drop` re-checks the open surfaces once
     /// the scan returns: a card that went up while the folder was scanned
     /// owns the interaction, and the drop commits nothing behind it.
+    /// `announce` says whether the commit's success line belongs to the
+    /// user's own folder open or replaces itself with the document's notice.
     pub(super) async fn finish_folder_open(
         &self,
         path: PathBuf,
         request: FolderOpenRequest,
         from_drop: bool,
+        announce: bool,
     ) -> bool {
         let path = absolute_path(path);
         let state = self.clone();
@@ -181,7 +196,11 @@ impl AppState {
                 // the first scan read (and before the watch, which leaves no
                 // event behind) still reaches the tree.
                 state.refresh_tree_from_disk();
-                state.notify_named(crate::i18n::Key::Opened, &root);
+                if announce {
+                    state.notify_named(crate::i18n::Key::Opened, &root);
+                } else {
+                    state.clear_folder_open_notice(request);
+                }
                 true
             }
             Ok(Err(error)) => {

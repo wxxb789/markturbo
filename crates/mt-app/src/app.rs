@@ -33,9 +33,19 @@ pub fn App() -> impl IntoElement {
     // A downloaded companion CJK face is read, verified and registered on a
     // blocking thread, after the first frame is on its way.
     state.companion_font.restore();
-    if let Some(path) = startup_path() {
-        log::debug!("startup: opening {}", path.display());
-        launch::open_launch_path(&state, path);
+    // The command line is parsed as a later launch's is; a file the platform
+    // also hands the app as a system-opened file opens through that channel
+    // only. `MARKTURBO_OPEN` is a host's own override, not an OS launch.
+    match startup_target(std::env::args_os().skip(1), test_args_ignored()) {
+        Some(Startup::Path(path)) => {
+            log::debug!("startup: opening {}", path.display());
+            launch::open_launch_path(&state, path);
+        }
+        Some(Startup::Argument(path)) => {
+            log::debug!("startup: opening the launched {}", path.display());
+            launch::open_launch_argument(&state, path);
+        }
+        None => {}
     }
     // Later launches, the files the system opens with the app and the
     // platform's reopen reach this root for as long as it lives.
@@ -78,20 +88,40 @@ pub fn App() -> impl IntoElement {
         })
 }
 
-/// The file or folder to open at startup: the first command-line argument,
-/// else `MARKTURBO_OPEN`. Read here rather than in `main.rs` because nsh's
-/// own hosts (`nsh run`, `nsh package`, `nsh.json` `"root"`) mount `App`
-/// without running `main.rs`. Test binaries take only the variable: their
-/// arguments are test filters.
-fn startup_path() -> Option<PathBuf> {
-    let argument = if cfg!(any(test, feature = "test-vault")) {
-        None
-    } else {
-        std::env::args_os().nth(1)
-    };
-    argument
-        .or_else(|| std::env::var_os("MARKTURBO_OPEN"))
+/// What a launch opens at startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Startup {
+    /// `MARKTURBO_OPEN`: a host's own override, not an operating-system
+    /// launch, so it is opened even when the platform also delivers it.
+    Path(PathBuf),
+    /// The command line's first path, parsed as a later launch's is.
+    Argument(PathBuf),
+}
+
+/// Whether test binaries' arguments are test filters rather than an app
+/// launch.
+fn test_args_ignored() -> bool {
+    cfg!(any(test, feature = "test-vault"))
+}
+
+/// The file or folder to open at startup: the first command-line argument
+/// ([`launch::launch_path`], the one parser a later launch uses), else
+/// `MARKTURBO_OPEN`. Read here rather than in `main.rs` because nsh's own
+/// hosts (`nsh run`, `nsh package`, `nsh.json` `"root"`) mount `App` without
+/// running `main.rs`.
+fn startup_target(
+    args: impl Iterator<Item = std::ffi::OsString>,
+    ignore_args: bool,
+) -> Option<Startup> {
+    if !ignore_args {
+        let cwd = std::env::current_dir().ok();
+        if let Some(path) = launch::launch_path(args, cwd.as_deref()) {
+            return Some(Startup::Argument(path));
+        }
+    }
+    std::env::var_os("MARKTURBO_OPEN")
         .map(PathBuf::from)
+        .map(Startup::Path)
 }
 
 /// The main window's attributes: the app draws its own title row
@@ -125,7 +155,7 @@ impl Drop for TickerGuard {
 
 #[cfg(test)]
 mod tests {
-    use super::main_window_attributes;
+    use super::{Startup, main_window_attributes, startup_target};
     use nsh_core::prelude::*;
 
     #[test]
@@ -137,6 +167,23 @@ mod tests {
                 px(crate::ui::tokens::WINDOW_MIN_H),
             ))),
             "the main window's minimum is the layout token, not an ad-hoc size"
+        );
+    }
+
+    #[test]
+    fn the_startup_argument_is_parsed_like_a_later_launch() {
+        let cwd = std::env::current_dir().expect("the process directory");
+        let parsed = startup_target(["--trace".into(), "notes.md".into()].into_iter(), false);
+        assert_eq!(
+            parsed,
+            Some(Startup::Argument(cwd.join("notes.md"))),
+            "a flag before the file is not the file (the one parser of `launch`)"
+        );
+        let absolute = cwd.join("vault").join("plan.md");
+        assert_eq!(
+            startup_target([absolute.clone().into_os_string()].into_iter(), false),
+            Some(Startup::Argument(absolute)),
+            "an absolute argument is the path"
         );
     }
 }

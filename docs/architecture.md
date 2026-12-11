@@ -100,9 +100,18 @@ Markdown, the extensions `mt_core::MARKDOWN_EXTENSIONS` names) and
 `AppOptions` and the nsh toolchain read one declaration. The first launch's
 argument, a later launch's command line (`next_second_instance`) and the
 files the system opens with the app (`next_open_files`) all go through
-`open_launch_path`: a folder becomes the workspace, a file's folder is
-opened and the file with it (activating the tab already showing it). A launch
-brings the declared window forward — `show`, which restores it when
+`open_launch_path`: a folder becomes the workspace; a file's folder becomes
+it without its own success notice (the document's notice, opened or failed,
+is the one that stands) and the file opens, activating the tab already
+showing it. Windows and Linux report a launch's file argument on both
+channels, so a command line opens only what the file channel will not
+(`open_launch_argument`): a folder, a missing path, a type the app does not
+declare. macOS never forwards a command-line file (its runner has no file
+types; files come from the bundle the system launched), so there the
+argument is the channel that opens it. The first launch's command line is
+parsed by the same `launch::launch_path` rule as a later launch's;
+`MARKTURBO_OPEN` is a host's own override and bypasses that channel check. A
+launch brings the declared window forward — `show`, which restores it when
 minimized, then `focus` — and the platform's `reopen` does the same.
 
 ### Optional local usage counters
