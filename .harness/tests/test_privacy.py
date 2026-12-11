@@ -346,8 +346,8 @@ class PrivacyScanTests(unittest.TestCase):
         self.assertIn("OPENAI_API_KEY: submodule-<redacted>", message)
         self.assertNotIn(sentinel, message)
 
-    def test_is_a_no_op_when_no_candidates_are_configured(self) -> None:
-        privacy.scan(
+    def test_returns_explicit_skip_when_no_candidates_are_configured(self) -> None:
+        outcome = privacy.scan(
             Path("missing-repository"),
             Path("missing-release-binary"),
             environment={
@@ -357,6 +357,7 @@ class PrivacyScanTests(unittest.TestCase):
                 "MARKTURBO_PRIVATE_REQUEST_SENTINEL": "",
             },
         )
+        self.assertEqual(outcome.status, "SKIP")
 
 
 class CheckIntegrationTests(unittest.TestCase):

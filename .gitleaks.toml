@@ -1,0 +1,22 @@
+# Secret scan for the MarkTurbo source tree (gitleaks 8.x, embedded default rules).
+#
+# The allowlist is strictly limited to deterministic synthetic token literals
+# used by negative credential-redaction tests and the GitHub Actions cache
+# `shared-key` identifier (`markturbo-macos-arm64`). Real credentials anywhere
+# in the tree must keep failing the gate.
+
+title = "markturbo"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic test token fixtures and non-secret workflow cache key"
+paths = [
+  '''^\.harness/tests/test_evaluation\.py$''',
+  '''^crates/mt-core/src/review/provider/tests/schema_and_diagnostics\.rs$''',
+]
+regexTarget = "line"
+regexes = [
+  '''shared-key:\s*markturbo-(?:linux|macos-arm64|windows)''',
+]

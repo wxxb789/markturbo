@@ -10,26 +10,31 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..win32_core import (
+    FILETIME,
+    POINT,
+    PROCESS_QUERY_INFORMATION,
+    PROCESS_VM_READ,
+    RECT,
+    SW_RESTORE,
+    WM_CLOSE,
+    declare_kernel32_core,
+    declare_user32_window_core,
+    load_dll,
+)
+
 
 MAIN_WINDOW_TITLE = "MarkTurbo"
-WM_CLOSE = 0x0010
-SW_RESTORE = 9
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 VK_F24 = 0x87
 PDH_FMT_DOUBLE = 0x00000200
-PROCESS_QUERY_INFORMATION = 0x0400
-PROCESS_VM_READ = 0x0010
 MB = 1024 * 1024
 
-if sys.platform == "win32":
-    psapi = ctypes.WinDLL("psapi", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    pdh = ctypes.WinDLL("pdh", use_last_error=True)
-else:
-    # Keep geometry and parsing helpers importable for cross-platform tests.
-    psapi = kernel32 = user32 = pdh = None
+psapi = load_dll("psapi")
+kernel32 = load_dll("kernel32")
+user32 = load_dll("user32")
+pdh = load_dll("pdh")
 
 
 class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
@@ -47,10 +52,6 @@ class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
     ]
 
 
-class FILETIME(ctypes.Structure):
-    _fields_ = [("dwLowDateTime", wt.DWORD), ("dwHighDateTime", wt.DWORD)]
-
-
 class PDH_FMT_COUNTERVALUE_UNION(ctypes.Union):
     _fields_ = [("longValue", ctypes.c_long), ("doubleValue", ctypes.c_double)]
 
@@ -58,19 +59,6 @@ class PDH_FMT_COUNTERVALUE_UNION(ctypes.Union):
 class PDH_FMT_COUNTERVALUE(ctypes.Structure):
     _anonymous_ = ("value",)
     _fields_ = [("CStatus", wt.DWORD), ("value", PDH_FMT_COUNTERVALUE_UNION)]
-
-
-class RECT(ctypes.Structure):
-    _fields_ = [
-        ("left", ctypes.c_long),
-        ("top", ctypes.c_long),
-        ("right", ctypes.c_long),
-        ("bottom", ctypes.c_long),
-    ]
-
-
-class POINT(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
 
 @dataclass(frozen=True)
@@ -82,30 +70,8 @@ class ProcessMemory:
 
 
 if sys.platform == "win32":
-    user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(RECT)]
-    user32.GetClientRect.restype = wt.BOOL
-    user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(POINT)]
-    user32.ClientToScreen.restype = wt.BOOL
-    user32.SetWindowPos.argtypes = [
-        wt.HWND,
-        wt.HWND,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        wt.UINT,
-    ]
-    user32.SetWindowPos.restype = wt.BOOL
-    kernel32.GetSystemTimes.argtypes = [
-        ctypes.POINTER(FILETIME),
-        ctypes.POINTER(FILETIME),
-        ctypes.POINTER(FILETIME),
-    ]
-    kernel32.GetSystemTimes.restype = wt.BOOL
-    kernel32.QueryPerformanceCounter.argtypes = [ctypes.POINTER(ctypes.c_longlong)]
-    kernel32.QueryPerformanceCounter.restype = wt.BOOL
-    kernel32.QueryPerformanceFrequency.argtypes = [ctypes.POINTER(ctypes.c_longlong)]
-    kernel32.QueryPerformanceFrequency.restype = wt.BOOL
+    declare_user32_window_core(user32)
+    declare_kernel32_core(kernel32)
     pdh.PdhOpenQueryW.argtypes = [wt.LPCWSTR, ctypes.c_size_t, ctypes.POINTER(wt.HANDLE)]
     pdh.PdhOpenQueryW.restype = ctypes.c_long
     pdh.PdhAddEnglishCounterW.argtypes = [
@@ -126,10 +92,6 @@ if sys.platform == "win32":
     pdh.PdhGetFormattedCounterValue.restype = ctypes.c_long
     pdh.PdhCloseQuery.argtypes = [wt.HANDLE]
     pdh.PdhCloseQuery.restype = ctypes.c_long
-    user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-    user32.PostMessageW.restype = wt.BOOL
-    user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
-    user32.ShowWindow.restype = wt.BOOL
 
 
 def _open(pid: int) -> int:

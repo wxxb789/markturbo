@@ -11,17 +11,24 @@ import sys
 import tempfile
 import time
 import unittest
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from . import privacy
 
 
-ROOT = Path(__file__).resolve().parents[2]
-HARNESS = Path(__file__).resolve().parents[1]
+HARNESS = Path(os.path.realpath(__file__)).parents[1]
+ROOT = HARNESS.parent
+if str(HARNESS) not in sys.path:
+    sys.path.insert(0, str(HARNESS))
+
+from lib import lockfile_hygiene, proc, result as check_result, secrets as gitleaks_secrets
+
 CARGO_FALLBACK = Path.home() / ".cargo" / "bin" / (
     "cargo.exe" if sys.platform == "win32" else "cargo"
 )
+DEFAULT_TIMEOUT_SECS = 600.0
+RUST_TIMEOUT_SECS = 1800.0
 
 
 def harness_env() -> dict[str, str]:
@@ -42,6 +49,7 @@ class CheckFailure(RuntimeError):
 TOOLING_TESTS = (
     "tests.test_checks",
     "tests.test_ci_parity",
+    "tests.test_harness_contract",
     "tests.test_privacy",
     "tests.test_cli",
     "tests.test_evaluation",
@@ -61,32 +69,49 @@ TOOLING_TESTS = (
 NATIVE_TOOLING_TESTS = (
     "tests.test_native_evidence",
     "tests.test_native_runtime_execution",
+    "tests.test_native_runtime_session",
     "tests.test_native_runtime_process",
+    "tests.test_native_runtime_clipboard",
     "tests.test_native_runtime_uia",
+    "tests.test_native_runtime_uia_editor",
+    "tests.test_native_runtime_uia_guards",
     "tests.test_native_goal02",
     "tests.test_native_goal03",
+    "tests.test_native_goal03_picker",
     "tests.test_native_goal06",
     "tests.test_native_goal07",
+    "tests.test_native_goal07_phases",
+    "tests.test_native_goal07_fixture_script",
+    "tests.test_native_goal07_steps",
     "tests.test_native_goal07_provider",
 )
 
 
-def run(command: Iterable[str], *, cwd: Path = ROOT, capture_stdout: bool = False) -> str:
+def run(
+    command: Iterable[str],
+    *,
+    cwd: Path = ROOT,
+    capture_stdout: bool = False,
+    echo: bool = True,
+) -> str:
     args = list(command)
-    print("+", subprocess.list2cmdline(args), flush=True)
-    try:
-        completed = subprocess.run(
-            args,
-            cwd=cwd,
-            check=False,
-            stdout=subprocess.PIPE if capture_stdout else None,
-            encoding="utf-8",
-        )
-    except OSError as error:
-        raise CheckFailure(f"could not start {args[0]!r}: {error}") from error
-    if completed.returncode:
-        raise CheckFailure(f"command failed with exit code {completed.returncode}: {args[0]}")
-    return completed.stdout or ""
+    if echo:
+        print("+", subprocess.list2cmdline(args), flush=True)
+    outcome = proc.run_cmd(args, cwd, timeout=RUST_TIMEOUT_SECS)
+    if outcome.setup_error:
+        raise CheckFailure(f"could not start {args[0]!r}: {outcome.stderr}")
+    if not capture_stdout:
+        if outcome.stdout:
+            print(outcome.stdout, end="", file=sys.stdout if echo else sys.stderr, flush=True)
+        if outcome.stderr:
+            print(outcome.stderr, end="", file=sys.stderr, flush=True)
+    elif outcome.stderr:
+        print(outcome.stderr, end="", file=sys.stderr, flush=True)
+    if outcome.timed_out:
+        raise CheckFailure(outcome.timeout_detail)
+    if outcome.returncode:
+        raise CheckFailure(f"command failed with exit code {outcome.returncode}: {args[0]}")
+    return outcome.stdout
 
 
 def cargo(*args: str) -> tuple[str, ...]:
@@ -153,14 +178,11 @@ def run_tooling_suite(modules: Iterable[str]) -> None:
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [
                 pool.submit(
-                    subprocess.run,
+                    proc.run_cmd,
                     command,
-                    cwd=ROOT,
+                    ROOT,
                     env=harness_env(),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    check=False,
+                    timeout=DEFAULT_TIMEOUT_SECS,
                 )
                 for command in commands
             ]
@@ -168,7 +190,7 @@ def run_tooling_suite(modules: Iterable[str]) -> None:
     failures = [
         (index, result)
         for index, result in enumerate(results)
-        if result.returncode != 0
+        if result.setup_error or result.timed_out or result.returncode != 0
     ]
     elapsed = time.perf_counter() - started
     if failures:
@@ -220,6 +242,174 @@ def fast(*, base: str | None = None, head: str | None = None) -> None:
     check_diff(base=base, head=head)
     run_tooling_suite(TOOLING_TESTS)
     format_check()
+
+
+def _ci_from_env() -> bool:
+    return os.environ.get("CI", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _run_step(fn: object, detail_ok: str) -> check_result.CheckResult:
+    try:
+        fn()  # type: ignore[operator]
+    except CheckFailure as error:
+        lines = tuple(line for line in str(error).splitlines() if line.strip())
+        return check_result.CheckResult("FAIL", lines[0] if lines else str(error), lines[1:])
+    return check_result.CheckResult("PASS", detail_ok)
+
+
+def _check_diff_spec(ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return _run_step(lambda: check_diff(base=ctx.base, head=ctx.head), "diff whitespace clean")
+
+
+def _check_tooling_tests_spec(_ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return _run_step(lambda: run_tooling_suite(TOOLING_TESTS), "tooling tests passed")
+
+
+def _check_native_tests_spec(_ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return _run_step(lambda: run_tooling_suite(NATIVE_TOOLING_TESTS), "native unit tests passed")
+
+
+def _check_rustfmt_spec(_ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return _run_step(format_check, "cargo fmt clean")
+
+
+def _check_mt_core_spec(_ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return _run_step(
+        lambda: run(cargo("test", "--profile", "ci", "-p", "mt-core", "--locked")),
+        "mt-core tests passed",
+    )
+
+
+def _check_rust_ci_spec(_ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return _run_step(lambda: rust_checks("ci"), "clippy and nextest suites passed (ci)")
+
+
+def _check_rust_release_spec(_ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return _run_step(
+        lambda: rust_checks("release"), "clippy and nextest suites passed (release)"
+    )
+
+
+def _check_release_and_privacy_spec(ctx: check_result.CheckContext) -> check_result.CheckResult:
+    try:
+        binary = build_release_binary()
+        outcome = privacy.scan(ctx.root, binary, require_sentinels=ctx.ci)
+    except (CheckFailure, privacy.PrivacyScanError) as error:
+        lines = tuple(line for line in str(error).splitlines() if line.strip())
+        return check_result.CheckResult("FAIL", lines[0] if lines else str(error), lines[1:])
+    return check_result.CheckResult(outcome.status, outcome.detail)
+
+
+CHECK_SPECS: tuple[check_result.CheckSpec, ...] = (
+    check_result.CheckSpec(
+        "diff-whitespace",
+        "Git diff whitespace check",
+        ("fast", "doc", "ci", "native", "full"),
+        _check_diff_spec,
+    ),
+    check_result.CheckSpec(
+        "lockfile-hygiene",
+        "Lockfiles free of corporate feeds and sha1- hashes",
+        ("fast", "doc", "ci", "full"),
+        lockfile_hygiene.run,
+    ),
+    check_result.CheckSpec(
+        "secrets",
+        "Secret scan (gitleaks, .gitleaks.toml)",
+        ("fast", "doc", "ci", "full"),
+        gitleaks_secrets.run,
+        required=False,
+    ),
+    check_result.CheckSpec(
+        "tooling-tests",
+        "Parallel Python tooling unit tests",
+        ("fast", "doc", "ci", "full"),
+        _check_tooling_tests_spec,
+    ),
+    check_result.CheckSpec(
+        "native-tests",
+        "Parallel native-harness unit tests",
+        ("native",),
+        _check_native_tests_spec,
+    ),
+    check_result.CheckSpec(
+        "rustfmt",
+        "Rust formatting check (cargo fmt --check)",
+        ("fast", "doc", "ci", "full"),
+        _check_rustfmt_spec,
+    ),
+    check_result.CheckSpec(
+        "mt-core",
+        "Headless mt-core tests (ci profile)",
+        ("doc",),
+        _check_mt_core_spec,
+    ),
+    check_result.CheckSpec(
+        "rust-ci",
+        "Optimized Clippy and nextest suites (ci profile)",
+        ("ci",),
+        _check_rust_ci_spec,
+    ),
+    check_result.CheckSpec(
+        "rust-release",
+        "Release-profile Clippy and nextest suites",
+        ("full",),
+        _check_rust_release_spec,
+    ),
+    check_result.CheckSpec(
+        "release-privacy",
+        "Release build and environment-sentinel privacy scan",
+        ("full",),
+        _check_release_and_privacy_spec,
+        required=False,
+    ),
+)
+
+
+def specs_for_tier(tier: str) -> list[check_result.CheckSpec]:
+    return [spec for spec in CHECK_SPECS if tier in spec.groups]
+
+
+def run_tier_report(
+    tier: str,
+    *,
+    base: str | None = None,
+    head: str | None = None,
+    as_json: bool = False,
+    root: Path = ROOT,
+    ci_mode: bool | None = None,
+) -> int:
+    """Execute all checks for ``tier`` and print the standard human or JSON report."""
+    selected = specs_for_tier(tier)
+    ctx = check_result.CheckContext(
+        root=root,
+        ci=_ci_from_env() if ci_mode is None else ci_mode,
+        base=base,
+        head=head,
+    )
+    if as_json:
+        # Keep stdout strictly a single JSON document when --json is requested.
+        from contextlib import redirect_stdout
+
+        with redirect_stdout(sys.stderr):
+            ok, setup_error, partial, executed = check_result.execute_checks(selected, ctx)
+    else:
+        ok, setup_error, partial, executed = check_result.execute_checks(selected, ctx)
+    if as_json:
+        print(check_result.render_json(ok, partial, executed))
+    else:
+        print(check_result.render_human(ok, partial, executed))
+    if setup_error:
+        return check_result.EXIT_SETUP
+    return check_result.EXIT_OK if ok else check_result.EXIT_FAILED
+
+
+def format_check_list(tier: str | None = None, *, as_json: bool = False) -> str:
+    selected: Sequence[check_result.CheckSpec] = (
+        CHECK_SPECS if tier is None else specs_for_tier(tier)
+    )
+    groups = tuple(CHECKS)
+    return check_result.render_list(selected, groups, as_json=as_json)
 
 
 def doc(*, base: str | None = None, head: str | None = None) -> None:

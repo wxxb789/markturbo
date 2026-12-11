@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes as wt
 import itertools
 import os
 import time
 from collections.abc import Callable
 from typing import Any
 
+from ..win32_core import (
+    CF_UNICODETEXT,
+    GMEM_MOVEABLE,
+    declare_kernel32_core,
+    declare_user32_clipboard,
+    load_dll,
+)
 from .runtime import HarnessBlocked, count, safe_exception_name
 from .win32_desktop import (
     ES_CONTINUOUS,
@@ -65,10 +71,6 @@ from .win32_job import (
     remove_tree_with_retry,
     WAIT_TIMEOUT,
 )
-
-
-CF_UNICODETEXT = 13
-GMEM_MOVEABLE = 0x0002
 
 
 def has_unicode_clipboard_text(formats: set[int]) -> bool:
@@ -159,30 +161,10 @@ class _ClipboardApi:
     _instance: _ClipboardApi | None = None
 
     def __init__(self) -> None:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        user32.OpenClipboard.argtypes = [wt.HWND]
-        user32.OpenClipboard.restype = wt.BOOL
-        user32.CloseClipboard.restype = wt.BOOL
-        user32.GetOpenClipboardWindow.restype = wt.HWND
-        user32.EnumClipboardFormats.argtypes = [wt.UINT]
-        user32.EnumClipboardFormats.restype = wt.UINT
-        user32.IsClipboardFormatAvailable.argtypes = [wt.UINT]
-        user32.IsClipboardFormatAvailable.restype = wt.BOOL
-        user32.GetClipboardData.argtypes = [wt.UINT]
-        user32.GetClipboardData.restype = wt.HANDLE
-        user32.EmptyClipboard.restype = wt.BOOL
-        user32.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
-        user32.SetClipboardData.restype = wt.HANDLE
-        kernel32.GlobalAlloc.argtypes = [wt.UINT, ctypes.c_size_t]
-        kernel32.GlobalAlloc.restype = wt.HGLOBAL
-        kernel32.GlobalFree.argtypes = [wt.HGLOBAL]
-        kernel32.GlobalFree.restype = wt.HGLOBAL
-        kernel32.GlobalLock.argtypes = [wt.HGLOBAL]
-        kernel32.GlobalLock.restype = wt.LPVOID
-        kernel32.GlobalUnlock.argtypes = [wt.HGLOBAL]
-        kernel32.GlobalUnlock.restype = wt.BOOL
-        user32.GetClipboardSequenceNumber.restype = wt.DWORD
+        user32 = load_dll("user32")
+        kernel32 = load_dll("kernel32")
+        declare_user32_clipboard(user32)
+        declare_kernel32_core(kernel32)
         self.user32 = user32
         self.kernel32 = kernel32
 

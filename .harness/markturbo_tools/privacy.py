@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import subprocess
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 
 SECRET_SOURCES = (
@@ -22,15 +24,30 @@ class PrivacyScanError(RuntimeError):
     """A privacy scan could not complete or found a candidate secret."""
 
 
+@dataclass(frozen=True)
+class PrivacyScanOutcome:
+    status: Literal["PASS", "SKIP"]
+    detail: str
+    scanned_sources: tuple[str, ...] = ()
+
+
 def scan(
     repository: Path,
     release_binary: Path,
     *,
     environment: Mapping[str, str] | None = None,
-) -> None:
-    """Fail when an environment-provided secret occurs in workspace files or the binary."""
+    require_sentinels: bool | None = None,
+) -> PrivacyScanOutcome:
+    """Fail when an environment-provided secret occurs in workspace files or the binary.
+
+    When none of ``SECRET_SOURCES`` are set in ``environment``:
+    - returns ``PrivacyScanOutcome("SKIP", ...)`` locally so callers disclose a partial pass,
+    - raises ``PrivacyScanError`` when ``require_sentinels`` is true (or ``CI=true``).
+    """
 
     environment = os.environ if environment is None else environment
+    if require_sentinels is None:
+        require_sentinels = environment.get("CI", "").strip().lower() in {"1", "true", "yes"}
     candidates: list[Candidate] = []
     for source in SECRET_SOURCES:
         value = environment.get(source)
@@ -50,7 +67,13 @@ def scan(
             raise PrivacyScanError(f"privacy scan could not encode {source}") from None
         candidates.append((source, value, encodings))
     if not candidates:
-        return
+        detail = (
+            "no privacy sentinel env vars configured "
+            f"({', '.join(SECRET_SOURCES)})"
+        )
+        if require_sentinels:
+            raise PrivacyScanError(f"{detail}; CI=true requires at least one sentinel")
+        return PrivacyScanOutcome("SKIP", detail)
 
     findings: set[tuple[str, str]] = set()
     for object_id, relative_path in _git_index_entries(repository):
@@ -84,6 +107,12 @@ def scan(
     if findings:
         details = "\n".join(f"{source}: {path}" for source, path in sorted(findings))
         raise PrivacyScanError(f"privacy scan found candidate secrets:\n{details}")
+    sources = tuple(source for source, _, _ in candidates)
+    return PrivacyScanOutcome(
+        "PASS",
+        f"scanned {len(sources)} sentinel source(s): {', '.join(sources)}",
+        scanned_sources=sources,
+    )
 
 
 def _git_paths(repository: Path, *arguments: str) -> list[Path]:

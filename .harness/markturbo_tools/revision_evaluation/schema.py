@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import weakref
 from collections.abc import Mapping, Sequence
@@ -368,7 +369,10 @@ class _OwnerCase:
 
 def _absolute_without_resolving(path: Path) -> Path:
     candidate = Path(path)
-    return candidate if candidate.is_absolute() else Path.cwd() / candidate
+    if candidate.is_absolute():
+        return candidate
+    canonical_repo = Path(os.path.realpath(REPO))
+    return canonical_repo / candidate
 
 
 def _reject_symlink_components(path: Path, *, field: str) -> Path:

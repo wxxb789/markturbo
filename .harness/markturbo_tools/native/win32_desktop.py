@@ -11,6 +11,15 @@ import sys
 import time
 from typing import Any
 
+from ..win32_core import (
+    PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE,
+    SW_RESTORE,
+    WM_CLOSE,
+    declare_kernel32_core,
+    declare_user32_window_core,
+    load_dll,
+)
 from .runtime import HarnessBlocked, HarnessFailure, SecurityContext, count, wait_until
 from .win32_job import ProcessApi
 
@@ -26,13 +35,11 @@ WINDOW_FACT_CATEGORIES = frozenset({"webview2_popup", "dialog", "app_window", "u
 PROCESS_IMAGE_FACT_CATEGORIES = frozenset({"markturbo", "msedgewebview2", "other"})
 TASK_DIALOG_CLASS = "#32770"
 TASK_DIALOG_BUTTON_CLASS = "CCPushButton"
-WM_CLOSE = 0x0010
 GW_OWNER = 4
 # `GetClassNameW`'s documented maximum class name, and a capacity above every
 # executable path's length.
 WINDOW_CLASS_CAPACITY = 256
 PROCESS_IMAGE_CAPACITY = 32768
-SW_RESTORE = 9
 VK_CONTROL = 0x11
 VK_MENU = 0x12
 VK_A = 0x41
@@ -50,8 +57,6 @@ INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
-PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-PROCESS_TERMINATE = 0x0001
 TOKEN_QUERY = 0x0008
 TOKEN_INTEGRITY_LEVEL = 25
 DESKTOP_READOBJECTS = 0x0001
@@ -155,41 +160,16 @@ def process_image_category(process_image: str | None) -> str:
 
 class Win32(ProcessApi):
     def __init__(self) -> None:
-        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self.ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
-        self.wtsapi32 = ctypes.WinDLL("wtsapi32", use_last_error=True)
-        self.advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        self.kernel32 = load_dll("kernel32")
+        self.user32 = load_dll("user32")
+        self.ntdll = load_dll("ntdll")
+        self.wtsapi32 = load_dll("wtsapi32")
+        self.advapi32 = load_dll("advapi32")
         self._declare()
 
     def _declare(self) -> None:
-        self.kernel32.GetCurrentProcess.restype = wt.HANDLE
-        self.kernel32.GetCurrentThreadId.restype = wt.DWORD
-        self.kernel32.ProcessIdToSessionId.argtypes = [wt.DWORD, ctypes.POINTER(wt.DWORD)]
-        self.kernel32.ProcessIdToSessionId.restype = wt.BOOL
-        self.kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-        self.kernel32.OpenProcess.restype = wt.HANDLE
-        self.kernel32.QueryFullProcessImageNameW.argtypes = [
-            wt.HANDLE,
-            wt.DWORD,
-            wt.LPWSTR,
-            ctypes.POINTER(wt.DWORD),
-        ]
-        self.kernel32.QueryFullProcessImageNameW.restype = wt.BOOL
-        self.kernel32.CloseHandle.argtypes = [wt.HANDLE]
-        self.kernel32.CloseHandle.restype = wt.BOOL
-        self.kernel32.WTSGetActiveConsoleSessionId.restype = wt.DWORD
-        self.kernel32.IsWow64Process2.argtypes = [
-            wt.HANDLE,
-            ctypes.POINTER(wt.WORD),
-            ctypes.POINTER(wt.WORD),
-        ]
-        self.kernel32.IsWow64Process2.restype = wt.BOOL
-        self.kernel32.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
-        self.kernel32.TerminateProcess.restype = wt.BOOL
+        declare_kernel32_core(self.kernel32)
         self._declare_job_api()
-        self.kernel32.SetThreadExecutionState.argtypes = [wt.DWORD]
-        self.kernel32.SetThreadExecutionState.restype = wt.DWORD
 
         self.ntdll.RtlGetVersion.argtypes = [wt.LPVOID]
         self.ntdll.RtlGetVersion.restype = wt.LONG
@@ -235,8 +215,7 @@ class Win32(ProcessApi):
         self.user32.SwitchDesktop.restype = wt.BOOL
         self.user32.CloseDesktop.argtypes = [wt.HANDLE]
         self.user32.CloseDesktop.restype = wt.BOOL
-        self.user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
-        self.user32.ShowWindow.restype = wt.BOOL
+        declare_user32_window_core(self.user32)
         self.user32.IsIconic.argtypes = [wt.HWND]
         self.user32.IsIconic.restype = wt.BOOL
         self.user32.SetForegroundWindow.argtypes = [wt.HWND]
@@ -257,14 +236,6 @@ class Win32(ProcessApi):
         self.user32.EnumWindows.restype = wt.BOOL
         self.user32.GetWindow.argtypes = [wt.HWND, wt.UINT]
         self.user32.GetWindow.restype = wt.HWND
-        self.user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
-        self.user32.GetWindowThreadProcessId.restype = wt.DWORD
-        self.user32.IsWindowVisible.argtypes = [wt.HWND]
-        self.user32.IsWindowVisible.restype = wt.BOOL
-        self.user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-        self.user32.GetClassNameW.restype = ctypes.c_int
-        self.user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-        self.user32.PostMessageW.restype = wt.BOOL
         self.user32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
         self.user32.SendInput.restype = wt.UINT
 
