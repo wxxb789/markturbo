@@ -57,7 +57,7 @@ release-profile app suite no longer run per PR:
 combined `check ci` on `ubuntu-24.04`, the workspace suites under
 `cargo nextest` and
 `cargo nextest run --locked --cargo-profile release -p mt-app --lib --test
-suite` on `macos-15` and `windows-2022`, as a non-blocking safety net
+suite` on `macos-15` and `windows-2025`, as a non-blocking safety net
 rather than a PR gate. `suite` links every `crates/mt-app/tests/*.rs`
 file into one binary, because every test binary links the whole app; plain
 `cargo test` builds it as the crate's one test target (`autotests = false`
@@ -253,7 +253,7 @@ that passes these checks is public.
 ## On-demand acceptance executable
 
 `.github/workflows/acceptance-exe.yml` builds the raw Cargo release-profile
-`markturbo.exe` on a `windows-2022` runner for native acceptance without
+`markturbo.exe` on a `windows-2025` runner for native acceptance without
 publishing anything: it creates no release, tag or asset, and uploads only the
 executable and its `SHA256SUMS.txt` as a workflow artifact. The artifact is for
 acceptance of reviewed commits only; the run rejects `refs/pull/*` refs.

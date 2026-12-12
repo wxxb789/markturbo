@@ -67,7 +67,7 @@ runs the Rust checks that its draft pushes skipped.
 | mt-core tests (Linux) | code changes, not a draft | `cargo test --profile ci -p mt-core --features model-transport,test-support --locked` |
 | mt-app tests (Linux) | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite` |
 | macOS arm64 compatibility | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci --no-fail-fast -p mt-core --features model-transport,test-support`, `cargo build --release --locked -p mt-app --bin markturbo`, then `lipo -archs target/release/markturbo` must list arm64 |
-| release-tests (windows-2022) | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci -p mt-core --features model-transport,test-support` and `cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite` |
+| release-tests (windows-2025) | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci -p mt-core --features model-transport,test-support` and `cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite` |
 
 The app suites run under `cargo nextest`, which gives every test its own
 process and runs them in parallel. The environment-variable tests do not depend
@@ -111,7 +111,7 @@ still run only in the nightly. The combinations that used to repeat on every
 platform run once a day in `.github/workflows/nightly.yml` (`check ci` on
 `ubuntu-24.04`, the workspace suites under `cargo nextest` and
 `cargo nextest run --locked --cargo-profile release -p mt-app --lib --test
-suite` on `macos-15` and `windows-2022`);
+suite` on `macos-15` and `windows-2025`);
 the scheduled run is a non-blocking safety net and never gates a merge. It is
 also the only writer of the rust-cache entries the pull-request jobs restore, so
 per-PR jobs restore from the default branch instead of each paying a cache save.

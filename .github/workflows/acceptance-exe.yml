@@ -8,6 +8,10 @@ on:
         required: false
         type: string
 
+concurrency:
+  group: acceptance-exe-${{ inputs.ref || github.sha }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -15,7 +19,7 @@ cache-mode: none
 
 jobs:
   build:
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 180
     defaults:
       run:
@@ -77,7 +81,7 @@ jobs:
 
           "short=$short" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
 
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: markturbo-exe-${{ steps.hash.outputs.short }}
           if-no-files-found: error

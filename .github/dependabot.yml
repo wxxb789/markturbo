@@ -1,0 +1,18 @@
+# Weekly update proposals for the actions these workflows pin.
+#
+# Every external action is pinned to a full 40-character commit SHA with a
+# `# vX.Y.Z` comment; Dependabot updates both together, and one grouped pull
+# request keeps a routine week to a single review. The Rust toolchain, nsh,
+# Inno Setup and gitleaks pins move by hand because each bump carries its own
+# compatibility or provenance review. Every proposal still has to pass the
+# pull-request gate like any other change.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
