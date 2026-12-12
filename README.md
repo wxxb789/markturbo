@@ -279,7 +279,7 @@ it to stable, as in `cargo-release`.
 
 The **Release** workflow also runs for an existing tag or a pushed `v*` tag. It
 checks that the tag is on the default branch and that versions agree, runs
-`check fast`, which includes the formatting check, on windows-2022 (tests and
+`check fast`, which includes the formatting check, on windows-2025 (tests and
 Clippy gate pull requests instead), packages and verifies the installer,
 smoke-tests install and uninstall, and publishes the release with no manual
 step.
@@ -495,7 +495,7 @@ uv run --locked --project .harness .harness/mt.py check ci     # + Clippy and wo
 
 Every PR runs the fast preflight, which owns the formatting check. The Rust
 jobs run only on non-draft PRs whose diff touches code: Linux Clippy, mt-core
-and mt-app tests; mt-app and mt-core tests on windows-2022; a macOS arm64
+and mt-app tests; mt-app and mt-core tests on windows-2025; a macOS arm64
 release build. Tests use
 the optimized `ci` profile; `check full` keeps the production release profile.
 Test totals are not documented: the command output is the evidence.
