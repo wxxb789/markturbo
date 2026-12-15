@@ -50,6 +50,9 @@ pub struct EditHistory {
     clean: Option<u64>,
     /// The next serial to give a new step.
     next_serial: u64,
+    /// A save snapshot sealed the current step: the next edit starts a new
+    /// step instead of growing it, so the snapshot serial stays distinct.
+    sealed: bool,
     /// The bytes the stored steps hold.
     bytes: usize,
     max_steps: usize,
@@ -74,6 +77,7 @@ impl EditHistory {
             base_serial: 0,
             clean: Some(0),
             next_serial: 0,
+            sealed: false,
             bytes: 0,
             max_steps: max_steps.max(1),
             max_bytes: max_bytes.max(1),
@@ -86,7 +90,7 @@ impl EditHistory {
         if before == after {
             return false;
         }
-        self.redo.clear();
+        self.clear_redo();
         let (start, removed, inserted) = diff_span(before, after);
         if self.coalesce(start, removed, inserted) {
             return true;
@@ -102,7 +106,7 @@ impl EditHistory {
         if before == after {
             return false;
         }
-        self.redo.clear();
+        self.clear_redo();
         let (start, removed, inserted) = diff_span(before, after);
         self.push_step(Some(change_id), start, removed, inserted);
         true
@@ -111,19 +115,27 @@ impl EditHistory {
     /// Follow a Revision revert of change `change_id` from `before` to
     /// `after`: remove the step its accept wrote and rebase the edits made
     /// since, so walking the tab's history can never replay the reverted
-    /// change. Returns whether an accept step was removed.
+    /// change. When the accept step was already evicted, the revert becomes
+    /// its own step: the position moves past the clean mark and undo/redo
+    /// still walk the buffer. Returns whether the history changed.
     pub fn revert_revision(&mut self, change_id: u32, before: &str, after: &str) -> bool {
         if before == after {
             return false;
         }
-        self.redo.clear();
+        self.clear_redo();
         let (start, old_end, new_end) = span_between(before, after);
         let Some(index) = self
             .steps
             .iter()
             .rposition(|step| step.revision == Some(change_id))
         else {
-            return false;
+            // The accept fell outside the bounds. Record the transition as
+            // the revert's own step so a saved buffer is dirty again and
+            // undo/redo remain aligned with the live text.
+            let (start, removed, inserted) = diff_span(before, after);
+            self.push_step(Some(change_id), start, removed, inserted);
+            self.sealed = true;
+            return true;
         };
         let newer = self.steps.split_off(index + 1);
         let Some(removed) = self.steps.pop_back() else {
@@ -135,22 +147,52 @@ impl EditHistory {
         if self.clean.is_some_and(|serial| serial >= removed.serial) {
             self.clean = None;
         }
-        for step in newer {
+        // The revert's range is in the final buffer; each newer step's
+        // offsets are in the text it was recorded against. Walk the range
+        // back through those steps, judge each edit where it was written,
+        // and shift only the edits entirely after the reverted span.
+        let delta = new_end as isize - old_end as isize;
+        let mut range = (start, old_end);
+        let mut text_len = before.len();
+        let mut decisions = Vec::with_capacity(newer.len());
+        let mut dropped = 0usize;
+        for step in newer.iter().rev() {
             let end = step.start + step.inserted.len();
-            if end <= start {
-                self.steps.push_back(step);
-            } else if step.start >= old_end {
-                let mut step = step;
-                step.start = step.start - old_end + new_end;
-                self.steps.push_back(step);
+            let touched = if range.1 > range.0 {
+                step.start < range.1 && end > range.0
             } else {
+                (step.start <= range.0 && range.0 < end) || (range.0 == text_len && end == text_len)
+            };
+            let after = !touched && step.start >= range.1;
+            if touched {
+                dropped += step.stored_bytes();
+            }
+            decisions.push((touched, after));
+            range = map_span_back(step, range);
+            text_len = text_len - step.inserted.len() + step.removed.len();
+        }
+        decisions.reverse();
+        self.bytes = self.bytes.saturating_sub(dropped);
+        for (mut step, (touched, after)) in newer.into_iter().zip(decisions) {
+            if touched {
                 // The revert replaced bytes this edit covered: it can no
                 // longer be taken back, and keeping it would point at text
                 // that is gone.
-                self.bytes = self.bytes.saturating_sub(step.stored_bytes());
+                continue;
             }
+            if after {
+                step.start = (step.start as isize + delta) as usize;
+            }
+            self.steps.push_back(step);
         }
+        self.sealed = true;
         true
+    }
+
+    fn clear_redo(&mut self) {
+        let dropped = self.redo.iter().map(Step::stored_bytes).sum::<usize>();
+        self.bytes = self.bytes.saturating_sub(dropped);
+        self.redo.clear();
     }
 
     fn push_step(&mut self, revision: Option<u32>, start: usize, removed: &str, inserted: &str) {
@@ -165,11 +207,12 @@ impl EditHistory {
         };
         self.bytes += step.stored_bytes();
         self.steps.push_back(step);
+        self.sealed = false;
         self.evict();
     }
 
     fn coalesce(&mut self, start: usize, removed: &str, inserted: &str) -> bool {
-        if !removed.is_empty() || inserted.is_empty() {
+        if self.sealed || !removed.is_empty() || inserted.is_empty() {
             return false;
         }
         let Some(last) = self.steps.back_mut() else {
@@ -237,6 +280,14 @@ impl EditHistory {
         self.position_serial()
     }
 
+    /// Seal the current position and return it: a save snapshot's later
+    /// keystroke starts a new step, so the snapshot serial can never absorb
+    /// text that was not written.
+    pub fn snapshot_position(&mut self) -> u64 {
+        self.sealed = true;
+        self.position_serial()
+    }
+
     /// Forget every step and mark the current (empty) position as the file's:
     /// what adopting a disk version leaves, so undo cannot resurrect bytes the
     /// reload replaced.
@@ -244,6 +295,7 @@ impl EditHistory {
         self.steps.clear();
         self.redo.clear();
         self.bytes = 0;
+        self.sealed = false;
         self.clean = Some(self.position_serial());
     }
 
@@ -253,6 +305,7 @@ impl EditHistory {
         self.steps.clear();
         self.redo.clear();
         self.bytes = 0;
+        self.sealed = false;
         self.clean = None;
     }
 
@@ -353,6 +406,25 @@ fn span_between(old: &str, new: &str) -> (usize, usize, usize) {
     let old_end = old.len() - suffix;
     let new_end = new.len() - suffix;
     (start, old_end, new_end)
+}
+
+/// Map a byte range from the text `step` produced back to the text it was
+/// recorded from: a boundary after its inserted bytes moves back by the
+/// length difference, one inside them lands in the removed span.
+fn map_span_back(step: &Step, range: (usize, usize)) -> (usize, usize) {
+    let start = step.start;
+    let inserted_end = start + step.inserted.len();
+    let delta = step.removed.len() as isize - step.inserted.len() as isize;
+    let map = |at: usize| {
+        if at <= start {
+            at
+        } else if at >= inserted_end {
+            (at as isize + delta) as usize
+        } else {
+            start + (at - start).min(step.removed.len())
+        }
+    };
+    (map(range.0), map(range.1))
 }
 
 #[cfg(test)]
@@ -591,5 +663,83 @@ mod tests {
         assert!(history.revert_revision(3, "compiles, but\n", "compiles but\n"));
         assert_eq!(history.undo_len(), 0);
         assert!(history.undo("compiles but\n").is_none());
+    }
+
+    #[test]
+    fn a_save_snapshot_seals_the_step_against_later_typing() {
+        let mut history = EditHistory::new();
+        history.record("", "a");
+        let saved = history.snapshot_position();
+        history.record("a", "ab");
+        history.mark_clean_at(saved);
+        assert!(
+            !history.is_clean(),
+            "a character typed after the snapshot joined the saved step"
+        );
+        let back = history.undo("ab").expect("undo the later character");
+        assert_eq!(back.text, "a");
+        assert!(history.is_clean(), "the saved text is back");
+    }
+
+    #[test]
+    fn a_revert_after_the_accept_was_evicted_is_its_own_step() {
+        let mut history = EditHistory::with_limits(2, 1024);
+        history.record_revision(7, "zz", "AIzz");
+        history.record("AIzz", "AIzz\n");
+        history.record("AIzz\n", "AIzz\nx\n");
+        assert_eq!(history.undo_len(), 2, "the accept step is evicted");
+        history.mark_clean();
+
+        let reverted = "zz\nx\n";
+        assert!(history.revert_revision(7, "AIzz\nx\n", reverted));
+        assert!(
+            !history.is_clean(),
+            "a revert with no accept step left the saved text clean"
+        );
+        let back = history.undo(reverted).expect("undo the revert");
+        assert_eq!(back.text, "AIzz\nx\n");
+        assert!(history.is_clean(), "undo returned to the saved text");
+        let forward = history.redo(&back.text).expect("redo the revert");
+        assert_eq!(forward.text, reverted);
+        assert!(!history.is_clean());
+    }
+
+    #[test]
+    fn a_revert_rebases_each_edit_in_its_own_coordinates() {
+        let mut history = EditHistory::new();
+        history.record_revision(7, "zz", "AIzz");
+        history.record("AIzz", "AIzzfoo");
+        history.record("AIzzfoo", "barAIzzfoo");
+        assert!(history.revert_revision(7, "barAIzzfoo", "barzzfoo"));
+
+        let back = history.undo("barzzfoo").expect("undo the prepend");
+        assert_eq!(back.text, "zzfoo");
+        let back = history.undo(&back.text).expect("undo the append");
+        assert_eq!(back.text, "zz");
+    }
+
+    #[test]
+    fn abandoned_redo_entries_leave_the_byte_budget() {
+        let mut history = EditHistory::with_limits(10, 6);
+        history.record("", "aa");
+        history.record("aa", "aabb");
+        assert!(history.undo("aabb").is_some());
+        history.record("aa", "aacc");
+        assert!(history.undo("aacc").is_some());
+        history.record("aa", "aadd");
+
+        assert_eq!(
+            history.undo_len(),
+            2,
+            "the abandoned redo entries inflated the byte budget"
+        );
+        let stored = history
+            .steps
+            .iter()
+            .chain(history.redo.iter())
+            .map(Step::stored_bytes)
+            .sum::<usize>();
+        assert_eq!(history.bytes, stored);
+        assert_eq!(history.bytes, 4, "two live two-byte insertions");
     }
 }

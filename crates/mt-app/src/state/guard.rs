@@ -434,7 +434,7 @@ impl AppState {
         let text = tab.text.get().to_string();
         let loaded = tab.loaded.borrow().clone();
         let saved_revision = tab.revision.get_untracked();
-        let saved_position = self.history_position(tab.id);
+        let saved_position = self.snapshot_history_position(tab.id);
         let state = self.clone();
         self.spawn_task(async move {
             match io::save_with(&loaded, &text, &authorization) {
@@ -716,7 +716,7 @@ impl AppState {
         let text = tab.text.get().to_string();
         let loaded = tab.loaded.borrow().clone();
         let saved_revision = tab.revision.get_untracked();
-        let saved_position = self.history_position(tab.id);
+        let saved_position = self.snapshot_history_position(tab.id);
         let state = self.clone();
         self.spawn_task(async move {
             match io::save_with(&loaded, &text, &authorization) {

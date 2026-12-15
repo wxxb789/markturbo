@@ -300,7 +300,7 @@ fn AsyncSaveRaceProbe() -> impl IntoElement {
     let (_directory, _path, tab) = file_tab(&state, "race.md", "one\n");
     state.write_model_text(&tab, "one\ntwo\n".to_owned());
     let saved_revision = tab.revision.get_untracked();
-    let saved_position = state.history_position(tab.id);
+    let saved_position = state.snapshot_history_position(tab.id);
 
     // The asynchronous save already holds "one\ntwo\n"; the user types on.
     state.write_model_text(&tab, "one\ntwo\nthree\n".to_owned());
@@ -324,7 +324,7 @@ fn AsyncSaveRaceProbe() -> impl IntoElement {
             ("undo to the saved position clears dirty", !tab.dirty.get()),
             (
                 "the saved position is the clean mark",
-                state.history_position(tab.id) == saved_position,
+                state.snapshot_history_position(tab.id) == saved_position,
             ),
         ],
     );

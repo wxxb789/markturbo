@@ -33,11 +33,13 @@ impl AppState {
         });
     }
 
-    /// The tab's current history position, the snapshot an asynchronous save
-    /// captures before it spawns.
-    pub(crate) fn history_position(&self, tab_id: u64) -> u64 {
-        self.with_tab_session(tab_id, |session| {
-            session.map_or(0, |session| session.undo.borrow().serial())
+    /// Seal the tab's current history position and return it: an
+    /// asynchronous save captures this snapshot, so a keystroke arriving
+    /// while it is in flight starts a new step with a distinct serial
+    /// instead of growing the saved step.
+    pub(crate) fn snapshot_history_position(&self, tab_id: u64) -> u64 {
+        self.update_tab_session(tab_id, |session| {
+            session.undo.borrow_mut().snapshot_position()
         })
     }
 
