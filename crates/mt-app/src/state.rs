@@ -26,8 +26,9 @@ use mt_core::{
             CODEX_PROFILE_ID, ContextInput, ProjectTrust, ResolvedContext, SelectedContext, resolve,
         },
         instruction::{self, Instruction},
+        inventory::{self, Artifact},
         package::{ReviewRequestBuildRequest, ReviewTarget, build_review_request},
-        skill::{self, Discovery, Skill},
+        skill::{self, Discovery, DiscoveryCache, Skill},
     },
     credentials::{CredentialVault, ResolvedCredential},
     document::io::{
@@ -73,6 +74,7 @@ use nsh_core::{
 
 use crate::{companion::Companion, ui::motion};
 
+mod artifacts;
 mod context;
 mod copy;
 pub(crate) mod disk;
@@ -85,6 +87,7 @@ mod guard_types;
 mod layer;
 mod manifest;
 mod notices;
+mod reading;
 mod recovery;
 mod request;
 mod review;
@@ -200,6 +203,14 @@ pub struct AppState {
     pub(crate) context_request: RequestSlot<()>,
     pub harness_skills: Signal<Vec<Skill>>,
     pub harness_instructions: Signal<Vec<Instruction>>,
+    pub artifacts: Signal<Vec<Artifact>>,
+    pub(crate) artifact_request: TicketSlot,
+    artifact_cache: Rc<RefCell<DiscoveryCache>>,
+    artifact_global: Rc<RefCell<artifacts::ArtifactGlobalRoots>>,
+    /// Distraction-free full-screen reading mode.
+    pub fullscreen_reading: Signal<bool>,
+    pub(crate) fullscreen_prior_panes: Rc<RefCell<HashMap<u64, Pane>>>,
+    pub(crate) fullscreen_window: Rc<RefCell<Option<reading::FullscreenWindow>>>,
     pub review_open: Signal<bool>,
     /// The one model request waiting for consent — Review, Revision or
     /// Translation. At most one waits: the card is modal, and the kind is
@@ -439,6 +450,16 @@ impl AppState {
             context_request: RequestSlot::new(),
             harness_skills: signal(Vec::new()),
             harness_instructions: signal(Vec::new()),
+            artifacts: signal(Vec::new()),
+            artifact_request: TicketSlot::new(),
+            artifact_cache: Rc::new(RefCell::new(DiscoveryCache::default())),
+            artifact_global: Rc::new(RefCell::new(artifacts::ArtifactGlobalRoots {
+                roots: None,
+                include: !cfg!(any(test, feature = "test-vault")),
+            })),
+            fullscreen_reading: signal(false),
+            fullscreen_prior_panes: Rc::new(RefCell::new(HashMap::new())),
+            fullscreen_window: Rc::new(RefCell::new(None)),
             review_open: signal(false),
             pending_consent: signal_with(None, SignalEquals::Never),
             review_view: signal(None),
@@ -497,6 +518,7 @@ impl AppState {
         };
         state.observe_view_stop();
         state.record_first_launch();
+        state.refresh_artifacts();
         state
     }
 
@@ -541,6 +563,9 @@ impl AppState {
         self.set_active_id(id);
         if changed {
             self.load_tab_session(id);
+        }
+        if changed && self.fullscreen_reading.get_untracked() {
+            self.prepare_fullscreen_tab(id);
         }
         if changed && self.context_field_open() {
             self.refresh_context();

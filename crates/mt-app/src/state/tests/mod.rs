@@ -57,6 +57,7 @@ mod guard;
 mod layer;
 mod manifest;
 mod notices;
+mod reading;
 mod recovery;
 mod request;
 mod review;

@@ -125,6 +125,7 @@ impl AppState {
     /// generation lets a cancelled open clear that line only while it is
     /// still the one this request wrote.
     pub(super) fn begin_folder_open(&self) -> FolderOpenRequest {
+        self.invalidate_artifacts();
         let ticket = self.folder_request.begin();
         self.notify_held(SharedString::from(copy::opening_folder(
             self.settings.get().language,
@@ -187,6 +188,7 @@ impl AppState {
                 state.root.set(Some(root.clone()));
                 state.entries.set(entries);
                 state.reset_context();
+                state.refresh_artifacts();
                 if state.context_field_open() {
                     state.refresh_context();
                 }
@@ -205,10 +207,12 @@ impl AppState {
             }
             Ok(Err(error)) => {
                 state.notify_failure(crate::i18n::Key::OpenFolderFailed, &error);
+                state.refresh_artifacts();
                 false
             }
             Err(error) => {
                 state.notify_failure(crate::i18n::Key::OpenFolderFailed, &error);
+                state.refresh_artifacts();
                 false
             }
         }

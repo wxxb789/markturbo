@@ -41,7 +41,7 @@ impl RoomKeys {
 
 /// The room's own keys, one table. None of them is a text input's key, so
 /// they fire from the editor too.
-const ROOM_KEYS: [RoomKey; 9] = [
+const ROOM_KEYS: [RoomKey; 10] = [
     RoomKey {
         key: "mod+o",
         action: |state, _| welcome::choose_folder(state.clone()),
@@ -92,6 +92,9 @@ const ROOM_KEYS: [RoomKey; 9] = [
     RoomKey {
         key: "mod+b",
         action: |state, keys| {
+            if state.fullscreen_reading.get_untracked() {
+                return;
+            }
             let narrow = keys.layout.get_untracked().field_overlays();
             state.toggle_sidebar(narrow);
             let open = if narrow {
@@ -103,6 +106,11 @@ const ROOM_KEYS: [RoomKey; 9] = [
                 state.focus_editor();
             }
         },
+        in_settings: false,
+    },
+    RoomKey {
+        key: "shift+mod+r",
+        action: |state, _| state.toggle_fullscreen_reading(),
         in_settings: false,
     },
 ];

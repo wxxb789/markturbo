@@ -15,6 +15,7 @@ use crate::ui::{document, motion, notices, settings, tokens, tokens::Layout, wel
 
 mod banners;
 mod dock_and_layout;
+mod fullscreen;
 mod modals_and_focus;
 mod picker_focus;
 mod retention;

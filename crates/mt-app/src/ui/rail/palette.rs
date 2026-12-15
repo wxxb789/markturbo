@@ -1,7 +1,11 @@
 //! File and content search command palette (`Ctrl+P` / `Ctrl+Shift+F`).
 
-use std::path::PathBuf;
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
+use mt_core::agent_artifacts::inventory::{Artifact, ArtifactKind};
 use mt_core::settings::Language;
 use nsh_base::input;
 use nsh_core::{Color, prelude::*};
@@ -154,40 +158,87 @@ struct Row {
 
 fn file_rows(state: &AppState, text: &str) -> Vec<Row> {
     let needle = text.trim().to_lowercase();
-    state.root.with(|root| {
-        state.entries.with(|entries| {
-            entries
-                .iter()
-                .filter(|entry| !entry.is_dir)
-                .filter(|entry| {
-                    if needle.is_empty() {
-                        return true;
+    let path_key = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut seen = HashSet::new();
+    let mut rows = Vec::new();
+    for artifact in &state.artifacts.get() {
+        if rows.len() >= MAX_ROWS {
+            break;
+        }
+        let detail = artifact_detail(artifact);
+        let path = artifact.path.to_string_lossy();
+        if !matches_needle(
+            &needle,
+            &[artifact.label.as_str(), path.as_ref(), detail.as_str()],
+        ) {
+            continue;
+        }
+        if !seen.insert(path_key(&artifact.path)) {
+            continue;
+        }
+        rows.push(Row {
+            label: SharedString::from(artifact.label.clone()),
+            detail: SharedString::from(detail),
+            key: format!("artifact:{}", artifact.path.display()),
+            path: artifact.path.clone(),
+        });
+    }
+    if rows.len() < MAX_ROWS {
+        state.root.with(|root| {
+            state.entries.with(|entries| {
+                for entry in entries.iter().filter(|entry| !entry.is_dir) {
+                    if rows.len() >= MAX_ROWS {
+                        break;
                     }
-                    entry.name.to_lowercase().contains(&needle)
-                        || entry
-                            .path
-                            .to_string_lossy()
-                            .to_lowercase()
-                            .contains(&needle)
-                })
-                .take(MAX_ROWS)
-                .map(|entry| {
                     let detail = root
                         .as_ref()
                         .and_then(|root| entry.path.strip_prefix(root).ok())
                         .and_then(|relative| relative.parent())
                         .map(|folder| folder.display().to_string())
                         .unwrap_or_default();
-                    Row {
+                    let path = entry.path.to_string_lossy();
+                    if !matches_needle(
+                        &needle,
+                        &[entry.name.as_str(), path.as_ref(), detail.as_str()],
+                    ) {
+                        continue;
+                    }
+                    if !seen.insert(path_key(&entry.path)) {
+                        continue;
+                    }
+                    rows.push(Row {
                         label: SharedString::from(entry.name.clone()),
                         detail: SharedString::from(detail),
                         key: entry.path.display().to_string(),
                         path: entry.path.clone(),
-                    }
-                })
-                .collect()
-        })
-    })
+                    });
+                }
+            })
+        });
+    }
+    rows
+}
+
+fn matches_needle(needle: &str, values: &[&str]) -> bool {
+    needle.is_empty()
+        || values
+            .iter()
+            .any(|value| value.to_lowercase().contains(needle))
+}
+
+fn artifact_detail(artifact: &Artifact) -> String {
+    let origin = artifact.origin.display_label();
+    match artifact.kind {
+        ArtifactKind::SkillEntry => {
+            format!("SKILL.md \u{b7} {origin} \u{b7} {}", artifact.harness)
+        }
+        ArtifactKind::SkillFile => format!(
+            "{} \u{b7} {origin} \u{b7} {}",
+            artifact.skill_name.as_deref().unwrap_or_default(),
+            artifact.harness
+        ),
+        ArtifactKind::Instruction => format!("{origin} \u{b7} {}", artifact.harness),
+    }
 }
 
 fn search_rows(state: &AppState) -> Vec<Row> {
@@ -217,10 +268,28 @@ pub(super) fn palette_line(
     let notice_text = computed(move || notice(&notice_state, &palette, language, rows));
     // The line belongs to the field: its left edge follows the field's own
     // (the overlay's, below 1040), and it is no wider than the field's
-    // reading measure.
+    // reading measure. In full-screen reading it centres on the reading
+    // measure instead of the hidden sidebar.
+    let fullscreen_state = state.clone();
+    let fullscreen = move || {
+        fullscreen_state.fullscreen_reading.get() && fullscreen_state.active.get().is_some()
+    };
     let left = move || {
         let client = shell::client_width_now();
-        Layout::of(client).field_left_at(client, shell::sidebar_width_now())
+        if fullscreen() {
+            let width = (client - 2.0 * tokens::SPACE_3).clamp(0.0, tokens::READING_MEASURE_W);
+            ((client - width) / 2.0).max(tokens::SPACE_3)
+        } else {
+            Layout::of(client).field_left_at(client, shell::sidebar_width_now())
+        }
+    };
+    let width = move || {
+        let client = shell::client_width_now();
+        if fullscreen() {
+            (client - 2.0 * tokens::SPACE_3).clamp(0.0, tokens::READING_MEASURE_W)
+        } else {
+            (client - left() - tokens::FIELD_RIGHT_INSET).clamp(0.0, tokens::FIELD_READING_MAX_W)
+        }
     };
     view()
         .test_id("palette")
@@ -243,12 +312,7 @@ pub(super) fn palette_line(
                 .absolute()
                 .top(px(SPACE_3))
                 .left(move || px(left()))
-                .w(move || {
-                    px(
-                        (shell::client_width_now() - left() - tokens::FIELD_RIGHT_INSET)
-                            .clamp(0.0, tokens::FIELD_READING_MAX_W),
-                    )
-                })
+                .w(move || px(width()))
                 .flex_col()
                 .bg(move || tokens::palette().room)
                 .child(palette_input(state.clone(), language, palette))
@@ -407,7 +471,10 @@ fn notice(
     language: Language,
     rows: Memo<Vec<Row>>,
 ) -> Option<SharedString> {
-    if state.root.with(Option::is_none) && state.tabs.with(Vec::is_empty) {
+    if state.root.with(Option::is_none)
+        && state.tabs.with(Vec::is_empty)
+        && state.artifacts.with(Vec::is_empty)
+    {
         return Some(SharedString::from(s(S::NoFolder, language)));
     }
     match palette.mode.get() {

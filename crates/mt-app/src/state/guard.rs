@@ -493,6 +493,9 @@ impl AppState {
                 Some(id) => self.set_active(id),
                 None => {
                     self.clear_active();
+                    if self.fullscreen_reading_untracked() {
+                        self.exit_fullscreen_reading();
+                    }
                     self.clear_shown_review_result();
                     self.show_revision_session(&RevisionSession::default());
                     self.reset_context();

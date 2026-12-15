@@ -12,7 +12,7 @@ use nsh_core::{AccessibilityState, Color, prelude::*};
 use crate::{
     state::{AppState, Entry, Tab},
     ui::{
-        motion, prims,
+        artifacts, motion, prims,
         tokens::{
             self, FONT_UI, HAIRLINE, RAIL_DOT, RAIL_W, SIDEBAR_CAPTION, SIDEBAR_MARK_W,
             SIDEBAR_ROW_H, SIDEBAR_W, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TYPE_UI, TYPE_UI_LINE,
@@ -91,6 +91,7 @@ pub(super) fn panel(
                         .gap(px(SPACE_3))
                         .child(tab_group(&ctx, groups, TabGroup::Outside))
                         .child(tab_group(&ctx, groups, TabGroup::Unlisted))
+                        .child(artifacts::sidebar_section(ctx.state.clone(), ctx.language))
                         .child(tree(ctx, collapsed)),
                 ),
         )

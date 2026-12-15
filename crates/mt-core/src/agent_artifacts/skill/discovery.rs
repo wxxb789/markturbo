@@ -77,7 +77,7 @@ impl Discovery {
 /// directory visited by the previous walk still has the same direct entries
 /// and filesystem stamp, and every discovered entry document still has the
 /// same filesystem stamp.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct DiscoveryCache {
     pub(super) global_roots: BTreeMap<PathBuf, CachedRoot>,
     #[cfg(test)]
@@ -306,7 +306,7 @@ pub(super) fn discover_uncached(
     finish_discovery(found, include_internal)
 }
 
-pub(super) fn discover_from_roots(
+pub(crate) fn discover_from_roots(
     workspace_roots: &[PathBuf],
     global_roots: &[PathBuf],
     include_internal: bool,

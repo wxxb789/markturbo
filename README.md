@@ -192,7 +192,10 @@ There are no screenshots of the current UI in the repository.
   creating a file first. The sidebar lists the workspace tree and open files
   outside it (plus any open file the tree does not list yet); open files appear
   as ticks when the sidebar is collapsed. Find files with `Ctrl+P` and search
-  contents with `Ctrl+Shift+F`.
+  contents with `Ctrl+Shift+F`. The sidebar's instruction/skill section and the
+  `Ctrl+P` switcher list project-level and user-level instructions and skills
+  with `Project` / `User` origin and harness labels; expand a skill to open its
+  `SKILL.md` supporting references, scripts and assets.
 - Drop supported documents on the window to open each in a normal tab (the
   last one ends up active); dropping a folder opens it as the workspace, and a
   drop of files the app cannot open reports how many were skipped, never their
@@ -201,6 +204,12 @@ There are no screenshots of the current UI in the repository.
 - Click the titlebar's view button or press `Ctrl+E` to cycle **Edit → Split
   → Preview**. The ⚙ menu's **Compatibility preview** toggle uses the WebView
   for Preview and Split without adding another step to the cycle.
+- Toggle distraction-free full-screen reading with `Ctrl+Shift+R` (⇧⌘R) or
+  **⚙ → Full-screen reading**. The title row and sidebar hide, the rendered
+  Preview takes the full viewport in a centered reading measure, and exiting
+  (the shortcut, `Escape`, or the quiet **Exit** control) restores the prior
+  Edit/Split/Preview pane, sidebar state and editor caret, selection, scroll
+  and undo history.
 - Render Mermaid, D2, PlantUML, and LaTeX math from document source.
 - Show the Effective Agent Context chain for the active file and the
   workspace's Skills, and include selected sources in Review.
@@ -317,8 +326,8 @@ mt-core (headless, no UI framework)
          │
 mt-app (nsh desktop shell)
     app + state + web + i18n + assets + app_paths + logging
-    ui/  shell, titlebar, rail, welcome, document, preview, review, glow,
-         revision, consent, context, notices, settings,
+    ui/  shell, titlebar, rail, artifacts, reading, welcome, document, preview,
+         review, glow, revision, consent, context, notices, settings,
          tokens, fonts, prims, motion
 ```
 
@@ -468,9 +477,10 @@ link-open check is
 | Anywhere | mod+`Shift+S` | Save As |
 | Anywhere | mod+`P` / mod+`Shift+F` | Find a file / search files |
 | Anywhere | mod+`B` | Toggle the sidebar |
+| Anywhere | mod+`Shift+R` | Toggle distraction-free full-screen reading |
 | Document | mod+`E` | Cycle Edit → Split → Preview |
 | Anywhere | mod+`W` | Close the tab |
-| Anywhere | `Esc` | Close a menu, palette, or sidebar overlay |
+| Anywhere | `Esc` | Close a menu, palette, or sidebar overlay; otherwise exit full-screen reading |
 | Review result | `J` / `K` | Next / previous finding |
 | Review | `Esc` | Cancel a running review, or close |
 | Send card | hold `Ctrl+Enter` / `Esc` | Send / cancel |

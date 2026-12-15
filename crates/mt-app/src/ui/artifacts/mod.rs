@@ -1,0 +1,9 @@
+//! Instruction and skill artifact surfaces: the sidebar section and the
+//! command palette's quick switcher rows.
+
+mod copy;
+mod sidebar;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use sidebar::sidebar_section;

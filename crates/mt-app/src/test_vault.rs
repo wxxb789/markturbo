@@ -577,3 +577,83 @@ pub(crate) fn wait_for_read(path: &Path) {
         }
     }
 }
+
+static ARTIFACT_GATES: LazyLock<Mutex<Vec<PathGate>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Hold artifact discovery for `path` until `release` exists. Separate from
+/// [`gate_reads`] so artifact scans never consume a folder-open or search gate.
+pub fn gate_artifact_scan(path: impl Into<PathBuf>, release: impl Into<PathBuf>) {
+    ARTIFACT_GATES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(PathGate {
+            path: path.into(),
+            releases: vec![release.into()],
+            next: 0,
+            completed: 0,
+        });
+}
+
+/// How many artifact scans of `path` reached their gate.
+pub fn artifact_gate_started(path: &Path) -> usize {
+    ARTIFACT_GATES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .find(|gate| same_path(&gate.path, path))
+        .map_or(0, |gate| gate.next)
+}
+
+/// How many artifact scans of `path` passed their gate.
+pub fn artifact_gate_completed(path: &Path) -> usize {
+    ARTIFACT_GATES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .find(|gate| same_path(&gate.path, path))
+        .map_or(0, |gate| gate.completed)
+}
+
+pub(crate) fn wait_for_artifact_scan(path: &Path) {
+    let release = {
+        let mut gates = ARTIFACT_GATES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(gate) = gates.iter_mut().find(|gate| same_path(&gate.path, path)) else {
+            return;
+        };
+        let release = gate.releases.last().cloned();
+        gate.next += 1;
+        release
+    };
+    if let Some(release) = release {
+        while !release.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut gates = ARTIFACT_GATES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(gate) = gates.iter_mut().find(|gate| same_path(&gate.path, path)) {
+            gate.completed += 1;
+        }
+    }
+}
+
+static DROPPED_ARTIFACT_SCANS: LazyLock<Mutex<Vec<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Whether a superseded artifact scan for `path` returned and wrote nothing.
+pub fn artifact_scan_dropped(path: &Path) -> bool {
+    DROPPED_ARTIFACT_SCANS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .any(|seen| same_path(seen, path))
+}
+
+pub(crate) fn note_artifact_scan_dropped(path: &Path) {
+    DROPPED_ARTIFACT_SCANS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(path.to_path_buf());
+}
