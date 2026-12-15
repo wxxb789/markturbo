@@ -323,9 +323,13 @@ closing Settings and crossing the breakpoints, as the tests above prove.
 Observed in the same Headless fixture: switching tabs changed the editor's
 node, the typed text stayed (the app owns it), and one `mod+z` left that text in
 place — the undo history did not cross.
-Keeping every open tab mounted would need one editor and native input per tab
-and a hand-off of the single `attach_source_editor` owner, which this lane did
-not take on; the limit is recorded here rather than claimed as preserved.
+
+**Superseded by Goal 27 (2026-12-16):** the tab owns its own bounded edit
+history (`mt_core::editing::EditHistory`, `state/undo.rs`), and
+`Mod+Z`/`Shift+Mod+Z`/`Mod+Y` walk it while the source editor has the focus,
+so a tab switch no longer loses undo or redo. The caret and scroll offset are
+still the mounted editor's, which the Goal 27 proofs record as the remaining
+per-switch cost; the undo limit above no longer holds.
 
 **Language switch inside Settings: closed 2026-12-09.** The window root
 (`shell_root`, `ui/shell.rs`) mounts once. The language is a memo over

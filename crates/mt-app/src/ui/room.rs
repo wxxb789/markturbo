@@ -3,7 +3,10 @@
 //! Every entry runs only while no consent card is open — the card is modal,
 //! so a shortcut must not act behind it (the keymap still consumes the key).
 
-use nsh_core::prelude::*;
+use nsh_core::{
+    keymap::{OverFocused, When},
+    prelude::*,
+};
 
 use crate::{
     state::{AppState, ClosedLayer},
@@ -126,6 +129,60 @@ pub(super) fn bind_room_keys(state: &AppState, keys: RoomKeys) {
             }
             (entry.action)(&state, &keys);
         });
+    }
+}
+
+/// Undo and redo while the source editor has the keyboard.
+///
+/// `nsh`'s `Editor` binds `Mod+Z` itself and keeps the history inside its
+/// mounted component, so a tab switch would lose it. These bindings are
+/// mounted only while the source editor is focused, and they are the ones
+/// that may come after the focused component's (`OverFocused::Always`), so
+/// `Mod+Z` walks the tab's own `undo_active` history and the
+/// editor's private stack never runs a second undo. A focused native text
+/// input elsewhere keeps its own keys: the bindings drop with the editor's
+/// focus.
+pub(super) fn bind_editor_history(state: &AppState) {
+    let state = state.clone();
+    effect(move || {
+        if !state.source_editor_focused.get() {
+            return;
+        }
+        let undo_state = state.clone();
+        on_key_with("mod+z", editor_history_key(), move |_| {
+            if undo_state.consent_open() || undo_state.settings_open.get_untracked() {
+                return;
+            }
+            // A live Revision decides first; when the ledger refuses (an edit
+            // touched the hunk), the tab's own history takes the key instead of
+            // stranding undo behind a decision it cannot take back.
+            if !undo_state.revision_undo_owns_key() || !undo_state.revision_undo() {
+                undo_state.undo_active();
+            }
+        });
+        let redo_state = state.clone();
+        on_key_with("shift+mod+z", editor_history_key(), move |_| {
+            if !redo_state.consent_open() && !redo_state.settings_open.get_untracked() {
+                redo_state.redo_active();
+            }
+        });
+        let alternative_state = state.clone();
+        on_key_with("mod+y", editor_history_key(), move |_| {
+            if !alternative_state.consent_open() && !alternative_state.settings_open.get_untracked()
+            {
+                alternative_state.redo_active();
+            }
+        });
+    });
+}
+
+/// The options every editor-history binding uses: it fires in a text input
+/// and comes after the focused component's own bindings of its keystroke.
+fn editor_history_key() -> KeyOptions {
+    KeyOptions {
+        when: When::Always,
+        over_focused: OverFocused::Always.into(),
+        ..KeyOptions::default()
     }
 }
 

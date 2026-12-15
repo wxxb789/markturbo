@@ -1,13 +1,14 @@
 //! The tab list and the one per-tab session record the slices share: the
 //! finished Review result and its binding, the field's open state, why a
-//! Review could not be prepared, and the Revision session.
+//! Review could not be prepared, the Revision session, and the tab's own
+//! undo and redo history.
 
 use super::*;
 
-/// Everything one tab's Review and Revision surfaces keep between visits.
-/// One record per tab, written and shown through one pair of helpers and
-/// dropped by one removal, so a closed tab can never leave one of its values
-/// behind.
+/// Everything one tab keeps between visits: its Review and Revision
+/// surfaces, and the edit history the source editor's `Mod+Z` walks. One
+/// record per tab, written and shown through one pair of helpers and dropped
+/// by one removal, so a closed tab can never leave one of its values behind.
 #[derive(Clone, Default)]
 pub(super) struct TabSession {
     /// The tab's finished Review result (`tab_id` is this tab's).
@@ -20,6 +21,9 @@ pub(super) struct TabSession {
     pub(super) unavailable: Option<ReviewUnavailable>,
     /// The tab's Revision session.
     pub(super) revision: RevisionSession,
+    /// The tab's text edits: the history that survives tab switches, view
+    /// tracks and Settings, where the mounted editor's own stack would not.
+    pub(super) undo: Rc<RefCell<EditHistory>>,
 }
 
 impl TabSession {
@@ -31,6 +35,7 @@ impl TabSession {
             && !self.review_open
             && self.unavailable.is_none()
             && self.revision.is_empty()
+            && !self.undo.borrow().has_state()
     }
 }
 

@@ -36,9 +36,9 @@ const RELOAD_SLIP_DIM: f32 = 0.35;
 /// The text stage's source view. The shell keys the slot by tab identity;
 /// changing the view track never replaces the mounted editor, and Settings
 /// covers the stage instead of replacing it, so the active tab keeps its
-/// caret, selection, scroll offset and undo history. A tab switch does replace
-/// the editor (and with it the undo history); that measured limit is recorded
-/// in `docs/goal-21-acceptance.md`.
+/// caret, selection and scroll offset. Undo and redo are the tab's own
+/// history (`state/undo.rs`), not the mounted editor's private stack, so a
+/// tab switch keeps them too.
 pub fn column(state: AppState) -> impl IntoElement {
     let active = state.clone();
     each(
@@ -225,6 +225,8 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
                             if edit_tab.text.get().as_str() == value.as_str() {
                                 return;
                             }
+                            let before = edit_tab.text.get_untracked();
+                            change_state.record_edit(edit_tab.id, &before, value);
                             glide.stop();
                             edit_tab.text.set(value.clone());
                             edit_tab.dirty.set(true);

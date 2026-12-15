@@ -67,4 +67,5 @@ mod selection;
 mod settings;
 mod tabs;
 mod translation;
+mod undo;
 mod workspace;

@@ -75,6 +75,10 @@ fn detects_the_majority_newline_in_mixed_files() {
     assert_eq!(Newline::detect("a\r\nb\r\nc\n"), Newline::Crlf);
     assert_eq!(Newline::detect("a\nb\nc\r\n"), Newline::Lf);
     assert_eq!(Newline::detect("no newlines"), Newline::Lf);
+    // An exact tie has no majority; the convention stays LF.
+    assert_eq!(Newline::detect("a\r\nb\n"), Newline::Lf);
+    assert_eq!(Newline::detect("a\nb\r\n"), Newline::Lf);
+    assert_eq!(Newline::detect("\r\nonly"), Newline::Crlf);
 }
 
 #[test]

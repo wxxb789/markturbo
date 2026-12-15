@@ -53,7 +53,7 @@ pub(super) fn attach_camera(
             return;
         }
         let instant = mounted || !focus.animated;
-        if focus.tab != tab_id || !camera_state.docked_surfaces() {
+        if focus.tab != tab_id || (!camera_state.docked_surfaces() && !focus.from_reading) {
             return;
         }
         let glide = camera_glide.clone();

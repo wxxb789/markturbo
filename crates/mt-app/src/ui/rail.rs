@@ -329,6 +329,22 @@ fn strip(
                                 .child(prims::ink(move || row.get().title).number_of_lines(1)),
                         ),
                 )
+                .child(when(
+                    move || row.get().dirty.get(),
+                    move || {
+                        // A tab with unsaved text carries the same ink dot as
+                        // the title row, at the rail row's own scale.
+                        view()
+                            .test_id("rail-dirty")
+                            .absolute()
+                            .right(px(SIDEBAR_TICK_INSET))
+                            .top(px(SPACE_2))
+                            .w(px(SIDEBAR_TICK_W))
+                            .h(px(SIDEBAR_TICK_W))
+                            .bg(move || tokens::palette().ink)
+                            .into_element()
+                    },
+                ))
             },
         ))
 }

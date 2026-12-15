@@ -1,5 +1,6 @@
-//! Full-screen reading chrome: the quiet exit control over the reading
-//! surface. All layout hiding is driven by `AppState::fullscreen_reading`.
+//! Full-screen reading chrome: the quiet controls over the reading surface
+//! that hand the document to the editor or close the reading view. All layout
+//! hiding is driven by `AppState::fullscreen_reading`.
 
 use std::cell::Cell;
 
@@ -14,7 +15,51 @@ use crate::{
     },
 };
 
+/// What one reading-chrome control asks for.
+#[derive(Clone, Copy)]
+enum ReadingAction {
+    Edit,
+    Exit,
+}
+
+impl ReadingAction {
+    fn test_id(self) -> &'static str {
+        match self {
+            Self::Edit => "reading-edit",
+            Self::Exit => "reading-exit",
+        }
+    }
+
+    fn labels(self, language: Language) -> (&'static str, &'static str) {
+        match (self, language) {
+            (Self::Edit, Language::English) => ("Edit this document", "Edit"),
+            (Self::Edit, Language::Chinese) => ("编辑此文档", "编辑"),
+            (Self::Exit, Language::English) => ("Exit full-screen reading", "Exit"),
+            (Self::Exit, Language::Chinese) => ("退出全屏阅读", "退出"),
+        }
+    }
+}
+
+/// The reading controls: edit in place, or leave reading. The exit control is
+/// the last one, nearest the corner.
 pub(crate) fn exit_control(state: AppState, language: Language) -> impl IntoElement {
+    view()
+        .absolute()
+        .top(px(SPACE_3))
+        .right(px(SPACE_3))
+        .z_index(6)
+        .flex_row()
+        .items_center()
+        .gap(px(SPACE_2))
+        .child(reading_control(
+            state.clone(),
+            language,
+            ReadingAction::Edit,
+        ))
+        .child(reading_control(state, language, ReadingAction::Exit))
+}
+
+fn reading_control(state: AppState, language: Language, action: ReadingAction) -> impl IntoElement {
     let hovered = signal(false);
     let focused = signal(false);
     let opacity = animated_value(0.0);
@@ -33,25 +78,13 @@ pub(crate) fn exit_control(state: AppState, language: Language) -> impl IntoElem
         }
     });
     let duration = prims::press_color_duration();
-    let press_state = state;
-    let label = match language {
-        Language::English => "Exit full-screen reading",
-        Language::Chinese => "退出全屏阅读",
-    };
-    let visible = match language {
-        Language::English => "Exit",
-        Language::Chinese => "退出",
-    };
+    let (label, visible) = action.labels(language);
     prims::press_feedback_with_duration(
         view()
-            .test_id("reading-exit")
+            .test_id(action.test_id())
             .role(AccessibilityRole::Button)
             .focusable(true)
             .optional_label(Some(SharedString::from(label)))
-            .absolute()
-            .top(px(SPACE_3))
-            .right(px(SPACE_3))
-            .z_index(6)
             .cursor_pointer()
             .flex_row()
             .items_center()
@@ -63,8 +96,9 @@ pub(crate) fn exit_control(state: AppState, language: Language) -> impl IntoElem
             .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
             .on_focus(move || focused.set(true))
             .on_blur(move || focused.set(false))
-            .on_press(move |_: &PressEvent| {
-                press_state.exit_fullscreen_reading();
+            .on_press(move |_: &PressEvent| match action {
+                ReadingAction::Edit => state.edit_from_reading(),
+                ReadingAction::Exit => state.exit_fullscreen_reading(),
             })
             .bind_opacity(&opacity),
         duration,

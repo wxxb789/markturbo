@@ -9,6 +9,7 @@ pub mod companion_font;
 pub mod credentials;
 pub mod diagnostic;
 pub mod document;
+pub mod editing;
 mod fs_primitives;
 pub mod hex;
 pub mod model;

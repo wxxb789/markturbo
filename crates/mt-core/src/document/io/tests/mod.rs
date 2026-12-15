@@ -8,6 +8,7 @@ fn write_file(dir: &Path, name: &str, content: &[u8]) -> PathBuf {
     path
 }
 
+mod artifacts;
 mod encoding;
 mod save_as;
 mod save_races;

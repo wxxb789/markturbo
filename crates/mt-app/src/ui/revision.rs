@@ -250,7 +250,9 @@ fn bind_keys(state: &AppState, heat: Heat) {
         let keys = state.clone();
         on_key("k", move |_| keys.revision_move_by(-1));
         let keys = state.clone();
-        on_key("ctrl+z", move |_| keys.revision_undo());
+        on_key("ctrl+z", move |_| {
+            keys.revision_undo();
+        });
     });
 }
 

@@ -22,6 +22,21 @@ impl AppState {
             line,
             animated,
             request,
+            from_reading: false,
+        });
+    }
+
+    /// Level the source editor at the line the reading surface was showing,
+    /// as the hand-off into editing asks: unlike a docked surface's request,
+    /// this one levels the column with no Review, Revision or comparison open.
+    pub(super) fn handoff_document_line(&self, tab_id: u64, line: u32) {
+        let request = self.document_focus.get().request.wrapping_add(1);
+        self.document_focus.set(DocumentFocus {
+            tab: tab_id,
+            line,
+            animated: false,
+            request,
+            from_reading: true,
         });
     }
 

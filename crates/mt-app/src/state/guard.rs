@@ -438,6 +438,7 @@ impl AppState {
             match io::save_with(&loaded, &text, &authorization) {
                 Ok(outcome) => {
                     Self::apply_save_outcome(&tab, &outcome);
+                    state.mark_history_clean(tab.id);
                     tab.dirty.set(false);
                     tab.conflict.set(false);
                     tab.disk_missing.set(false);
@@ -481,6 +482,9 @@ impl AppState {
         // The tab is out of the graph: its ticket signals go with it, so
         // opening and closing tabs does not accumulate nodes.
         if let Some(tab) = closed {
+            if let Some(timer) = tab.preview_timer.borrow_mut().take() {
+                timer.cancel();
+            }
             tab.tickets_owner.dispose();
         }
         // The closed tab's directories lose their watches when no other tab
@@ -554,6 +558,9 @@ impl AppState {
         // The adopted identity is authoritative: a target an earlier read saw
         // while this tab was dirty is superseded by it.
         *tab.detected_target.borrow_mut() = None;
+        // Undo cannot cross a reload: the adopted version is the tab's
+        // history floor, so an old step can never write over its bytes.
+        self.reset_history(tab.id, true);
         // The retiring comparison must not diff the reloaded buffer.
         batch(|| {
             tab.text.set(SharedString::from(text));
@@ -593,7 +600,11 @@ impl AppState {
         EditorAnchor::capture(editor)
     }
 
-    pub(super) fn write_model_text(&self, tab: &Tab, text: String) {
+    pub(crate) fn write_model_text(&self, tab: &Tab, text: String) {
+        let before = tab.text.get_untracked().to_string();
+        if before != text {
+            self.record_edit(tab.id, &before, &text);
+        }
         tab.text.set(SharedString::from(text));
         tab.dirty.set(true);
         tab.revision.update(|revision| *revision += 1);
@@ -664,6 +675,7 @@ impl AppState {
             match io::save_with(&loaded, &text, &authorization) {
                 Ok(outcome) => {
                     Self::apply_save_outcome(&tab, &outcome);
+                    state.mark_history_clean(tab.id);
                     tab.dirty.set(false);
                     tab.conflict.set(false);
                     tab.disk_missing.set(false);
@@ -825,6 +837,7 @@ impl AppState {
         match saved {
             Ok(outcome) => {
                 Self::apply_save_outcome(&tab, &outcome);
+                self.mark_history_clean(tab.id);
                 tab.dirty.set(false);
                 tab.conflict.set(false);
                 Self::advance_disk_baseline(&tab);
