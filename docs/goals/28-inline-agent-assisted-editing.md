@@ -183,15 +183,21 @@ diagnostic if any gate fails):
             debug stop, or `PROC_THREAD_ATTRIBUTE_JOB_LIST` verified compatible
             with Job assignment), receive the initial
             `CREATE_PROCESS_DEBUG_EVENT`, inspect its OS-supplied `hFile`
-            handle via `GetFileInformationByHandle` (`dwVolumeSerialNumber` +
-            `nFileIndexHigh`/`nFileIndexLow`) against the pre-verified
-            `FILE_SHARE_READ`-only handle, fail closed (`TerminateProcess`) if
-            `hFile` is null or mismatched, and detach cleanly via
+            handle via **`GetFileInformationByHandleEx(FileIdInfo)`** comparing
+            full `FILE_ID_INFO` (`VolumeSerialNumber` + 128-bit `FileId`) on
+            both `hFile` and the pre-verified `FILE_SHARE_READ`-only handle
+            (required for Windows 11 ReFS / Dev Drive 128-bit uniqueness; fail
+            closed on any filesystem that cannot supply `FileIdInfo`), fail
+            closed (`TerminateProcess`) if `hFile` is null, `FileIdInfo` is
+            unavailable, or `FILE_ID_INFO` mismatches, and detach cleanly via
             `DebugActiveProcessStop` **only** after object identity matches;
             **or**
           - **Path 2 (complete frozen namespace proof):** open **every**
             ancestor directory component from the fixed volume root down to
-            the leaf's parent without `FILE_SHARE_DELETE` (verifying zero
+            the leaf's parent with real sharing-checked access (e.g.
+            `FILE_LIST_DIRECTORY` + `FILE_FLAG_BACKUP_SEMANTICS`, **never**
+            metadata-only `0` access, so the OS actually enforces the
+            delete-share lock) without `FILE_SHARE_DELETE` (verifying zero
             reparse points at every component and verifying volume identity)
             while holding the verified leaf open with `FILE_SHARE_READ` only
             (no write/delete share) across `CreateProcessW`
@@ -393,13 +399,15 @@ each item with its exact command and result:
         Win32 verification boundary** (not merely a mocked return value):
         (a) a real reparse-point / path-component refusal, and (b) a real
         **same-path, different-object** test using real files/handles (e.g. a
-        real temp-directory swap / real `GetFileInformationByHandle`
-        `dwVolumeSerialNumber` + `nFileIndexHigh`/`nFileIndexLow` comparison
-        against `CREATE_PROCESS_DEBUG_EVENT.hFile`, or proving the real
-        ancestor directory handles without `FILE_SHARE_DELETE` block
-        ancestor-directory rename/swap across `CreateProcessW`), confirming
-        any object mismatch or unprovable identity is refused via
-        `TerminateProcess` with zero user-code execution;
+        real temp-directory swap / real
+        `GetFileInformationByHandleEx(FileIdInfo)` `FILE_ID_INFO`
+        (`VolumeSerialNumber` + 128-bit `FileId`) comparison against
+        `CREATE_PROCESS_DEBUG_EVENT.hFile`, or proving the real
+        `FILE_LIST_DIRECTORY` ancestor directory handles without
+        `FILE_SHARE_DELETE` block ancestor-directory rename/swap across
+        `CreateProcessW`), confirming any object mismatch or unprovable
+        `FileIdInfo` identity is refused via `TerminateProcess` with zero
+        user-code execution;
       3. **post-verification in-place content mutation refusal:** prove
          Windows `FILE_SHARE_READ`-only handle locking rejects in-place write
          and delete/rename mutations until image load completes, and on Unix

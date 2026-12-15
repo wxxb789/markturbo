@@ -154,11 +154,13 @@ Four outcomes build toward this direction in order, one goal per PR:
        binding (Windows `FILE_SHARE_READ`-only handle +
        `GetFinalPathNameByHandleW` + reparse-point check + OS-provable
        image-object identity via `DEBUG_ONLY_THIS_PROCESS`
-       `CREATE_PROCESS_DEBUG_EVENT.hFile` `GetFileInformationByHandle` file-ID
-       match before `DebugActiveProcessStop`, OR complete frozen namespace
-       handles without `FILE_SHARE_DELETE` from volume root to leaf parent /
-       OS-protected non-user-writable install dir; never path-string equality
-       alone; Unix sealed immutable
+       `CREATE_PROCESS_DEBUG_EVENT.hFile`
+       `GetFileInformationByHandleEx(FileIdInfo)` full 128-bit `FILE_ID_INFO`
+       match before `DebugActiveProcessStop` [failing closed if `FileIdInfo` is
+       unavailable], OR complete frozen namespace handles opened with
+       sharing-checked `FILE_LIST_DIRECTORY` access without `FILE_SHARE_DELETE`
+       from volume root to leaf parent / OS-protected non-user-writable install
+       dir; never path-string equality alone; Unix sealed immutable
        image via
        `memfd_create` seals or fail-closed refusal), isolated empty temp
        `current_dir` and isolated `PI_CODING_AGENT_DIR` / `--agent-dir`,

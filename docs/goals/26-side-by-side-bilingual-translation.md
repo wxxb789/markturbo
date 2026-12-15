@@ -294,10 +294,14 @@ result:
         `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` verified)
         and proves even the pre-truncation peak never exceeds the configured
         cap;
-      - a **no-checkpoint-on-close test** that writes WAL frames, closes the
-        **last** SQLite connection, and asserts no implicit close-time
-        checkpoint/backfill occurred (main `translation-cache.db` size does
-        not grow on close and `-wal` is not implicitly drained past the cap);
+      - a **no-checkpoint-on-close test** (with negative control) that writes
+        WAL frames, closes the **last** SQLite connection, and asserts:
+        (a) main `translation-cache.db` bytes are **byte-identical** before
+        and after closing the last connection (catching equal-size in-place
+        page backfill as well as growth), (b) the committed WAL frames remain
+        present in `translation-cache.db-wal`, and (c) a negative control test
+        omitting `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` (with
+        `PRAGMA wal_autocheckpoint = 0` still set) **fails** that assertion;
       - a **pinned-WAL-reader headroom cap test** starting from a below-cap DB
         where the next insert or LRU `last_used_at` update transaction would
         exceed the cap (or its reserved checkpoint headroom) under an active

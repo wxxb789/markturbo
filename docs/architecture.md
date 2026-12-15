@@ -998,8 +998,10 @@ image load (Windows: `FILE_SHARE_READ`-only handle hash +
 `GetFinalPathNameByHandleW` + reparse-point check + suspended `CreateProcessW`
 Job attach + OS-provable image-object identity—either via
 `DEBUG_ONLY_THIS_PROCESS` inspecting `CREATE_PROCESS_DEBUG_EVENT.hFile` with
-`GetFileInformationByHandle` volume serial + file index before
-`DebugActiveProcessStop`, or complete frozen ancestor directory handles
+`GetFileInformationByHandleEx(FileIdInfo)` comparing full `FILE_ID_INFO`
+(`VolumeSerialNumber` + 128-bit `FileId`, failing closed if `FileIdInfo` is
+unavailable) before `DebugActiveProcessStop`, or complete frozen ancestor
+directory handles opened with sharing-checked `FILE_LIST_DIRECTORY` access
 (volume root to leaf parent without `FILE_SHARE_DELETE` and zero reparse
 points) / an OS-protected non-user-writable install dir, never path-string
 comparison alone, terminating via `TerminateProcess` whenever proof fails;
