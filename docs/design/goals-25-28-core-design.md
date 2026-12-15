@@ -119,9 +119,11 @@ Four outcomes build toward this direction in order, one goal per PR:
        credential resolution so 100% cache-hit opens perform zero credential
        reads and zero network calls. Enforces 64 MiB actual on-disk footprint
        (`db + -wal + -shm`), including transient pre-truncation WAL checkpoint
-       peaks (`PRAGMA wal_autocheckpoint = 0`, proactive checkpoint headroom
-       reservation, and conservative pre-write headroom checks before every
-       write/LRU/eviction transaction including under pinned WAL readers),
+       peaks (`PRAGMA wal_autocheckpoint = 0` +
+       `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` on every connection, proactive
+       checkpoint headroom reservation, and conservative pre-write headroom
+       checks before every write/LRU/eviction transaction including under
+       pinned WAL readers),
        30-day TTL anchored to `last_used_at`, LRU eviction + budgeted WAL
        checkpoint/truncate + incremental reclamation, fail-open cache-miss
        fallback on lock contention,
@@ -150,10 +152,13 @@ Four outcomes build toward this direction in order, one goal per PR:
        terminal `agent_settled` `aborted != true` with hard-coded
        tool-disabling flags), airtight platform-enforced verify-to-load image
        binding (Windows `FILE_SHARE_READ`-only handle +
-       `GetFinalPathNameByHandleW` + reparse-point check + mapped-object
-       identity proof before `ResumeThread` via locked ancestor handles &
-       image/section object verification or OS-protected non-user-writable
-       install dir, never path-string equality alone; Unix sealed immutable
+       `GetFinalPathNameByHandleW` + reparse-point check + OS-provable
+       image-object identity via `DEBUG_ONLY_THIS_PROCESS`
+       `CREATE_PROCESS_DEBUG_EVENT.hFile` `GetFileInformationByHandle` file-ID
+       match before `DebugActiveProcessStop`, OR complete frozen namespace
+       handles without `FILE_SHARE_DELETE` from volume root to leaf parent /
+       OS-protected non-user-writable install dir; never path-string equality
+       alone; Unix sealed immutable
        image via
        `memfd_create` seals or fail-closed refusal), isolated empty temp
        `current_dir` and isolated `PI_CODING_AGENT_DIR` / `--agent-dir`,

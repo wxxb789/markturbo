@@ -996,10 +996,13 @@ binaries), binds one-use consent to the exact verified image identity, full
 argv, and frozen request, and enforces platform-bound verification through OS
 image load (Windows: `FILE_SHARE_READ`-only handle hash +
 `GetFinalPathNameByHandleW` + reparse-point check + suspended `CreateProcessW`
-Job attach + mapped-object identity proof before `ResumeThread`—via locked
-ancestor directory handles and file-object/mapped-section verification or an
-OS-protected non-user-writable install dir, never path-string comparison alone,
-terminating via `TerminateProcess` whenever object identity cannot be proven;
+Job attach + OS-provable image-object identity—either via
+`DEBUG_ONLY_THIS_PROCESS` inspecting `CREATE_PROCESS_DEBUG_EVENT.hFile` with
+`GetFileInformationByHandle` volume serial + file index before
+`DebugActiveProcessStop`, or complete frozen ancestor directory handles
+(volume root to leaf parent without `FILE_SHARE_DELETE` and zero reparse
+points) / an OS-protected non-user-writable install dir, never path-string
+comparison alone, terminating via `TerminateProcess` whenever proof fails;
 Unix:
 sealed immutable image such as Linux `memfd_create` with `F_SEAL_*` or
 fail-closed refusal where immutability cannot be guaranteed). Each run isolates

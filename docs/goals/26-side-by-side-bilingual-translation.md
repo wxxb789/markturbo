@@ -127,8 +127,13 @@ After this goal ships, a developer can:
     frames into the main DB file *before* truncating `-wal`, its transient
     pre-truncation peak (`current_db + wal_backfill_upper_bound + current_wal
     + current_shm`) can exceed the cap if triggered near 64 MiB:
-    - set `PRAGMA wal_autocheckpoint = 0` (disabling unbudgeted
-      auto-checkpoints and avoiding unbudgeted close-time checkpoint spikes);
+    - set **both** `PRAGMA wal_autocheckpoint = 0` **and**
+      `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` on **every** connection opened by the
+      translation cache store (`rusqlite::Connection::set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)`):
+      `PRAGMA wal_autocheckpoint = 0` alone does **not** disable SQLite's
+      implicit checkpoint when the last connection closes, so both are
+      mandatory to guarantee every checkpoint flows exclusively through the
+      budgeted gate;
     - proactively reserve checkpoint headroom well below the cap (for example,
       enforcing a bounded WAL ceiling `wal_cap` and triggering budgeted
       checkpoint/eviction proactively while reserving at least
@@ -285,9 +290,14 @@ result:
       `last_used_at` TTL expiry pruning, plus:
       - a **pre-truncation checkpoint peak test** that explicitly observes
         transient `db + -wal + -shm` size *during* checkpointing (before `-wal`
-        truncation completes, with `PRAGMA wal_autocheckpoint = 0` verified)
+        truncation completes, with `PRAGMA wal_autocheckpoint = 0` and
+        `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` verified)
         and proves even the pre-truncation peak never exceeds the configured
         cap;
+      - a **no-checkpoint-on-close test** that writes WAL frames, closes the
+        **last** SQLite connection, and asserts no implicit close-time
+        checkpoint/backfill occurred (main `translation-cache.db` size does
+        not grow on close and `-wal` is not implicitly drained past the cap);
       - a **pinned-WAL-reader headroom cap test** starting from a below-cap DB
         where the next insert or LRU `last_used_at` update transaction would
         exceed the cap (or its reserved checkpoint headroom) under an active
