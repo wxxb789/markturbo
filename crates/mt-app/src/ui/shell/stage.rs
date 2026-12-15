@@ -9,7 +9,7 @@ use nsh_core::{Points, TouchEvent, TouchPhase, prelude::*};
 use crate::{
     state::{AppState, FieldSurface, StatusSurface, View as DocumentView},
     ui::{
-        context, document, motion, notices, preview, review, revision, settings,
+        context, document, motion, notices, preview, reading, review, revision, settings,
         shell::{
             banner_slot, client_width_now, copy_region, field_overlays_source, sidebar_width_now,
             stage_width, surface_pointer,
@@ -19,14 +19,23 @@ use crate::{
     },
 };
 
+fn reading_fullscreen(state: &AppState) -> bool {
+    state.fullscreen_reading.get() && state.active.get().is_some()
+}
+
 fn preview_track(state: &AppState, layout: Layout) -> bool {
+    if reading_fullscreen(state) {
+        return false;
+    }
     !layout.field_overlays()
         && state.active.get().is_some()
         && matches!(state.surface(), FieldSurface::None | FieldSurface::Preview)
 }
 
 fn source_width(state: &AppState, layout: Layout) -> f32 {
-    if preview_track(state, layout) {
+    if reading_fullscreen(state) {
+        0.0
+    } else if preview_track(state, layout) {
         stage_width() * state.view_track.get()
     } else if layout.field_overlays() || state.surface() == FieldSurface::None {
         layout.measure() + 2.0 * tokens::COLUMN_GAP
@@ -42,7 +51,9 @@ fn source_width(state: &AppState, layout: Layout) -> f32 {
 // Move banners and status to the reading screen only once it owns the whole
 // document area. The source and its editor stay mounted.
 fn preview_owns_chrome(state: &AppState, layout: Layout) -> bool {
-    state.shows_full_preview() && (layout.field_overlays() || state.view_track.get() == 0.0)
+    reading_fullscreen(state)
+        || (state.shows_full_preview()
+            && (layout.field_overlays() || state.view_track.get() == 0.0))
 }
 
 pub(super) fn stage(
@@ -62,12 +73,17 @@ pub(super) fn stage(
     });
     let source_state = state.clone();
     let source_visible = computed(move || {
-        if layout.get().field_overlays() {
+        if reading_fullscreen(&source_state) {
+            false
+        } else if layout.get().field_overlays() {
             !source_state.shows_full_preview()
         } else {
             source_width.get() > 0.0
         }
     });
+    let fullscreen_state = state.clone();
+    let fullscreen = computed(move || reading_fullscreen(&fullscreen_state));
+    let exit_state = state.clone();
     let overlay_open = state.sidebar_overlay;
     let divider_state = state.clone();
     let source_fade = screen_fade(&state, |state| (!state.shows_full_preview()).then_some(()));
@@ -93,7 +109,7 @@ pub(super) fn stage(
         .overflow_hidden()
         .bg(move || tokens::palette().column_ground)
         .opacity(move || {
-            if layout.get().field_overlays() && overlay_open.get() {
+            if !fullscreen.get() && layout.get().field_overlays() && overlay_open.get() {
                 Layout::DIMMED
             } else {
                 1.0
@@ -134,6 +150,14 @@ pub(super) fn stage(
             dock_fade,
             status,
             dock_chrome,
+        ))
+        .child(when(
+            move || fullscreen.get(),
+            move || {
+                copy_region(exit_state.clone(), language, |state, language| {
+                    reading::exit_control(state, language)
+                })
+            },
         ))
         .child(when(
             move || preview_track(&divider_state, layout.get()),
@@ -517,6 +541,10 @@ fn dock(
     status: notices::StatusPresence,
     dock_chrome: Memo<bool>,
 ) -> impl IntoElement {
+    let fullscreen = computed({
+        let state = state.clone();
+        move || reading_fullscreen(&state)
+    });
     let full_preview = computed({
         let state = state.clone();
         move || state.shows_full_preview()
@@ -524,6 +552,9 @@ fn dock(
     let dock_state = state.clone();
     let content_state = state.clone();
     let left = move || {
+        if fullscreen.get() {
+            return 0.0;
+        }
         let layout = layout.get();
         if !layout.field_overlays() {
             source_width.get()
@@ -534,6 +565,9 @@ fn dock(
         }
     };
     let visible = computed(move || {
+        if fullscreen.get() {
+            return true;
+        }
         let layout = layout.get();
         if layout.field_overlays() {
             dock_state.surface() != FieldSurface::None
@@ -551,7 +585,9 @@ fn dock(
         .bottom(px(0.0))
         .left(move || px(left()))
         .w(move || {
-            px(if column_preview() {
+            px(if fullscreen.get() {
+                stage_width()
+            } else if column_preview() {
                 stage_width().min(layout.get().measure() + 2.0 * tokens::COLUMN_GAP)
             } else {
                 (stage_width() - left()).max(0.0)
@@ -567,10 +603,19 @@ fn dock(
                 view()
                     .w_full()
                     .h(relative(1.0))
+                    .style_when(fullscreen, |style| style.flex_col().items_center())
                     .bg(move || tokens::palette().room)
-                    .pl(px(tokens::FIELD_GAP))
+                    .pl(move || {
+                        px(if fullscreen.get() {
+                            tokens::SPACE_4
+                        } else {
+                            tokens::FIELD_GAP
+                        })
+                    })
                     .pr(move || {
-                        px(if column_preview() {
+                        px(if fullscreen.get() {
+                            tokens::SPACE_4
+                        } else if column_preview() {
                             tokens::COLUMN_GAP
                         } else {
                             tokens::FIELD_RIGHT_INSET
@@ -580,7 +625,9 @@ fn dock(
                         view()
                             .w_full()
                             .max_w(move || {
-                                px(if full_preview.get() {
+                                px(if fullscreen.get() {
+                                    tokens::READING_MEASURE_W
+                                } else if full_preview.get() {
                                     layout.get().measure()
                                 } else {
                                     tokens::FIELD_READING_MAX_W
@@ -606,6 +653,78 @@ fn field_surface(
     status: notices::StatusPresence,
     dock_chrome: Memo<bool>,
 ) -> impl IntoElement {
+    let fullscreen_state = state.clone();
+    let reading_opacity = animated_value(1.0);
+    let reading_rise = animated_value(0.0);
+    let reading_before = Cell::new(None::<(bool, bool)>);
+    effect(move || {
+        let fullscreen = fullscreen_state.fullscreen_reading.get();
+        let reduced = motion::reduced_motion();
+        let previous = reading_before.replace(Some((fullscreen, reduced)));
+        if previous == Some((fullscreen, reduced)) {
+            return;
+        }
+        let entered = fullscreen && previous.is_none_or(|(was, _)| !was);
+        if fullscreen {
+            reading_rise.set(0.0);
+            if entered {
+                let ms = if reduced {
+                    motion::REDUCED_CROSSFADE_MS
+                } else {
+                    motion::ENTER_MS
+                };
+                reading_opacity.set(0.0);
+                if !reduced {
+                    reading_rise.set(motion::READING_RISE_PX);
+                    reading_rise.timing(0.0, ms, motion::EASE_OUT);
+                }
+                reading_opacity.timing(1.0, ms, motion::EASE_OUT);
+            } else if reduced {
+                reading_opacity.set(1.0);
+            }
+        } else {
+            reading_opacity.set(1.0);
+            reading_rise.set(0.0);
+        }
+    });
+    let normal_state = state.clone();
+    let reduced_state = state;
+    when(
+        move || !motion::reduced_motion(),
+        move || {
+            field_body(
+                normal_state.clone(),
+                language,
+                layout,
+                status,
+                dock_chrome,
+                reading_opacity,
+                Some(reading_rise),
+            )
+        },
+    )
+    .otherwise(move || {
+        field_body(
+            reduced_state.clone(),
+            language,
+            layout,
+            status,
+            dock_chrome,
+            reading_opacity,
+            None,
+        )
+    })
+}
+
+fn field_body(
+    state: AppState,
+    language: Memo<Language>,
+    layout: Memo<Layout>,
+    status: notices::StatusPresence,
+    dock_chrome: Memo<bool>,
+    reading_opacity: AnimatedValue,
+    reading_rise: Option<AnimatedValue>,
+) -> AnyElement {
     let notice = state.clone();
     let condition = state.clone();
     let mut field = view()
@@ -643,7 +762,7 @@ fn field_surface(
         ));
     }
     let preview_state = state.clone();
-    field
+    let field = field
         .child(when(move || dock_chrome.get(), {
             let state = state.clone();
             move || copy_region(state.clone(), language, preview_banners)
@@ -667,6 +786,12 @@ fn field_surface(
                 })
             },
         ))
+        .bind_opacity(&reading_opacity);
+    if let Some(reading_rise) = reading_rise {
+        field.bind_translate_y(&reading_rise).into_element()
+    } else {
+        field.into_element()
+    }
 }
 
 fn preview_banners(state: AppState, language: Language) -> impl IntoElement {

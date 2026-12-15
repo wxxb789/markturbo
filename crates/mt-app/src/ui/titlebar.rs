@@ -27,6 +27,7 @@ mod menu;
 use menu::{MenuMotion, menu_anchor, menu_scrim};
 
 pub fn title_row(state: AppState, language: Language) -> impl IntoElement {
+    let fullscreen_state = state.clone();
     let review_state = state.clone();
     effect(move || bind_mod_enter(&review_state));
     let cycle_state = state.clone();
@@ -68,6 +69,10 @@ pub fn title_row(state: AppState, language: Language) -> impl IntoElement {
 
     view()
         .test_id("title-row")
+        .style_when(
+            move || fullscreen_state.fullscreen_reading.get(),
+            |style| style.hidden(),
+        )
         .relative()
         // Above the workspace/field so the menu panel paints over them; the
         // shell's overlay layer still sits above the whole room.
@@ -237,7 +242,7 @@ fn file_name(state: AppState, language: Language) -> impl IntoElement {
 }
 
 fn cycle_view(state: &AppState) {
-    if !consent::is_open(state) {
+    if !consent::is_open(state) && !state.fullscreen_reading.get_untracked() {
         state.cycle_view();
         state.focus_editor();
     }

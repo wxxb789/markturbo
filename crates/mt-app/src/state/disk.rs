@@ -149,6 +149,7 @@ impl AppState {
             // The root watch just went live; a file created between the first
             // scan and the watch left no event behind.
             self.refresh_tree_from_disk();
+            self.refresh_artifacts();
         }
         if generations.1 != seen.1 {
             // The document-directory watch set changed: re-read each open tab
@@ -170,6 +171,7 @@ impl AppState {
         }
         if refresh_tree {
             self.refresh_tree_from_disk();
+            self.refresh_artifacts();
         }
     }
 

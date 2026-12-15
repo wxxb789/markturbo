@@ -168,6 +168,9 @@ impl AppState {
 
     /// What the field shows for this state.
     pub(crate) fn surface(&self) -> FieldSurface {
+        if self.fullscreen_reading.get() && self.active_tab().is_some() {
+            return FieldSurface::Preview;
+        }
         if self.revision_field_open() {
             FieldSurface::Revision
         } else if self.review_field_open() {
@@ -196,6 +199,15 @@ impl AppState {
     }
 
     pub fn set_pane(&self, id: u64, pane: Pane) {
+        self.apply_pane(id, pane, true);
+    }
+
+    /// Change a tab's pane without remembering it as the user's preference.
+    pub(crate) fn set_pane_silent(&self, id: u64, pane: Pane) {
+        self.apply_pane(id, pane, false);
+    }
+
+    fn apply_pane(&self, id: u64, pane: Pane, remember: bool) {
         if let Some(tab) = self.tab(id) {
             if pane.view() == View::Preview
                 && pane.web() != tab.pane.get_untracked().web()
@@ -210,14 +222,18 @@ impl AppState {
             } else {
                 pane.web()
             };
-            tab.web_preference.set(web);
+            if remember {
+                tab.web_preference.set(web);
+            }
             tab.pane.set(pane);
-            self.chosen_pane.set(pane);
-            self.chosen_web.set(web);
-            // The lib-test binary shares one settings dir; a pane choice must
-            // not follow the next test's state into a different pane.
-            #[cfg(not(test))]
-            self.remember_document_pane(pane);
+            if remember {
+                self.chosen_pane.set(pane);
+                self.chosen_web.set(web);
+                // The lib-test binary shares one settings dir; a pane choice must
+                // not follow the next test's state into a different pane.
+                #[cfg(not(test))]
+                self.remember_document_pane(pane);
+            }
         }
     }
 

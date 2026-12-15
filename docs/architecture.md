@@ -13,7 +13,7 @@
 |Module|Responsibility|
 |---|---|
 |`app.rs`|Application root: startup, the checkpoint ticker and the disk-drain ticker, the main window's close request (routed to the unsaved-changes guard), and the shell, mounted once: layout breakpoints and the language are values it reads.|
-|`ui/`|The Afterglow UI: `shell` (title row, sidebar, two-screen stage, overlay layer), `titlebar` (file name, view control, Review, settings menu), `rail` (sidebar and palette), `welcome`, `document`/`preview`, `context`, `review`/`glow`, `revision`, `consent`, `notices`, `settings`, and the `tokens`/`fonts`/`prims`/`motion` foundation.|
+|`ui/`|The Afterglow UI: `shell` (title row, sidebar, two-screen stage, overlay layer), `titlebar` (file name, view control, Review, settings menu), `rail` (sidebar and palette), `artifacts` (instruction/skill sidebar section), `reading` (full-screen reading exit chrome), `welcome`, `document`/`preview`, `context`, `review`/`glow`, `revision`, `consent`, `notices`, `settings`, and the `tokens`/`fonts`/`prims`/`motion` foundation.|
 |`state.rs`|The `AppState` struct, its construction and the helpers several slices share. Slice-specific types live in their slice and are re-exported here; see the slice map below.|
 |`state/`|One module per feature slice; see the slice map below.|
 |`app_paths.rs`, `assets.rs`|Bundled sample materialization and embedded licenses/sample assets.|
@@ -38,6 +38,7 @@ Goal 23 organized the app by feature slice. Each slice keeps its state, UI, copy
 | Revision | `state/revision.rs`, `revision_ledger.rs` | `ui/revision.rs` | The hunk decision stack, applying edits, and where every live hunk sits in the text |
 | Translation | `state/translation.rs` | — | One request in flight app-wide; results bound to their origin tab |
 | Effective Agent Context | `state/context.rs` | `ui/context.rs` | Resolving, refreshing and closing the context panel |
+| Instructions and skills | `state/artifacts.rs` | `ui/artifacts/` | Workspace and user-level instruction/skill discovery, the sidebar artifact section and the file switcher's artifact rows |
 | Notices | `state/notices.rs`, `copy.rs`, `flow_copy.rs` | `ui/notices.rs`, `notices_status.rs`, `notices_conflict.rs` | Status line, Undo holds, usage notices, the recovery banner and the external-change conflict; one classifier for every model-call failure |
 | Close and save guard | `state/guard.rs`, `guard_types.rs` | the guard card in `ui/notices.rs` | Conflict checks, reload, overwrite, Save As and quit |
 | Tabs | `state/tabs.rs` | `ui/rail.rs` (open tabs), `ui/shell.rs` | The tab list and the one per-tab session record the slices share |
@@ -45,6 +46,7 @@ Goal 23 organized the app by feature slice. Each slice keeps its state, UI, copy
 | Live disk | `state/disk.rs` | — | The `notify` watcher, the event drain, and external changes to a tab or the tree |
 | Recovery | `state/recovery.rs` | the recovery banner in `ui/notices.rs` | Each tab's next checkpoint, restoring and discarding records |
 | View and layers | `state/view.rs`, `layer.rs`, `focus.rs` | `ui/shell.rs`, `room.rs`, `document.rs`, `preview.rs` | The view track, panes and sidebar layout; one Escape layer stack; focus hand-off |
+| Full-screen reading | `state/reading.rs` | `ui/reading.rs`, `ui/shell/stage.rs` | The distraction-free reading state, prior pane/sidebar and OS window-mode transitions, centered reading measure and exit chrome |
 | Settings | `state/settings.rs` | `ui/settings.rs` | Settings, credentials, language and theme |
 
 **Shared modules.** These belong to no single slice:
@@ -73,13 +75,17 @@ overlay and leaves the stage anchored to the 44 px strip, and the divider is
 not drawn (the dock keeps the legacy overlay geometry). `AppState` keeps the
 saved push preference and the transient overlay state separate.
 
-The workspace tree and the command palette are virtualized
-`nsh_core::element::list` elements in the panel's and the line's own scroll
-views (`ListViewport::Parent`): each row is built once per recycled cell and
-reads its entry through `Position`, so a vault of thousands and a
-two-hundred-row palette keep only the rows near the viewport mounted. The
-palette's keyboard highlight scrolls its row into that window. Tabs, notices
-and the other bounded groups stay `each` rows.
+The workspace tree, the sidebar's instruction/skill artifact section and the
+command palette are virtualized `nsh_core::element::list` elements in the
+panel's and the line's own scroll views (`ListViewport::Parent`): each row is
+built once per recycled cell and reads its entry through `Position`, so a
+vault of thousands and a two-hundred-row palette keep only the rows near the
+viewport mounted. The artifact section groups entries under `Project` and
+`User` origin headers with harness attribution, and expands a skill to its
+admitted `SKILL.md` supporting files. The palette lists artifact rows first
+and filters by label, path and detail. The palette's keyboard highlight scrolls
+its row into that window. Tabs, notices and the other bounded groups stay
+`each` rows.
 
 The source screen keeps its editor mounted by tab identity. The dock shows
 the preview or the active Review, Revision, or Context surface. In document
@@ -91,6 +97,18 @@ changes the preview renderer without adding a view stop, and the reading body
 is keyed by tab and renderer so Split to Preview keeps one subtree (a WebView
 does not reload). The recovery and conflict banners render on whichever screen
 is visible, so their actions stay reachable in full Preview.
+
+Full-screen reading (`shift+mod+R`, the title menu control, Escape, or the
+stage's quiet exit control) hides the title row and the sidebar from layout
+and dedicates the stage to the rendered Preview in a centered
+`READING_MEASURE_W` column. Entering switches the visible pane to Preview
+without changing the remembered preference and captures the prior pane and OS
+window mode; exiting restores the exact prior pane, the remembered sidebar
+state and the prior window mode when it was not already full screen. The
+source editor stays mounted across the round trip, so caret, selection, scroll
+position and undo history survive. The reading surface enters with motion
+tokens (`ENTER_MS`, `READING_RISE_PX`) and under reduced motion binds opacity
+only, crossfading over `REDUCED_CROSSFADE_MS`.
 
 ### Launch and file types
 

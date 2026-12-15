@@ -24,6 +24,7 @@
 //! the emitters in [`prims`]); everything else is ambient ink. Local actions
 //! never glow.
 
+pub mod artifacts;
 pub mod cjk_optics;
 pub mod consent;
 pub mod context;
@@ -36,6 +37,7 @@ pub mod notices;
 pub mod preview;
 pub mod prims;
 pub mod rail;
+pub mod reading;
 pub mod review;
 pub mod revision;
 mod room;

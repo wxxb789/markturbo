@@ -52,6 +52,7 @@ pub(super) fn rail(
         state.sidebar_overlay.set(false);
     }
     let open = open_signal(&state, layout);
+    let fullscreen = state.fullscreen_reading;
     let initial = if open.get_untracked() { 1.0 } else { 0.0 };
     let travel = signal(initial);
     let fade = signal(initial);
@@ -80,7 +81,9 @@ pub(super) fn rail(
         }
     });
     let width = computed(move || {
-        if narrow {
+        if fullscreen.get() {
+            0.0
+        } else if narrow {
             RAIL_W
         } else {
             RAIL_W + (SIDEBAR_W - RAIL_W) * travel.get()
@@ -95,7 +98,7 @@ pub(super) fn rail(
             travel.get()
         }
     });
-    bind_keys(&state, palette, open, narrow);
+    bind_keys(&state, palette, open, narrow, language);
     let strip_state = state.clone();
     let panel_state = state.clone();
     let collapsed = signal(HashSet::<PathBuf>::new());
@@ -114,6 +117,7 @@ pub(super) fn rail(
             })
         })
         .test_id("sidebar-panel-clip")
+        .style_when(fullscreen, |style| style.hidden())
         .overflow_hidden()
         .pointer_events(PointerEvents::BoxNone)
         .child(when(
@@ -135,6 +139,10 @@ pub(super) fn rail(
         ));
     view()
         .test_id("sidebar")
+        .style_when(
+            move || fullscreen.get() && !palette.open.get(),
+            |style| style.hidden(),
+        )
         .relative()
         .z_index(4)
         .flex_shrink_0()
@@ -144,14 +152,20 @@ pub(super) fn rail(
         .child(clip)
         .child(when(
             move || !open.get() || visibility.get() < 1.0,
-            move || strip(strip_state.clone(), palette, open, visibility),
+            move || strip(strip_state.clone(), palette, open, visibility, fullscreen),
         ))
         .child(when(move || palette.open.get(), {
             move || palette::palette_line(state.clone(), language, palette).into_element()
         }))
 }
 
-fn bind_keys(state: &AppState, palette: Palette, open: Signal<bool>, narrow: bool) {
+fn bind_keys(
+    state: &AppState,
+    palette: Palette,
+    open: Signal<bool>,
+    narrow: bool,
+    language: Language,
+) {
     // Every Escape binding runs the same fixed-order decision, so the
     // palette cannot be closed out of turn while a guard or menu is up.
     effect({
@@ -185,7 +199,7 @@ fn bind_keys(state: &AppState, palette: Palette, open: Signal<bool>, narrow: boo
         },
         move |_: &str| {
             if palette.open.get() {
-                palette.step(&down_state, 1);
+                palette.step(&down_state, language, 1);
             }
         },
     );
@@ -199,7 +213,7 @@ fn bind_keys(state: &AppState, palette: Palette, open: Signal<bool>, narrow: boo
         },
         move |_: &str| {
             if palette.open.get() {
-                palette.step(&up_state, -1);
+                palette.step(&up_state, language, -1);
             }
         },
     );
@@ -210,11 +224,13 @@ fn strip(
     palette: Palette,
     open: Signal<bool>,
     visibility: Memo<f32>,
+    fullscreen: Signal<bool>,
 ) -> impl IntoElement {
     let tabs = state.tabs;
     let active = state.active;
     view()
         .test_id("sidebar-strip")
+        .style_when(fullscreen, |style| style.hidden())
         .role(AccessibilityRole::Group)
         .absolute()
         .top(px(0.0))

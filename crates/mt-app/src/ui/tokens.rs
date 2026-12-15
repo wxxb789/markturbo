@@ -308,6 +308,8 @@ pub const FIELD_RIGHT_INSET: f32 = 32.0;
 /// The docked reading position's widest column: model text is measured, not
 /// stretched across a wide window.
 pub const FIELD_READING_MAX_W: f32 = 440.0;
+/// The full-screen reading measure: one comfortable centred column.
+pub const READING_MEASURE_W: f32 = 680.0;
 /// The consent card's width, and the range it may use.
 pub const CONSENT_CARD_MIN_W: f32 = 520.0;
 pub const CONSENT_CARD_MAX_W: f32 = 640.0;

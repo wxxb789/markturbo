@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::harness;
+use super::{RootSpec, harness};
 use crate::DocType;
 
 /// Where an instruction file was found.
@@ -36,6 +36,8 @@ pub struct Instruction {
     /// be named with a leading dot (a temp dir, a dotfiles repo), so the path
     /// alone cannot say whether a component is a harness convention.
     pub harness_dir: String,
+    /// The harness convention attributed to this file for display.
+    pub harness: String,
     pub origin: Origin,
     /// What kind of artifact it is, so the UI can label it without re-deriving.
     pub doc_type: DocType,
@@ -139,17 +141,50 @@ pub fn project_roots() -> Vec<PathBuf> {
 /// The parents of the global skills roots, deduplicated — `~/.claude/skills`
 /// yields `~/.claude`, which is where `CLAUDE.md` lives.
 pub fn global_roots() -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = Vec::new();
-    for root in harness::global_roots() {
-        let Some(parent) = root.parent() else {
+    global_root_specs()
+        .into_iter()
+        .map(|spec| spec.path)
+        .collect()
+}
+
+/// Project instruction roots joined onto `workspace`, with attribution.
+pub fn project_root_specs(workspace: &Path) -> Vec<RootSpec> {
+    project_roots()
+        .into_iter()
+        .map(|rel| {
+            let harness_dir = rel.to_string_lossy().replace('\\', "/");
+            let harness = harness::label_for_project_dir(&rel);
+            RootSpec {
+                path: workspace.join(&rel),
+                harness,
+                harness_dir,
+            }
+        })
+        .collect()
+}
+
+/// Host global instruction directories with attribution.
+pub fn global_root_specs() -> Vec<RootSpec> {
+    let mut specs: Vec<RootSpec> = Vec::new();
+    for skill_root in harness::global_roots() {
+        let Some(root) = skill_root.parent() else {
             continue;
         };
-        let parent = parent.to_path_buf();
-        if !roots.contains(&parent) {
-            roots.push(parent);
+        if specs.iter().any(|spec| spec.path == root) {
+            continue;
         }
+        let harness_dir = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        specs.push(RootSpec {
+            path: root.to_path_buf(),
+            harness: harness::label_for_global_dir(root),
+            harness_dir,
+        });
     }
-    roots
+    specs
 }
 
 /// Discover instruction files under `workspace`.
@@ -162,25 +197,25 @@ pub fn discover(workspace: &Path) -> Vec<Instruction> {
 
 /// Discover instruction files, optionally including the global directories.
 pub fn discover_with(workspace: &Path, global: bool) -> Vec<Instruction> {
+    let project = project_root_specs(workspace);
+    let global = if global {
+        global_root_specs()
+    } else {
+        Vec::new()
+    };
+    discover_roots(&project, &global)
+}
+
+/// Discover instruction files under explicitly injected project and global
+/// roots. No host home directory is read.
+pub fn discover_roots(project: &[RootSpec], global: &[RootSpec]) -> Vec<Instruction> {
     let mut found = Found::default();
 
-    for rel in project_roots() {
-        let root = workspace.join(&rel);
-        // The relative root *is* the harness directory, which is why it is
-        // carried rather than recovered from the absolute path: a workspace
-        // named `.tmp1234` would otherwise look like a harness convention.
-        let harness = rel.to_string_lossy().replace('\\', "/");
-        scan(&root, &root, &harness, Origin::Workspace, &mut found);
+    for spec in project {
+        scan(&spec.path, &spec.path, spec, Origin::Workspace, &mut found);
     }
-    if global {
-        for root in global_roots() {
-            let harness = root
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-                .to_string();
-            scan(&root, &root, &harness, Origin::Global, &mut found);
-        }
+    for spec in global {
+        scan(&spec.path, &spec.path, spec, Origin::Global, &mut found);
     }
 
     let mut instructions = found.instructions;
@@ -195,24 +230,24 @@ pub fn discover_with(workspace: &Path, global: bool) -> Vec<Instruction> {
 
 /// Collect instruction files directly in `dir`, plus one level into the
 /// conventional nested directories.
-fn scan(root: &Path, dir: &Path, harness: &str, origin: Origin, out: &mut Found) {
+fn scan(root: &Path, dir: &Path, spec: &RootSpec, origin: Origin, out: &mut Found) {
     if !dir.is_dir() {
         return;
     }
-    collect(root, dir, harness, origin, out);
+    collect(root, dir, spec, origin, out);
     for nested in NESTED {
         let child = dir.join(nested);
         if child.is_dir() {
-            walk(root, &child, harness, origin, 0, out);
+            walk(root, &child, spec, origin, 0, out);
         }
     }
 }
 
-fn walk(root: &Path, dir: &Path, harness: &str, origin: Origin, depth: usize, out: &mut Found) {
+fn walk(root: &Path, dir: &Path, spec: &RootSpec, origin: Origin, depth: usize, out: &mut Found) {
     if depth > NESTED_DEPTH || !dir.is_dir() {
         return;
     }
-    collect(root, dir, harness, origin, out);
+    collect(root, dir, spec, origin, out);
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -228,12 +263,12 @@ fn walk(root: &Path, dir: &Path, harness: &str, origin: Origin, depth: usize, ou
         .collect();
     children.sort();
     for child in children {
-        walk(root, &child, harness, origin, depth + 1, out);
+        walk(root, &child, spec, origin, depth + 1, out);
     }
 }
 
 /// Record every instruction file directly inside `dir`.
-fn collect(root: &Path, dir: &Path, harness: &str, origin: Origin, out: &mut Found) {
+fn collect(root: &Path, dir: &Path, spec: &RootSpec, origin: Origin, out: &mut Found) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -247,13 +282,40 @@ fn collect(root: &Path, dir: &Path, harness: &str, origin: Origin, out: &mut Fou
     for path in files {
         out.insert(Instruction {
             root: root.to_path_buf(),
-            harness_dir: harness.to_string(),
+            harness_dir: spec.harness_dir.clone(),
+            harness: file_harness(&path, &spec.harness),
             doc_type: DocType::of(&path),
             origin,
             aliases: Vec::new(),
             path,
         });
     }
+}
+
+/// The harness a specific instruction file belongs to, preferring the file's
+/// convention over the directory root.
+fn file_harness(path: &Path, root_harness: &str) -> String {
+    if !matches!(root_harness, "" | "workspace") {
+        return root_harness.to_owned();
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let label = match name.as_str() {
+        "agents.md" | "agent.md" => Some("agents"),
+        "claude.md" | "claude.local.md" => Some("claude-code"),
+        "gemini.md" => Some("gemini-cli"),
+        "qwen.md" => Some("qwen-code"),
+        ".cursorrules" => Some("cursor"),
+        _ if name.ends_with(".instructions.md") => Some("github-copilot"),
+        _ => match DocType::of(path) {
+            DocType::CursorRule => Some("cursor"),
+            _ => None,
+        },
+    };
+    label.unwrap_or(root_harness).to_owned()
 }
 
 /// Whether `path` is an instruction file.
@@ -393,6 +455,7 @@ mod tests {
         let root = dir.path();
         write(&root.join("AGENTS.md"), "# agents\n");
         write(&root.join("CLAUDE.md"), "# claude\n");
+        write(&root.join(".cursorrules"), "cursor rules\n");
         write(&root.join(".claude").join("CLAUDE.md"), "# scoped\n");
         // Not an instruction file: ordinary documentation.
         write(&root.join("README.md"), "# readme\n");
@@ -401,6 +464,7 @@ mod tests {
         let labels: Vec<String> = found.iter().map(|i| i.label()).collect();
         assert!(labels.contains(&"AGENTS.md".to_string()), "{labels:?}");
         assert!(labels.contains(&"CLAUDE.md".to_string()), "{labels:?}");
+        assert!(labels.contains(&".cursorrules".to_string()), "{labels:?}");
         assert!(
             labels.contains(&".claude/CLAUDE.md".to_string()),
             "{labels:?}"

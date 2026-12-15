@@ -32,6 +32,7 @@ pub enum ClosedLayer {
     Palette,
     Sidebar,
     Settings,
+    FullscreenReading,
     ReviewWait,
     RevisionRun,
     TranslationWait,
@@ -43,7 +44,7 @@ pub enum ClosedLayer {
 /// The layers, top first. Every Escape binding calls
 /// [`AppState::escape_top_layer`], so which layer closes never depends on
 /// which binding the keymap offered the key to.
-const LAYERS: [Layer; 14] = [
+const LAYERS: [Layer; 15] = [
     Layer {
         up: |state| state.title_menu_is_open(),
         escape: |state| {
@@ -93,7 +94,10 @@ const LAYERS: [Layer; 14] = [
         focus: LayerFocus::Own,
     },
     Layer {
-        up: |state| state.sidebar_overlay_is_open(),
+        // The narrow sidebar overlay is hidden chrome while full-screen
+        // reading is active; Escape exits full screen first and leaves the
+        // remembered overlay state to return with the chrome.
+        up: |state| state.sidebar_overlay_is_open() && !state.fullscreen_reading_active(),
         escape: |state| {
             state.close_sidebar_overlay();
             Some(ClosedLayer::Sidebar)
@@ -107,6 +111,14 @@ const LAYERS: [Layer; 14] = [
             Some(ClosedLayer::Settings)
         },
         focus: LayerFocus::Own,
+    },
+    Layer {
+        up: |state| state.fullscreen_reading_active(),
+        escape: |state| {
+            state.exit_fullscreen_reading();
+            Some(ClosedLayer::FullscreenReading)
+        },
+        focus: LayerFocus::Editor,
     },
     Layer {
         up: |state| state.review_busy(),

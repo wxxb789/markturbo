@@ -24,6 +24,7 @@ mod parse;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use discovery::discover_from_roots;
 pub use discovery::{
     Discovery, DiscoveryCache, discover, discover_with, discover_with_cache, discovery_roots, load,
 };
@@ -84,6 +85,14 @@ impl Origin {
         match self {
             Origin::Workspace => "workspace",
             Origin::Global => "global",
+        }
+    }
+
+    /// The user-facing origin name used by artifact discovery surfaces.
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Origin::Workspace => "Project",
+            Origin::Global => "User",
         }
     }
 }

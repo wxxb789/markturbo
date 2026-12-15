@@ -331,6 +331,14 @@ fn document_menu_group(
             AppState::save_as_active,
         ))
         .child(web_row(&state, language, menu, web))
+        .child(menu_item(
+            &state,
+            menu,
+            "title-menu-fullscreen",
+            s(S::FullscreenReading, language),
+            Some(shortcut(true, "R")),
+            AppState::toggle_fullscreen_reading,
+        ))
         .child({
             let translate_state = state.clone();
             let translate_enabled = state.clone();
@@ -543,6 +551,7 @@ enum S {
     Off,
     Context,
     ReviewSelection,
+    FullscreenReading,
 }
 
 fn s(key: S, language: Language) -> &'static str {
@@ -558,6 +567,7 @@ fn s(key: S, language: Language) -> &'static str {
             S::Off => "Off",
             S::Context => "Context",
             S::ReviewSelection => "Review selection",
+            S::FullscreenReading => "Full-screen reading",
         },
         Language::Chinese => match key {
             S::OpenFolder => "打开文件夹\u{2026}",
@@ -570,6 +580,7 @@ fn s(key: S, language: Language) -> &'static str {
             S::Off => "关闭",
             S::Context => "上下文",
             S::ReviewSelection => "审查选区",
+            S::FullscreenReading => "全屏阅读",
         },
     }
 }

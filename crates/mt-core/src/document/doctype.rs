@@ -99,6 +99,7 @@ impl DocType {
             "skill.md" => return DocType::Skill,
             "agents.md" => return DocType::Agents,
             "claude.md" | "claude.local.md" => return DocType::Claude,
+            ".cursorrules" => return DocType::CursorRule,
             _ => {}
         }
 
@@ -305,6 +306,11 @@ mod tests {
             ty("repo/.cursor/rules/nested/style.md"),
             DocType::CursorRule
         );
+        assert_eq!(ty(".cursorrules"), DocType::CursorRule);
+        assert_eq!(ty("repo/.cursorrules"), DocType::CursorRule);
+        assert!(ty(".cursorrules").is_agent_artifact());
+        assert!(ty(".cursorrules").is_document());
+        assert!(ty(".cursorrules").renders());
     }
 
     #[test]

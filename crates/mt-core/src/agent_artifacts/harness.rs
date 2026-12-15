@@ -301,6 +301,58 @@ pub fn label_for_root(root: &std::path::Path, is_global: bool) -> String {
     }
 }
 
+/// The harness label for a workspace-relative instruction directory.
+///
+/// The workspace root itself is the project, not a harness; Cursor and Copilot
+/// read instructions from directories no skills root derives, so they are
+/// mapped explicitly.
+pub fn label_for_project_dir(dir: &std::path::Path) -> String {
+    let normalized = dir.to_string_lossy().replace('\\', "/");
+    if normalized.is_empty() {
+        return "workspace".to_owned();
+    }
+    match normalized.as_str() {
+        ".cursor" => return "cursor".to_owned(),
+        ".github" => return "github-copilot".to_owned(),
+        ".agents" => return "agents".to_owned(),
+        _ => {}
+    }
+    let owners: Vec<&Harness> = HARNESSES
+        .iter()
+        .filter(|h| {
+            h.project
+                .rsplit_once('/')
+                .is_some_and(|(head, _)| head == normalized)
+        })
+        .collect();
+    match owners.len() {
+        1 => owners[0].id.to_owned(),
+        0 => fallback_label(dir),
+        _ => normalized,
+    }
+}
+
+/// The harness label for a global instruction directory (the parent of a
+/// harness's global skills directory).
+pub fn label_for_global_dir(dir: &std::path::Path) -> String {
+    let name = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    match name {
+        ".claude" => "claude-code".to_owned(),
+        ".cursor" => "cursor".to_owned(),
+        ".github" => "github-copilot".to_owned(),
+        ".agents" => "agents".to_owned(),
+        ".codex" => "codex".to_owned(),
+        ".gemini" => "gemini-cli".to_owned(),
+        ".qwen" => "qwen-code".to_owned(),
+        ".dsh" => "deepseek-harness".to_owned(),
+        "" => "unknown".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 /// A label for a root no harness in the table claims.
 fn fallback_label(root: &std::path::Path) -> String {
     root.file_name()
@@ -340,7 +392,15 @@ fn shared_root_label(root: &std::path::Path) -> String {
 /// Resolved and deduplicated by path — many harnesses share one directory, and
 /// scanning `~/.agents/skills` seventy times would be absurd.
 pub fn global_roots() -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = Vec::new();
+    global_roots_labelled()
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// Global skill directories with the harness label that owns each one.
+pub fn global_roots_labelled() -> Vec<(PathBuf, String)> {
+    let mut labelled: Vec<(PathBuf, String)> = Vec::new();
     // Mirror `project_roots`' preference so a skill present in both
     // ~/.agents/skills and ~/.claude/skills is attributed the same way.
     let preferred = [
@@ -356,12 +416,13 @@ pub fn global_roots() -> Vec<PathBuf> {
         .chain(HARNESSES.iter().map(|h| h.global))
     {
         if let Some(path) = root.resolve()
-            && !roots.contains(&path)
+            && !labelled.iter().any(|(seen, _)| *seen == path)
         {
-            roots.push(path);
+            let label = label_for_root(&path, true);
+            labelled.push((path, label));
         }
     }
-    roots
+    labelled
 }
 
 #[cfg(test)]

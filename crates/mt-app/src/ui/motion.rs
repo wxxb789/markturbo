@@ -66,6 +66,8 @@ pub const PRESS_RELEASE_MS: f32 = 120.0;
 pub const SCALE_FLOOR: f32 = 0.96;
 pub const MENU_SCALE: f32 = 0.97;
 pub const CARD_RISE_PX: f32 = 4.0;
+/// Full-screen reading's entry rise; reduced motion drops the translation.
+pub const READING_RISE_PX: f32 = 6.0;
 pub const CARD_RISE_MS: f32 = ENTER_MS;
 pub const STATUS_HOLD_MS: u64 = 3000;
 pub const CONSENT_NOTICE_MS: u64 = 1500;

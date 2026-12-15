@@ -90,6 +90,7 @@ impl AppState {
     /// Drop `id` from the tab list.
     pub(super) fn remove_tab(&self, id: u64) {
         self.tabs.update(|tabs| tabs.retain(|tab| tab.id != id));
+        self.fullscreen_prior_panes.borrow_mut().remove(&id);
     }
 
     /// Clear the active tab: the last one closed.

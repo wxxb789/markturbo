@@ -1,6 +1,6 @@
 //! File and content search command palette (`Ctrl+P` / `Ctrl+Shift+F`).
 
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 use mt_core::settings::Language;
 use nsh_base::input;
@@ -10,7 +10,7 @@ use crate::{
     i18n::{self, Key},
     state::AppState,
     ui::{
-        motion, prims, room, shell,
+        artifacts, motion, prims, room, shell,
         tokens::{
             self, FONT_INPUT, FONT_UI, Layout, SPACE_1, SPACE_2, SPACE_3, TYPE_UI, TYPE_UI_LINE,
         },
@@ -101,8 +101,8 @@ impl Palette {
 
     /// The row the keyboard is on: the highlighted one while the list still
     /// holds it, else the first.
-    fn current_row(&self, state: &AppState) -> Option<Row> {
-        let rows = self.rows(state);
+    fn current_row(&self, state: &AppState, language: Language) -> Option<Row> {
+        let rows = self.rows(state, language);
         let highlighted = self.highlighted.get();
         rows.iter()
             .find(|row| Some(row.key.as_str()) == highlighted.as_deref())
@@ -111,8 +111,8 @@ impl Palette {
     }
 
     /// Moves the highlight by `step` rows through the list it shows now.
-    pub(super) fn step(&self, state: &AppState, step: isize) {
-        let rows = self.rows(state);
+    pub(super) fn step(&self, state: &AppState, language: Language, step: isize) {
+        let rows = self.rows(state, language);
         if rows.is_empty() {
             return;
         }
@@ -132,11 +132,11 @@ impl Palette {
     }
 
     /// The rows it lists now.
-    fn rows(&self, state: &AppState) -> Vec<Row> {
+    fn rows(&self, state: &AppState, language: Language) -> Vec<Row> {
         match self.mode.get() {
             PaletteMode::Files => {
                 let text = self.filter.get();
-                file_rows(state, &text)
+                file_rows(state, &text, language)
             }
             PaletteMode::Search => search_rows(state),
         }
@@ -152,42 +152,81 @@ struct Row {
     key: String,
 }
 
-fn file_rows(state: &AppState, text: &str) -> Vec<Row> {
+fn file_rows(state: &AppState, text: &str, language: Language) -> Vec<Row> {
     let needle = text.trim().to_lowercase();
-    state.root.with(|root| {
-        state.entries.with(|entries| {
-            entries
-                .iter()
-                .filter(|entry| !entry.is_dir)
-                .filter(|entry| {
-                    if needle.is_empty() {
-                        return true;
+    let mut seen_artifacts = HashSet::new();
+    let mut known_paths = HashSet::new();
+    let mut rows = Vec::new();
+    state.artifacts.with(|entries| {
+        for artifact in entries {
+            if rows.len() >= MAX_ROWS {
+                break;
+            }
+            let origin = artifacts::origin_label(artifact.origin, language);
+            let detail = artifacts::artifact_caption(artifact, origin);
+            let path = artifact.path.to_string_lossy();
+            if !matches_needle(
+                &needle,
+                &[artifact.label.as_str(), path.as_ref(), detail.as_str()],
+            ) {
+                continue;
+            }
+            if !seen_artifacts.insert(artifact.canonical_path.clone()) {
+                continue;
+            }
+            known_paths.insert(artifact.path.clone());
+            known_paths.insert(artifact.canonical_path.clone());
+            known_paths.extend(artifact.aliases.iter().cloned());
+            rows.push(Row {
+                label: SharedString::from(artifact.label.clone()),
+                detail: SharedString::from(detail),
+                key: format!("artifact:{}", artifact.path.display()),
+                path: artifact.path.clone(),
+            });
+        }
+    });
+    if rows.len() < MAX_ROWS {
+        state.root.with(|root| {
+            state.entries.with(|entries| {
+                for entry in entries.iter().filter(|entry| !entry.is_dir) {
+                    if rows.len() >= MAX_ROWS {
+                        break;
                     }
-                    entry.name.to_lowercase().contains(&needle)
-                        || entry
-                            .path
-                            .to_string_lossy()
-                            .to_lowercase()
-                            .contains(&needle)
-                })
-                .take(MAX_ROWS)
-                .map(|entry| {
                     let detail = root
                         .as_ref()
                         .and_then(|root| entry.path.strip_prefix(root).ok())
                         .and_then(|relative| relative.parent())
                         .map(|folder| folder.display().to_string())
                         .unwrap_or_default();
-                    Row {
+                    let path = entry.path.to_string_lossy();
+                    if !matches_needle(
+                        &needle,
+                        &[entry.name.as_str(), path.as_ref(), detail.as_str()],
+                    ) {
+                        continue;
+                    }
+                    if known_paths.contains(&entry.path) {
+                        continue;
+                    }
+                    known_paths.insert(entry.path.clone());
+                    rows.push(Row {
                         label: SharedString::from(entry.name.clone()),
                         detail: SharedString::from(detail),
                         key: entry.path.display().to_string(),
                         path: entry.path.clone(),
-                    }
-                })
-                .collect()
-        })
-    })
+                    });
+                }
+            })
+        });
+    }
+    rows
+}
+
+fn matches_needle(needle: &str, values: &[&str]) -> bool {
+    needle.is_empty()
+        || values
+            .iter()
+            .any(|value| value.to_lowercase().contains(needle))
 }
 
 fn search_rows(state: &AppState) -> Vec<Row> {
@@ -212,15 +251,33 @@ pub(super) fn palette_line(
 ) -> impl IntoElement {
     let scrim_state = state.clone();
     let rows_state = state.clone();
-    let rows = computed(move || palette.rows(&rows_state));
+    let rows = computed(move || palette.rows(&rows_state, language));
     let notice_state = state.clone();
     let notice_text = computed(move || notice(&notice_state, &palette, language, rows));
     // The line belongs to the field: its left edge follows the field's own
     // (the overlay's, below 1040), and it is no wider than the field's
-    // reading measure.
+    // reading measure. In full-screen reading it centres on the reading
+    // measure instead of the hidden sidebar.
+    let fullscreen_state = state.clone();
+    let fullscreen = move || {
+        fullscreen_state.fullscreen_reading.get() && fullscreen_state.active.get().is_some()
+    };
     let left = move || {
         let client = shell::client_width_now();
-        Layout::of(client).field_left_at(client, shell::sidebar_width_now())
+        if fullscreen() {
+            let width = (client - 2.0 * tokens::SPACE_3).clamp(0.0, tokens::READING_MEASURE_W);
+            ((client - width) / 2.0).max(tokens::SPACE_3)
+        } else {
+            Layout::of(client).field_left_at(client, shell::sidebar_width_now())
+        }
+    };
+    let width = move || {
+        let client = shell::client_width_now();
+        if fullscreen() {
+            (client - 2.0 * tokens::SPACE_3).clamp(0.0, tokens::READING_MEASURE_W)
+        } else {
+            (client - left() - tokens::FIELD_RIGHT_INSET).clamp(0.0, tokens::FIELD_READING_MAX_W)
+        }
     };
     view()
         .test_id("palette")
@@ -243,12 +300,7 @@ pub(super) fn palette_line(
                 .absolute()
                 .top(px(SPACE_3))
                 .left(move || px(left()))
-                .w(move || {
-                    px(
-                        (shell::client_width_now() - left() - tokens::FIELD_RIGHT_INSET)
-                            .clamp(0.0, tokens::FIELD_READING_MAX_W),
-                    )
-                })
+                .w(move || px(width()))
                 .flex_col()
                 .bg(move || tokens::palette().room)
                 .child(palette_input(state.clone(), language, palette))
@@ -304,7 +356,7 @@ fn palette_input(state: AppState, language: Language, palette: Palette) -> impl 
                 .w_full()
                 .auto_focus(true)
                 .on_change(move |text: &str| palette.set_text(&change_state, text))
-                .on_submit(move |_: &str| submit(&submit_state, palette))
+                .on_submit(move |_: &str| submit(&submit_state, palette, language))
                 .on_key_press(move |key: &str| {
                     if key == "Escape" {
                         room::escape(&key_state);
@@ -407,7 +459,10 @@ fn notice(
     language: Language,
     rows: Memo<Vec<Row>>,
 ) -> Option<SharedString> {
-    if state.root.with(Option::is_none) && state.tabs.with(Vec::is_empty) {
+    if state.root.with(Option::is_none)
+        && state.tabs.with(Vec::is_empty)
+        && state.artifacts.with(Vec::is_empty)
+    {
         return Some(SharedString::from(s(S::NoFolder, language)));
     }
     match palette.mode.get() {
@@ -431,14 +486,14 @@ fn notice(
 
 /// Enter in the palette: open the row the keyboard is on; in the search, the
 /// first Enter sends the query and the next opens what it found.
-fn submit(state: &AppState, palette: Palette) {
+fn submit(state: &AppState, palette: Palette, language: Language) {
     let text = palette.text(state);
     if palette.mode.get() == PaletteMode::Search && palette.submitted.get() != text {
         palette.submitted.set(text.clone());
         state.run_search(&text);
         return;
     }
-    let Some(row) = palette.current_row(state) else {
+    let Some(row) = palette.current_row(state, language) else {
         return;
     };
     let path = row.path.clone();
