@@ -183,12 +183,16 @@ real LLM calls, zero network access):
      extraction, and clean exit handling.
    - **Negative / denial / refusal cases:**
      - Refuses any adapter invocation whose argv lacks the profile's mandatory
-       tool-disable / read-only flags or attempts to run an unverified/arbitrary
+       tool-disable / read-only flags or attempts to run an out-of-scope
        custom command before spawning.
-     - Refuses any untrusted or unverified executable (including a
-       user-supplied binary path pointing to a non-matching or tampered binary
-       for a built-in profile) before spawning, returning a structured
-       content-free diagnostic.
+     - Enforces the chosen pre-activation execution gate (from Unresolved
+       Choice #2) and fails closed before spawning with a structured
+       content-free diagnostic:
+       - if pre-launch trusted binary identity verification is chosen, refuses
+         any non-matching, untrusted, or tampered executable path;
+       - if an enforceable OS-level read-only sandbox is chosen, refuses to
+         spawn when the sandbox cannot be established or enforced, and proves
+         a stub attempting to write to the workspace is blocked by the OS.
      - Refuses `.cmd`/`.bat`/`.ps1` batch shims and direct shell interpreters
        (`sh`, `bash`, `cmd.exe`, `powershell.exe`) before spawning.
      - Refuses missing, relative-ambiguous, or non-executable binary paths
