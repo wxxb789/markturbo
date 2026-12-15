@@ -76,34 +76,77 @@ After this goal ships, a developer can:
 
 - **Storage engine & location:** SQLite via `rusqlite` (`features = ["bundled"]`)
   in WAL mode at `runtime_paths::data_dir()/translation-cache.db` (respecting
-  absolute `MARKTURBO_DATA_DIR`, never inside user git repositories).
-- **Schema & privacy boundary:**
-  - Content-addressed primary key:
-    `SHA-256(source_block_bytes, target_language, provider_or_model_fingerprint)`
-    (lowercase hex or 32-byte blob).
-  - Value column: **plaintext UTF-8** translated block Markdown in the per-user
-    app-data directory (do **not** DPAPI-encrypt the translation cache).
-  - Store **zero** workspace paths, **zero** file paths, and **zero**
-    credentials anywhere in the database.
-- **Retention, concurrency, and fail-safe rules:**
-  - Defaults: **64 MiB** maximum database/entry byte cap and **30-day TTL**,
-    with **LRU eviction** ordered by `last_used_at` (updated on cache hits) and
-    expiry pruning of records older than 30 days.
-  - Bounded `busy_timeout` with **fail-open cache-miss fallback** on lock
-    contention: a locked or unavailable cache never blocks or fails a
-    translation; it degrades to cache-miss cleanly with a content-free
-    diagnostic/log.
+  absolute `MARKTURBO_DATA_DIR`).
+  - **Git-worktree refusal:** before opening or creating the database, resolve
+    the target data directory through canonical path resolution (following
+    symlinks, Windows junctions, and path aliases) and walk ancestors for a
+    `.git` directory or `.git` file; if the resolved location sits inside any
+    Git worktree (including an explicit `MARKTURBO_DATA_DIR` override pointing
+    into a repo or linked worktree), refuse cache open/creation fail-open with
+    a content-free diagnostic and fall back to cache-miss so the cache can
+    never be written inside a Git repository.
+- **Cache key encoding & credential-lookup ordering:**
+  - Compute an unambiguous, versioned, **length-prefixed** SHA-256 key (e.g.
+    `u32` big-endian byte length before every field, plus a fixed schema-domain
+    tag) over:
+    1. provider wire format (`Provider::key()`),
+    2. full normalized endpoint URL (`EndpointIdentity` scheme + host +
+       effective port + normalized API base path),
+    3. resolved model identifier (`ModelConfig` model name),
+    4. normalized target language (`target_language`),
+    5. exact `source_block_bytes`.
+    No delimiter ambiguity is allowed, and switching either endpoint URL or
+    model ID must produce a distinct key with zero cross-endpoint/cross-model
+    collisions.
+  - **Cache lookup before credential resolution:** refactor/split
+    non-secret translation identity derivation (`ModelConfig` / endpoint URL +
+    model ID) from credential vault/environment lookup in
+    `crates/mt-core/src/translate/provider.rs` (`PreparedTranslation::from_settings`
+    currently resolves credentials upfront). Look up all blocks in the local
+    SQLite cache **first**; resolve credentials and construct
+    `PreparedTranslation` **only** when at least one translatable block misses
+    cache. A 100% cache-hit open must perform **zero credential vault reads**,
+    **zero environment-key reads**, **zero consent prompts**, and **zero
+    network calls** (and still works when no credential is configured).
+  - **Value & privacy boundary:** value column stores **plaintext UTF-8**
+    translated block Markdown in the per-user app-data directory (do **not**
+    DPAPI-encrypt the translation cache). Store **zero** workspace paths,
+    **zero** file paths, and **zero** credentials anywhere in the database.
+- **Retention, exact disk metering, concurrency, and fail-safe rules:**
+  - **Exact 64 MiB disk bound:** meter actual on-disk footprint across
+    `translation-cache.db` + `translation-cache.db-wal` +
+    `translation-cache.db-shm` (default cap **64 MiB**, configurable for tests).
+    When inserting or maintaining the cache exceeds the cap, evict oldest
+    entries by `last_used_at` (LRU), run `PRAGMA wal_checkpoint(TRUNCATE)`, and
+    reclaim freed pages (`incremental_vacuum` with `auto_vacuum = INCREMENTAL`
+    or `VACUUM` when needed) so the actual on-disk DB + WAL + SHM size drops
+    back at or below the cap. Refuse to cache a single entry whose size alone
+    exceeds the cap.
+  - **Exact 30-day TTL:** anchor expiry strictly to `last_used_at` (updated on
+    cache hits); entries where `now - last_used_at > 30 days` are treated as
+    expired misses on read and pruned during startup/write maintenance.
+  - **Bounded `busy_timeout` + fail-open:** configure a bounded SQLite
+    `busy_timeout`; any lock contention or I/O failure degrades cleanly to
+    cache-miss without blocking or failing translation, emitting only a
+    content-free diagnostic/log.
   - **Corrupt-DB fail-safe:** if opening or querying the database detects
     corruption (`SQLITE_CORRUPT` / `SQLITE_NOTADB` / schema mismatch), delete
     the corrupt DB (and its `-wal`/`-shm` sidecars) and rebuild cleanly without
     crashing or losing document state.
+  - **Clear/disable generation fencing against in-flight backfills:** maintain
+    a monotonic cache epoch/generation counter incremented on every Clear or
+    disable transition. Capture the epoch before starting an outbound
+    translation; when the response returns, write backfilled entries to SQLite
+    **only** if `translation_cache_enabled` is still `true` **and** the epoch
+    matches the captured epoch (so an in-flight translation can never
+    re-populate a cache that the user cleared or disabled while waiting).
 - **Settings controls (`mt-core::settings` + `ui/settings.rs`):**
   - Add an opt-out toggle in Settings (`translation_cache_enabled`, default
-    `true`; when disabled, perform zero cache reads/writes and do not create
-    the DB file).
+    `true`; when disabled, perform zero cache reads/writes, increment the cache
+    epoch, and do not create the DB file).
   - Add a one-click **Clear translation cache** control in Settings (with
-    stable `.test_id(..)` and accessible label) that deletes cached entries /
-    removes `translation-cache.db` and its WAL/SHM files cleanly.
+    stable `.test_id(..)` and accessible label) that increments the cache epoch
+    and removes `translation-cache.db` and its `-wal`/`-shm` files cleanly.
 - **Partial invalidation:** editing one paragraph invalidates only that
   block's content hash; all unchanged blocks serve immediately from cache with
   zero outbound bytes, and only uncached blocks enter the `TranslationRequest`
@@ -131,12 +174,14 @@ After this goal ships, a developer can:
 - **Outbound consent, cancellation, and layers:**
   - If **every** translatable block hits the local cache, populate the
     bilingual right pane immediately with **zero** consent card, **zero**
-    network calls, and **zero** `motion::Heat` glow.
+    credential lookup, **zero** network calls, and **zero** `motion::Heat` glow.
   - If one or more blocks are uncached, prepare the immutable
     `PreparedTranslationRequest` containing **only** the uncached translatable
-    segments and disclose the exact **uncached byte count**, **uncached block
-    count** (and cached block count if helpful), target language, and endpoint
-    identity in `ui/consent.rs` via `state/manifest.rs`.
+    segments and disclose the exact **uncached translatable segment byte
+    count** (counting only the actual prose `Segment` bytes leaving the device,
+    excluding verbatim code/frontmatter/link-target bytes), **uncached block
+    count**, target language, and endpoint identity in `ui/consent.rs` via
+    `state/manifest.rs`.
   - Keep one global in-flight `RequestSlot` bound to origin tab and source
     revision; register bilingual close/cancel cleanly in `state/layer.rs`'s
     `LAYERS` stack (`Escape` cancels an in-flight translation first; closing
@@ -179,21 +224,35 @@ result:
      structure even against an adversarial fake `TranslationService`.
    - Content-addressed SQLite (`rusqlite` bundled, WAL mode) cache tests in an
      isolated temp `MARKTURBO_DATA_DIR` prove:
-     - exact key derivation
-       `SHA-256(source_block_bytes, target_language, provider_or_model_fingerprint)`
-       and zero workspace/file paths or credentials in the SQLite file;
+     - unambiguous length-prefixed SHA-256 key derivation over
+       `(provider_wire_format, normalized_endpoint_url, resolved_model_id,
+       target_language, source_block_bytes)`, with explicit collision/isolation
+       tests proving switching endpoint URL or model ID misses cache cleanly
+       and proving zero workspace/file paths or credentials appear in the
+       SQLite file;
      - plaintext UTF-8 storage under `translation-cache.db` (never inside a
-       workspace directory);
+       workspace directory), plus an explicit **Git-worktree refusal test**
+       passing `MARKTURBO_DATA_DIR` inside a Git repo/worktree (and via a
+       symlink/alias into a Git repo) and asserting zero DB files are created
+       while translation degrades fail-open to cache-miss;
+     - **cache-before-credentials test:** 100% cache-hit translation succeeds
+       with an unconfigured / failing `CredentialVault` and zero credential
+       lookups;
      - single-paragraph edit invalidates only the changed block — only that
        block is sent to the fake `TranslationService`, while unchanged blocks
        hit cache;
-     - 64 MiB byte cap LRU eviction by `last_used_at` (verified with a
-       configurable test cap + default-constant assertion) and 30-day TTL
-       expiry pruning;
+     - actual on-disk footprint (`db + -wal + -shm`) bounded at or below cap
+       after LRU eviction by `last_used_at` + WAL checkpoint/truncate + space
+       reclamation (verified with a configurable test cap + 64 MiB default
+       constant assertion), single oversized-entry refusal, and 30-day
+       `last_used_at` TTL expiry pruning;
      - bounded `busy_timeout` fail-open cache-miss fallback under an active
        write lock;
      - corrupt-DB fail-safe delete + rebuild (writing garbage bytes to
        `translation-cache.db` recovers cleanly on next open/read/write);
+     - **Clear/disable in-flight backfill race test:** triggering Clear or
+       disabling `translation_cache_enabled` while a translation is in flight
+       prevents the returning response from backfilling `translation-cache.db`;
      - opt-out disabled mode performs zero DB creation/reads/writes, and Clear
        removes cached rows/files cleanly.
    - Stale-revision rejection drops a translation result whose source snapshot
@@ -202,16 +261,20 @@ result:
    - `nsh_testing::Headless` tests (selecting controls via stable `.test_id(..)`
      and accessible labels, with deterministic fake/loopback provider) prove:
      - invoking bilingual translation with uncached blocks opens `ui/consent.rs`
-       disclosing exact uncached byte count, uncached block count, and endpoint
-       identity; cancelling consent sends zero requests;
+       disclosing exact **uncached translatable segment byte count** (matching
+       sum of translatable prose segment bytes, excluding verbatim code/math/
+       frontmatter bytes), uncached block count, and endpoint identity;
+       cancelling consent sends zero requests;
      - approving consent populates the right bilingual pane while leaving the
        source tab **byte-identical and clean** (`dirty == false`) — confirming
        in-place overwrite is retired;
      - re-opening or re-running bilingual translation on the same unchanged
-       document serves 100% from cache with zero consent card, zero provider
-       calls, and zero `Heat` emission;
+       document serves 100% from cache with zero credential lookups, zero
+       consent card, zero provider calls, and zero `Heat` emission;
      - editing one paragraph and re-translating discloses and sends only the
-       modified block's bytes;
+       modified block's translatable segment bytes;
+     - switching configured model or endpoint URL isolates cache entries and
+       discloses uncached blocks for the new identity;
      - left pane follows the active view mode: rendered-vs-rendered in Preview
        and Full-Screen Reading (`state/reading.rs`), and editable source
        (retaining mounted editor state) vs. translated preview in Split;
@@ -223,7 +286,7 @@ result:
      - `Escape` cancels an in-flight translation cleanly and tab-switch
        isolation discards superseded results;
      - Settings cache opt-out toggle and one-click Clear control work end to
-       end.
+       end, including blocking backfill from an already in-flight translation.
 3. **Workspace & architecture gates pass:**
    - `uv run --locked --project .harness .harness/mt.py check ci` exits `0`
      (`GATE: PASS`), including

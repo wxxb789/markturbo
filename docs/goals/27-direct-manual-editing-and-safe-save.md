@@ -113,19 +113,21 @@ After this goal ships, a developer can:
     behind `#[cfg(any(test, feature = "test-vault"))]` or on `AppState`) so
     headless tests verify coalescing deterministically with **zero wall-clock
     sleeps**.
-  - Preserve `web_dirty` deferred WebView updates in `ui/preview/web_pane.rs`
-    (never mutate a WebView from render).
+  - Preserve deferred WebView HTML generation through `WebDocument::new`'s
+    effect/signal boundary in `ui/preview/web_pane.rs` (never mutate a WebView
+    from render).
   - If Goal 26's bilingual pane is present on `main`, manual edits mark only
     touched blocks stale (or reflect cached blocks) without blocking keystrokes
     or triggering automatic outbound requests.
 - **Locked Large-File Responsiveness Oracle (three strictly separated tiers):**
   1. **Deterministic headless UI/scheduling oracle (Goal 27 CI gate):** a burst
-     of `N` rapid edits (e.g. `N >= 20`) on `fixtures/perf/large-10k.md`
-     coalesces to a strictly bounded number of preview rebuilds (verified via
-     the explicit rebuild counter, zero wall-clock sleeps) and proves
-     superseded background preview builds are dropped via `TicketSlot` so the
-     preview always converges to the latest edit and never applies a stale
-     snapshot.
+     of `N` rapid edits (e.g. `N >= 20`) on `fixtures/perf/large-10k.md` driven
+     through a deterministic injectable/manual debounce clock or scheduler
+     schedules and commits **exactly 1** preview rebuild once the debounce
+     window fires (zero wall-clock sleeps), and a controlled out-of-order
+     completion test proves that an older in-flight parse finishing after a
+     newer generation is dropped via `TicketSlot` and can never overwrite the
+     newer preview snapshot.
   2. **Separate core parse regression guard (`mt-core`):** existing
      `crates/mt-core/tests/performance.rs`
      (`parses_a_10k_line_document_quickly`,
@@ -145,13 +147,17 @@ After this goal ships, a developer can:
     round-trip byte-for-byte as CRLF.
   - UTF-8 BOM and detected non-UTF-8 encodings (e.g. GBK, Shift-JIS) are
     preserved losslessly.
-  - Mixed-EOL files follow `mt-core::document::io::encoding::Newline::detect`'s
-    **majority-convention rule** on save (explicitly verified by unit tests).
+  - Mixed-EOL files follow `mt_core::document::io::Newline::detect`'s
+    **majority-convention rule** on save (with exact ties `crlf == lf`
+    resolving to `Newline::Lf`, explicitly verified by unit tests).
 - **Artifact coverage & file safety:**
   - Verify atomic safe save, external-modification refusal, symlink target
-    preservation, and `FILE_SHARE_READ | WRITE | DELETE` (zero long-lived open
-    file handles) across `.cursorrules`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`,
-    and `references/*.md`.
+    preservation, and full Windows sharing (`FILE_SHARE_READ | WRITE | DELETE`
+    with zero long-lived open handles on source files, while preserving the
+    short-lived `FILE_SHARE_READ` verification handle for internal backup
+    deletion in `crates/mt-core/src/document/io/commit/windows_replace.rs`)
+    across `.cursorrules`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, and
+    `references/*.md`.
   - Clear dirty state and retire the tab's DPAPI recovery checkpoint only after
     a verified atomic commit; never silently clobber external disk edits (raise
     the conflict banner with Reload / Overwrite / Save As).
@@ -178,7 +184,8 @@ result:
 1. **Core safe-save, EOL, undo-stack & parse-guard tests pass (`mt-core`):**
    - Round-trip atomic save tests prove byte-exact preservation of uniform LF,
      uniform CRLF, UTF-8 BOM, and legacy encoding, plus explicit verification
-     of `Newline::detect`'s majority-convention rule on mixed-EOL inputs.
+     of `mt_core::document::io::Newline::detect`'s majority-convention rule
+     (including `crlf == lf` LF tie-breaker) on mixed-EOL inputs.
    - External-modification conflict refusal, concurrent rename-over safety, and
      symlink target preservation pass for `.cursorrules`, `AGENTS.md`,
      `CLAUDE.md`, `SKILL.md`, and `references/*.md`.
@@ -197,20 +204,34 @@ result:
        and `Shift+Mod+Z` / `Mod+Y` redoes it, while Tab B retains its own
        independent undo/redo stack; undo/redo also survives Edit/Split/Preview,
        Full-Screen Reading enter/exit, and Settings open/close, and returns
-       `dirty == false` when undone to the saved baseline.
+       `dirty == false` when undone to the saved baseline (including true
+       dirty-baseline verification: editing after a save marks dirty, undoing
+       back to the saved revision clears dirty, and undoing *past* the saved
+       revision into pre-save history keeps `dirty == true` because the buffer
+       again differs from disk).
+     - **`RevisionLedger` precedence & interaction:** while an Approved
+       Revision session is active, `Mod+Z` preserves `RevisionLedger` undo
+       precedence; when a manual edit touches an active proposal hunk, the
+       ledger refuses stale apply/revert cleanly without corrupting the buffer
+       or per-tab undo stack.
      - **Seamless read/full-screen → edit transition:** entering edit from
        Preview or Full-Screen Reading restores editing focus without losing
        document state and updates live preview.
      - **Deterministic large-file preview coalescing (zero wall-clock sleeps):**
-       a burst of `N >= 20` rapid edits on `fixtures/perf/large-10k.md`
-       coalesces to strictly bounded preview rebuilds (`rebuilds < N`, verified
-       via the explicit rebuild counter), drops superseded background builds
-       via `TicketSlot`, and converges to the exact final document text.
+       using a deterministic manual/injectable scheduler clock (zero
+       wall-clock sleeps), a burst of `N >= 20` rapid edits on
+       `fixtures/perf/large-10k.md` schedules and commits **exactly 1**
+       preview rebuild (verified via the explicit rebuild counter); a second
+       controlled out-of-order completion test forces an older in-flight parse
+       to finish after a newer parse and proves `TicketSlot` drops the stale
+       snapshot so the newer preview is never overwritten.
      - **Explicit Save & conflict safety:** editing sets the dirty indicator
        without writing to disk on blur or tab switch; `Mod+S` commits
        atomically, clears the dirty indicator, and retires the tab's recovery
-       checkpoint; an external disk modification triggers the conflict banner
-       instead of silently overwriting.
+       checkpoint; `Shift+Mod+S` Save As writes atomically to the new target,
+       rebinds tab path/stamp cleanly, clears dirty, and retires the old
+       recovery checkpoint; an external disk modification triggers the
+       conflict banner instead of silently overwriting.
 3. **Workspace & architecture gates pass:**
    - `uv run --locked --project .harness .harness/mt.py check ci` exits `0`
      (`GATE: PASS`), including

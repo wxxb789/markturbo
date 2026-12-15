@@ -36,10 +36,12 @@ Four outcomes build toward this direction in order, one goal per PR:
    implicit auto-save) with DPAPI recovery checkpoints, and byte-exact uniform
    LF/CRLF + BOM + encoding preservation.
 4. **Goal 28 (`ready`)** — Selection-scoped inline agent-assisted editing via a
-   built-in, pre-launch verified, read-only local coding agent CLI adapter
-   (starting with `pi` strictly stdin → stdout with mandatory tool-disabling
-   flags, isolated empty temp working directory, one-use consent, and inline
-   diff Accept/Reject).
+   built-in, execution-free pre-launch verified, read-only local coding agent
+   CLI adapter (starting with `pi` strictly stdin → stdout structured JSON
+   print mode with mandatory tool-disabling flags, isolated empty temp working
+   directory + isolated `PI_CODING_AGENT_DIR` + default-deny env allowlist,
+   one-use consent bound to verified image identity, and inline diff
+   Accept/Reject; full-file selection refused).
 
 ## Enduring Architectural Invariants
 
@@ -78,7 +80,8 @@ Four outcomes build toward this direction in order, one goal per PR:
      (`motion::Heat`). Local actions (discovery, reading, cache hits,
      navigation, manual editing, local saves) never glow.
    - The overlay layer stays `PointerEvents::BoxNone`. Never mutate a WebView
-     from render; use `web_dirty` + deferred signal updates.
+     from render; defer HTML generation through an effect writing to a
+     `Signal<String>` (`WebDocument::new` in `ui/preview/web_pane.rs`).
 
 4. **User-text safety, consent, storage, and privacy.**
    - Opening, discovering, reading, rendering, reading the local translation
@@ -87,26 +90,35 @@ Four outcomes build toward this direction in order, one goal per PR:
    - **Ordinary files stay ordinary files:**
      - Preserve detected encoding and UTF-8 BOM losslessly; preserve uniform LF
        and uniform CRLF line endings byte-for-byte; normalize mixed-EOL files
-       via `mt-core::document::io::encoding::Newline::detect`'s
-       majority-convention rule on save.
+       via `mt_core::document::io::Newline::detect`'s majority-convention rule
+       on save (ties `crlf == lf` break to `Newline::Lf`).
      - Explicit Save (`Mod+S` / `Shift+Mod+S`) plus DPAPI-encrypted recovery
        checkpoints (`mt-core::recovery`) only — never perform implicit
        auto-save on blur, timer, or tab switch.
-     - Never hold open file handles between reads/writes or use restrictive
-       Windows share modes; refuse silent overwrite on external modification.
+     - Never hold open source file handles between reads/writes or use
+       restrictive Windows share modes on source file handles (internal
+       verified backup deletion in `document/io/commit/windows_replace.rs`
+       retains its short-lived `FILE_SHARE_READ` verification handle); refuse
+       silent overwrite on external modification.
    - **Non-destructive translation & local cache boundary (Goal 26):**
      - In-place whole-document translation overwrite is retired; the only
        translation outputs are the non-destructive side-by-side bilingual
        reading view and Copy translated text.
      - The local block cache lives in `runtime_paths::data_dir()/translation-cache.db`
        (SQLite via `rusqlite` `features = ["bundled"]`, WAL mode, respecting
-       `MARKTURBO_DATA_DIR`, never inside git repos), storing plaintext UTF-8
-       translated block values keyed solely by
-       `SHA-256(source_block_bytes, target_language, provider_or_model_fingerprint)`
-       with zero workspace/file paths and zero credentials, 64 MiB max size,
-       30-day TTL, LRU eviction, fail-open cache-miss fallback on lock
-       contention, corrupt-DB delete+rebuild, opt-out toggle, and one-click
-       Clear in Settings.
+       `MARKTURBO_DATA_DIR` while refusing any override resolving inside a Git
+       worktree including via symlinks/junctions/aliases), storing plaintext
+       UTF-8 translated block values keyed by an unambiguous length-prefixed
+       SHA-256 over `(provider_wire_format, normalized_endpoint_url,
+       resolved_model_id, target_language, source_block_bytes)` with zero
+       workspace/file paths and zero credentials. Cache lookup precedes
+       credential resolution so 100% cache-hit opens perform zero credential
+       reads and zero network calls. Enforces 64 MiB actual on-disk footprint
+       (`db + -wal + -shm`), 30-day TTL anchored to `last_used_at`, LRU
+       eviction + WAL checkpoint/truncate + space reclamation, fail-open
+       cache-miss fallback on lock contention, corrupt-DB delete+rebuild,
+       Clear/disable generation fencing against in-flight backfills, opt-out
+       toggle, and one-click Clear in Settings.
      - Only the existing configured model endpoint behind `TranslationService`
        is used (no extra vendor catalog).
    - **One-use outbound consent & local read-only CLI boundary (Goal 28):**
@@ -116,16 +128,22 @@ Four outcomes build toward this direction in order, one goal per PR:
      - Every remote model request (uncached Translation blocks, Review,
        Revision) and every built-in local coding agent CLI invocation requires
        explicit **one-use consent** via `ui/consent.rs` disclosing exact
-       outbound scope and target identity. Zero silent per-session trust
-       bypasses, zero automatic whole-file rewrites, zero unapproved mutations
-       of source files.
-     - Local agent CLI execution admits only built-in, pre-launch verified,
-       read-only adapters (starting with `pi` strictly stdin → stdout with
-       hard-coded tool-disabling flags), isolated empty temp `current_dir`,
-       direct argv (refusing shell shims/interpreters and arbitrary custom
-       executables), sanitized env, wall-clock timeout and stdout/stderr byte
-       caps with Windows Job Object / process-group tree kill and
-       `CREATE_NO_WINDOW`, and post-run `SourceSnapshot` + disk-stamp conflict
+       outbound scope and target identity (bound for CLI adapters to exact
+       verified image identity/digest, full argv, and frozen request). Zero
+       silent per-session trust bypasses, zero binary execution before consent,
+       zero automatic whole-file rewrites (including refusing full-file
+       selection), and zero unapproved mutations of source files.
+     - Local agent CLI execution admits only built-in, execution-free
+       pre-launch verified, read-only adapters (starting with `pi` strictly
+       stdin → stdout structured JSON print mode with hard-coded tool-disabling
+       flags), isolated empty temp `current_dir` and isolated
+       `PI_CODING_AGENT_DIR` / `--agent-dir`, default-deny env allowlist with
+       no shell-command auth hooks, direct argv (refusing shell
+       shims/interpreters, workspace-planted binaries, and arbitrary custom
+       executables), launch-time TOCTOU image re-verification, wall-clock
+       timeout and stdout/stderr byte caps with pre-execution Windows
+       non-breakaway Job Object attachment (`CREATE_NO_WINDOW`) or Unix
+       process-group kill, and post-run `SourceSnapshot` + disk-stamp conflict
        verification.
    - Credentials, secrets, and user document content never enter settings
      plaintext, logs, process arguments, telemetry, or test/acceptance evidence.

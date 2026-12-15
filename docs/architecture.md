@@ -978,21 +978,28 @@ identity, local/remote and transport facts, and content scope, then consumes a
 one-use authorization before transport or subprocess execution can run. Opening,
 editing, rendering, searching, instruction/Skill discovery, local translation
 cache reads, context resolution, and recovery create no such authorization and
-send no model request or spawn no CLI process.
+send no model request and spawn no CLI process.
 
 The same one-use authorization discipline governs the local read-only coding
 agent CLI adapter boundary (`mt-core`, approved 2026-12-15 for Goal 28): only
 built-in verified read-only profiles (starting with `pi` in non-interactive
-stdin → stdout print mode with hard-coded tool-disabling flags) are admissible.
-Before spawning, the adapter verifies trusted binary identity on the canonical
-absolute path (refusing `.cmd`/`.bat`/`.ps1` shims, shell interpreters, and
-tampered/unverified binaries), isolates `current_dir` to an empty per-invocation
-temp directory, passes request bytes strictly over stdin with a sanitized
-environment, enforces wall-clock timeout and stdout/stderr byte caps with
-Windows Job Object / process-group tree termination and `CREATE_NO_WINDOW`, and
-re-verifies `SourceSnapshot` and disk stamp before offering inline diff
-application. Arbitrary user executables and silent per-session trust bypasses
-are refused.
+stdin → stdout structured JSON print mode with hard-coded tool-disabling flags)
+are admissible. Verification is strictly execution-free before consent: the
+adapter authenticates trusted binary identity on the canonical absolute path
+(pinned trusted SHA-256 digest and/or OS publisher/Authenticode signature,
+refusing `.cmd`/`.bat`/`.ps1` shims, shell interpreters, workspace-planted
+binaries, and tampered/unverified binaries), binds one-use consent to the exact
+verified image identity, full argv, and frozen request, and re-verifies image
+identity at launch to detect TOCTOU swaps. Each run isolates `current_dir` and
+agent config (`PI_CODING_AGENT_DIR` / `--agent-dir`) to an empty per-invocation
+temp root under a default-deny environment allowlist with no shell-command
+credential hooks, passes structured request bytes strictly over stdin, enforces
+wall-clock timeout and stdout/stderr byte caps with pre-execution Windows
+non-breakaway Job Object attachment (`CREATE_NO_WINDOW` + `CREATE_SUSPENDED`/
+`PROC_THREAD_ATTRIBUTE_JOB_LIST`) or Unix process-group kill, and re-verifies
+`SourceSnapshot` and disk stamp before offering inline diff application.
+Arbitrary user executables, full-file selection replacement, and silent
+per-session trust bypasses are refused.
 
 Transport and adapter failures are converted to content-free diagnostics;
 credentials, request bodies, CLI payloads, and provider/CLI response bodies are
@@ -1164,7 +1171,11 @@ Ordered by how cheap they are:
 - MDX components render as placeholders; there is no MDX runtime.
 - A web preview page whose escaped UTF-16 length exceeds the WebView2
   `NavigateToString` limit shows a diagnostic; the editor and native preview stay live.
-- Translation is the one feature that leaves the machine *on its own*, and only
-  when the user invokes it with a key configured. What crosses the wire is prose
-  the user asked to have translated. The Web preview's sandbox and resource
-  policy are separate from model transport. See Web preview isolation above.
+- Only user-initiated, one-use-consented model operations (Semantic Review,
+  Approved Revision, uncached Translation segments, and—under the 2026-12-15
+  contract amendment—selection-scoped built-in read-only local coding agent CLI
+  adapters) can transmit disclosed document content off-device or spawn a local
+  CLI subprocess. Opening, editing, rendering, searching, discovery, local
+  translation cache reads, context resolution, and recovery remain strictly
+  local-only. The Web preview's sandbox and resource policy are separate from
+  model transport. See Web preview isolation above.
