@@ -120,26 +120,33 @@ After this goal ships, a developer can:
     DPAPI-encrypt the translation cache). Store **zero** workspace paths,
     **zero** file paths, and **zero** credentials anywhere in the database.
 - **Retention, exact disk metering, concurrency, and fail-safe rules:**
-  - **Exact 64 MiB disk bound & conservative pre-write WAL headroom budget:**
+  - **Exact 64 MiB disk bound including pre-truncation WAL checkpoint peak:**
     meter actual on-disk footprint across `translation-cache.db` +
     `translation-cache.db-wal` + `translation-cache.db-shm` (default cap
-    **64 MiB**, configurable for tests). Enforce a **conservative pre-write
-    headroom check before every write or maintenance transaction** (inserts,
-    LRU `last_used_at` touch updates, and eviction deletes — since all append
-    WAL frames):
-    - if `current_db_wal_shm_bytes + conservative_txn_overhead > cap`, first
-      attempt `PRAGMA wal_checkpoint(TRUNCATE)` and (when room is still needed
-      and WAL checkpointing succeeds) LRU eviction by `last_used_at` + page
-      reclamation (`incremental_vacuum` with `auto_vacuum = INCREMENTAL` or
-      `VACUUM` when needed) so the actual on-disk footprint drops back with
-      sufficient headroom;
-    - if checkpoint/reclaim cannot free enough headroom (for example because a
-      **pinned WAL reader** blocks WAL truncation — even when the DB is
-      currently slightly below 64 MiB), **skip/degrade that write or LRU
-      update fail-open** (do not start a WAL-appending transaction that would
-      push `db + -wal + -shm` over the cap, emitting only a content-free
-      diagnostic) rather than exceeding 64 MiB. Refuse to cache a single entry
-      whose size + transaction overhead alone exceeds the cap.
+    **64 MiB**, configurable for tests). Because a WAL checkpoint copies
+    frames into the main DB file *before* truncating `-wal`, its transient
+    pre-truncation peak (`current_db + wal_backfill_upper_bound + current_wal
+    + current_shm`) can exceed the cap if triggered near 64 MiB:
+    - set `PRAGMA wal_autocheckpoint = 0` (disabling unbudgeted
+      auto-checkpoints and avoiding unbudgeted close-time checkpoint spikes);
+    - proactively reserve checkpoint headroom well below the cap (for example,
+      enforcing a bounded WAL ceiling `wal_cap` and triggering budgeted
+      checkpoint/eviction proactively while reserving at least
+      `wal_backfill_upper_bound` / `2 * wal_cap` headroom below 64 MiB);
+    - run an explicit budgeted `PRAGMA wal_checkpoint(TRUNCATE)` **only** when
+      `current_db + wal_backfill_upper_bound + current_wal + current_shm <= cap`
+      (followed by LRU eviction by `last_used_at` + `incremental_vacuum` with
+      `auto_vacuum = INCREMENTAL` when room is still needed, avoiding any
+      full `VACUUM` whose temporary copy could double footprint past the cap);
+    - enforce a **conservative pre-write headroom check before every write or
+      maintenance transaction** (inserts, LRU `last_used_at` touch updates, and
+      eviction deletes — since all append WAL frames): if
+      `current_db_wal_shm_bytes + conservative_txn_overhead` cannot leave the
+      reserved checkpoint headroom (or if a **pinned WAL reader** prevents
+      budgeted checkpoint/reclaim), **skip/degrade that write or LRU update
+      fail-open** (emitting only a content-free diagnostic) before any
+      unbudgeted growth can occur. Refuse to cache a single entry whose size +
+      transaction/checkpoint headroom alone exceeds the cap.
   - **Exact 30-day TTL:** anchor expiry strictly to `last_used_at` (updated on
     cache hits); entries where `now - last_used_at > 30 days` are treated as
     expired misses on read and pruned during startup/write maintenance.
@@ -275,9 +282,15 @@ result:
        after LRU eviction by `last_used_at` + WAL checkpoint/truncate + space
        reclamation (verified with a configurable test cap + 64 MiB default
        constant assertion), single oversized-entry refusal, and 30-day
-       `last_used_at` TTL expiry pruning, plus a **pinned-WAL-reader headroom
-       cap test** starting from a below-cap DB where the next insert or LRU
-       `last_used_at` update transaction would exceed the cap under an active
+      `last_used_at` TTL expiry pruning, plus:
+      - a **pre-truncation checkpoint peak test** that explicitly observes
+        transient `db + -wal + -shm` size *during* checkpointing (before `-wal`
+        truncation completes, with `PRAGMA wal_autocheckpoint = 0` verified)
+        and proves even the pre-truncation peak never exceeds the configured
+        cap;
+      - a **pinned-WAL-reader headroom cap test** starting from a below-cap DB
+        where the next insert or LRU `last_used_at` update transaction would
+        exceed the cap (or its reserved checkpoint headroom) under an active
        pinned read transaction and proving the write degrades fail-open
        *before* `db + -wal + -shm` ever exceeds the configured cap;
      - bounded `busy_timeout` fail-open cache-miss fallback under an active

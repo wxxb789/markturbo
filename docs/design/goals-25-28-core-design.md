@@ -118,10 +118,13 @@ Four outcomes build toward this direction in order, one goal per PR:
        workspace/file paths and zero credentials. Cache lookup precedes
        credential resolution so 100% cache-hit opens perform zero credential
        reads and zero network calls. Enforces 64 MiB actual on-disk footprint
-       (`db + -wal + -shm`) with a conservative pre-write headroom check before
-       every write/LRU/eviction transaction under pinned WAL readers, 30-day
-       TTL anchored to `last_used_at`, LRU eviction + WAL checkpoint/truncate +
-       space reclamation, fail-open cache-miss fallback on lock contention,
+       (`db + -wal + -shm`), including transient pre-truncation WAL checkpoint
+       peaks (`PRAGMA wal_autocheckpoint = 0`, proactive checkpoint headroom
+       reservation, and conservative pre-write headroom checks before every
+       write/LRU/eviction transaction including under pinned WAL readers),
+       30-day TTL anchored to `last_used_at`, LRU eviction + budgeted WAL
+       checkpoint/truncate + incremental reclamation, fail-open cache-miss
+       fallback on lock contention,
        corrupt-DB delete+rebuild, mutex-serialized
        Clear/disable epoch fencing against in-flight backfills, opt-out toggle,
        and one-click Clear in Settings.
@@ -147,8 +150,11 @@ Four outcomes build toward this direction in order, one goal per PR:
        terminal `agent_settled` `aborted != true` with hard-coded
        tool-disabling flags), airtight platform-enforced verify-to-load image
        binding (Windows `FILE_SHARE_READ`-only handle +
-       `GetFinalPathNameByHandleW` + reparse-point check + suspended
-       `QueryFullProcessImageNameW` match; Unix sealed immutable image via
+       `GetFinalPathNameByHandleW` + reparse-point check + mapped-object
+       identity proof before `ResumeThread` via locked ancestor handles &
+       image/section object verification or OS-protected non-user-writable
+       install dir, never path-string equality alone; Unix sealed immutable
+       image via
        `memfd_create` seals or fail-closed refusal), isolated empty temp
        `current_dir` and isolated `PI_CODING_AGENT_DIR` / `--agent-dir`,
        default-deny env allowlist with no shell-command auth hooks, direct argv

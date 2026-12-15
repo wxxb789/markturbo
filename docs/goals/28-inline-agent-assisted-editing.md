@@ -171,14 +171,30 @@ diagnostic if any gate fails):
         3. derive the canonical load path from the held handle via
            `GetFinalPathNameByHandleW`, and verify no path component is a
            reparse point or unstable volume alias;
-        4. while still holding that handle open, spawn `CreateProcessW` with
-           `CREATE_SUSPENDED | CREATE_NO_WINDOW` and attach the non-breakaway
-           Job Object;
-        5. verify the suspended process's loaded image path via
-           `QueryFullProcessImageNameW` matches the held handle's final path
-           before calling `ResumeThread` (terminating the suspended process
-           immediately on any mismatch);
-        6. fail closed immediately if any step cannot be proven.
+       4. note that `QueryFullProcessImageNameW` returns only a path string
+          and cannot by itself defeat an ancestor-directory swap to a
+          same-named replacement; therefore prove **mapped-object identity**
+          (not merely name equality) across `CreateProcessW`:
+          - **Option A (mutable/user-writable install path):** hold
+            non-renamable/non-deletable directory handles (without
+            `FILE_SHARE_DELETE`) on every mutable ancestor directory component
+            together with the `FILE_SHARE_READ`-only binary handle across
+            `CreateProcessW` (`CREATE_SUSPENDED | CREATE_NO_WINDOW`) + Job
+            Object attachment, **and** before `ResumeThread` verify the
+            suspended process's loaded image file/section object identity
+            matches the verified handle (e.g. comparing
+            `GetFileInformationByHandle` volume serial + file index on the
+            verified image and verifying the suspended process's mapped image
+            section / header bytes via `NtQueryVirtualMemory` /
+            `ReadProcessMemory` against the held handle); **or**
+          - **Option B (OS-protected install path):** load from an
+            OS-protected, non-user-writable directory (where ancestor swap is
+            impossible under the current user's privileges) while holding the
+            verified `FILE_SHARE_READ`-only handle across `CreateProcessW` +
+            Job Object attachment and verifying the suspended process's image
+            object identity before `ResumeThread`;
+       5. explicitly refuse (`TerminateProcess`, never `ResumeThread`) and
+          fail closed immediately whenever object identity cannot be proven.
       - On **Unix (non-primary / CI compatibility)**: note that `fexecve` binds
         only an inode and does **not** guarantee immutable bytes if the file is
         mutated in place. Require executing from a freshly verified immutable
@@ -365,12 +381,13 @@ each item with its exact command and result:
        1. authorize a verified stub binary, replace its bytes on disk between
           consent and launch, and assert launch fails closed with zero
           execution of the swapped binary;
-      2. **post-verification path/namespace mismatch refusal:** inject/simulate
-         a mismatch between the held handle's `GetFinalPathNameByHandleW` path
-         (or reparse-point component) and the suspended process's
-         `QueryFullProcessImageNameW` path after verification, and prove the
-         suspended process is terminated before `ResumeThread` with zero
-         execution;
+      2. **post-verification same-path different-object & namespace mismatch
+        refusal:** test both (a) a path/reparse-point mismatch and (b) a
+        **same-path, different-object** mismatch (simulating an ancestor-dir
+        swap where the path string matches identically, but the volume serial /
+        file index or mapped section identity differs from the verified held
+        handle), proving the suspended process is refused via
+        `TerminateProcess` (never `ResumeThread`) with zero execution;
       3. **post-verification in-place content mutation refusal:** prove
          Windows `FILE_SHARE_READ`-only handle locking rejects in-place write
          and delete/rename mutations until image load completes, and on Unix
