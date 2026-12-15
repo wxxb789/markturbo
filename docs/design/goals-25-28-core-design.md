@@ -28,8 +28,9 @@ Four outcomes build toward this direction in order, one goal per PR:
    with live preview, atomic safe save, undo/dirty state, and zero-jank
    responsiveness on large files.
 4. **Goal 28** — Inline agent-assisted editing on a selected paragraph or
-   section via a configurable local coding agent CLI adapter (e.g. `pi`), with
-   inline diff review and explicit accept/reject.
+   section via a built-in verified read-only local coding agent CLI adapter
+   (e.g. `pi` with all tools disabled), with inline diff review and explicit
+   accept/reject.
 
 ## Enduring Architectural Invariants
 
@@ -71,9 +72,12 @@ Four outcomes build toward this direction in order, one goal per PR:
 4. **User-text safety, consent, and privacy.**
    - Opening, discovering, reading, rendering, manual editing, and local
      recovery remain 100% local-only operations; they send zero bytes externally.
-   - Ordinary files stay ordinary files: preserve encoding, BOM, and line
-     endings losslessly; never hold long-lived file handles or restrictive
-     Windows share modes; refuse silent overwrite on external modification.
+   - Ordinary files stay ordinary files: preserve detected encoding and BOM
+     losslessly and preserve uniform LF/CRLF line endings byte-for-byte
+     (mixed-EOL files follow `mt-core::document::io::encoding::Newline::detect`'s
+     majority-convention rule on save, matching Goal 27); never hold long-lived
+     file handles or restrictive Windows share modes; refuse silent overwrite
+     on external modification.
    - Any operation that transmits document text to a remote model endpoint or
      invokes an external agent CLI discloses exact outbound scope and requires
      explicit user consent before execution. No silent sends, no automatic

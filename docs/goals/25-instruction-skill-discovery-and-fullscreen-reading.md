@@ -52,7 +52,8 @@ After this goal ships, a developer can:
     home directory).
   - For each discovered Skill, expose both its `SKILL.md` entrypoint and its
     supporting files under `references/` (plus `scripts/` and `assets/` where
-    present and text-openable) in the tree/switcher so reviewing a skill's
+    present and admitted by path/extension classification via
+    `DocType::is_document`) in the tree/switcher so reviewing a skill's
     reference docs takes one click.
   - Reuse `DiscoveryCache` (or equivalent stamp-validated caching) for global
     roots and keep workspace discovery off the UI thread with latest-wins
@@ -70,9 +71,9 @@ After this goal ships, a developer can:
     switcher) with instant substring/path filtering, clear `Project` / `User`
     origin and harness labels, and keyboard navigation.
   - Opening any discovered instruction file, `SKILL.md`, or supporting file
-    (`references/*`, `scripts/*`, `assets/*` when text-openable) opens or
-    focuses its tab via existing `AppState` file-open paths and participates in
-    live disk watching (`state/disk.rs`).
+    (`references/*`, `scripts/*`, `assets/*` when admitted by
+    `DocType::is_document`) opens or focuses its tab via existing `AppState`
+    file-open paths and participates in live disk watching (`state/disk.rs`).
   - Keep discovery 100% local-only: zero outbound network calls, zero consent
     prompts, zero glow (`Heat`).
   - Virtualize unbounded lists (following `nsh_core::element::list`) if the
@@ -147,7 +148,9 @@ intervention, and the final report pairs each item with its command and result:
    - Unit/integration tests prove `.cursorrules`, `.cursor/rules/*`,
      `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `*.instructions.md`, and
      `SKILL.md` + supporting files under `references/`, `scripts/`, and
-     `assets/` (filtering out non-text/binary files via `DocType::is_document`)
+     `assets/` (admitting only path/extension-allowlisted document types via
+     `DocType::is_document` — e.g. excluding `.png`/`.exe`/`.zip` by extension;
+     `DocType::is_document` is path-based classification, not content sniffing)
      are discovered across both injected project roots and injected user/global
      roots with deterministic ordering, harness attribution, canonical-path
      deduplication, alias preservation, and zero reads of the host machine's
@@ -199,7 +202,9 @@ intervention, and the final report pairs each item with its command and result:
      `README.md` shortcuts/usage if user-visible controls changed) stay
      accurate.
 5. **Deferred live-desktop verification recorded, not faked:**
-   - Live-desktop verification of real Win32/macOS/GTK `WindowMode::FullScreen`
-     transitions, OS chrome restoration, and visual/frame behavior is
-     explicitly listed as pending for the trailing Goals 25–28 live-desktop
-     verification target (Goal 29), never claimed from headless runs.
+   - Live-desktop verification of real Windows 11 x64 (Win32)
+     `WindowMode::FullScreen` transitions, OS chrome restoration, and
+     visual/frame behavior is explicitly listed as pending for the trailing
+     Goals 25–28 live-desktop verification target (Goal 29), never claimed from
+     headless runs. Linux headless tests and macOS arm64 builds remain
+     CI compile/headless compatibility checks only, not live-desktop targets.

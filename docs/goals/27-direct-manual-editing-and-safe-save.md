@@ -125,8 +125,9 @@ Once refined to `ready`, completion will be verified headlessly with zero human
 intervention via:
 
 1. **`mt-core` tests:**
-   - Lossless round-trip atomic save (uniform LF, uniform CRLF, mixed-EOL
-     policy, BOM, and encoding preservation), external-modification refusal,
+   - Round-trip atomic save (byte-exact uniform LF and uniform CRLF, BOM, and
+     encoding preservation, plus explicit coverage of the `Newline::detect`
+     majority-convention rule for mixed-EOL files), external-modification refusal,
      concurrent rename-over safety, and symlink target preservation for
      `.cursorrules`, `AGENTS.md`, `SKILL.md`, and `references/*`.
    - Existing core parse regression guard
