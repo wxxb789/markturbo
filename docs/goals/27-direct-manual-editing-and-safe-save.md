@@ -66,14 +66,14 @@ After this goal ships, a developer can:
     blocks stale (or reflect cached blocks) without blocking keystrokes or
     triggering automatic network calls.
 - **Atomic safe save & text safety (`mt-core` + `mt-app`):**
-  - Exercise and harden lossless atomic save across all instruction and skill
-    file types (`.cursorrules`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`,
-    `references/*.md`) including uniform LF, uniform CRLF, mixed line endings
-    (preserving `mt-core::document::io::encoding::Newline::detect`'s documented
-    majority-convention rule — or explicitly documenting any change if
-    per-line preservation is adopted), UTF-8 BOM, non-UTF-8 encodings,
-    symlinked instruction files, and concurrent external writes (conflict
-    banner + reload/overwrite/Save As choices).
+  - Exercise and harden atomic save across all instruction and skill file types
+    (`.cursorrules`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `references/*.md`),
+    preserving detected encoding, UTF-8 BOM, and uniform LF/CRLF line endings
+    byte-for-byte while normalizing mixed-EOL files via
+    `mt-core::document::io::encoding::Newline::detect`'s majority-convention
+    rule (matching [Core Design](../design/goals-25-28-core-design.md)),
+    alongside symlinked instruction files and concurrent external writes
+    (conflict banner + reload/overwrite/Save As choices).
   - Preserve **explicit Save** semantics (`Mod+S` / `Shift+Mod+S`) plus
     encrypted local recovery checkpoints (`mt-core::recovery`); never perform
     implicit auto-save on blur, timer, or tab switch.
@@ -111,13 +111,6 @@ recommended defaults noted):
      responsiveness proof.
    - **Live-desktop frame-time oracle:** deferred to the trailing Goals 25–28
      live-desktop verification target (Goal 29).
-3. **Mixed line-ending policy:** Confirm whether Goal 27 retains `mt-core`'s
-   current majority-rule `Newline::detect` normalization on save (writing
-   dominant CRLF or LF while keeping uniform files byte-identical) or extends
-   `LoadedFile` for exact per-line mixed-EOL preservation. *(Recommended
-   default: retain current majority-rule `Newline::detect` and cover uniform
-   LF, uniform CRLF, and mixed-EOL majority behavior with explicit regression
-   tests.)*
 
 ## Provisional Basis for Acceptance
 

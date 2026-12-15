@@ -69,12 +69,21 @@ After this goal ships, a developer can:
       implemented, and verified before activation.
     - Ship only built-in adapter profile(s) with **hard-coded, verified
       tool-disabling / print-only flags** (starting with `pi` invoked strictly
-      stdin → stdout with all file/shell tools disabled). Users may point to
-      their installed executable path for a built-in profile (resolved to an
-      absolute canonical path, refusing `.cmd`/`.bat`/`.ps1` shell shims,
-      shell interpreters `sh`/`bash`/`cmd.exe`/`powershell.exe`, and any
-      profile/configuration missing its mandatory tool-disable flags) — never
-      strip or override the mandatory tool-disable flags.
+      stdin → stdout with all file/shell tools disabled); mandatory
+      tool-disable flags can never be stripped or overridden.
+    - **Enforceable executable trust / isolation required before activation:**
+      Do **not** accept an arbitrary user-specified executable path for a
+      built-in profile without enforceable trust or isolation. Before Goal 28
+      may activate (`Status: ready`), the built-in adapter must enforce either
+      **pre-launch trusted binary identity verification** (e.g. pinned binary
+      digest / publisher signature / verified install-location and version
+      identity check for the built-in profile, rejecting any tampered or
+      substituted binary) **or** an **enforceable OS-level read-only sandbox**
+      (e.g. Windows AppContainer / restricted-token sandbox preventing
+      workspace writes regardless of executable identity). In all cases,
+      resolve to an absolute canonical path and refuse `.cmd`/`.bat`/`.ps1`
+      shell shims, shell interpreters (`sh`/`bash`/`cmd.exe`/`powershell.exe`),
+      and any profile/configuration missing its mandatory tool-disable flags.
     - **Empty temporary working directory:** Spawn every agent CLI subprocess
       with `current_dir` set to an empty, isolated per-invocation scratch
       directory under OS temp (never the user's workspace root or the open
@@ -144,13 +153,16 @@ recommended defaults noted):
    diff approval), and `docs/architecture.md:960` (confirming one-use
    authorization applies to every local CLI run). Goal 28 cannot activate
    before this amendment merges.
-2. **Exact `pi` CLI invocation contract & tool-disabling flags:** Verify the
-   exact non-interactive flags for `pi` (and its minimum supported version /
-   flag-support check) that strictly disable all tool use and filesystem/shell
-   access in stdin → stdout print-only mode, plus its exact stdout schema.
-   Arbitrary custom user binaries remain out of scope for Goal 28 unless a
-   separate enforceable OS-sandbox prerequisite is designed and verified before
-   activation.
+2. **Exact `pi` CLI invocation contract, tool-disabling flags & binary trust
+   boundary:** Verify the exact non-interactive flags for `pi` (and its
+   minimum supported version / flag-support check) that strictly disable all
+   tool use and filesystem/shell access in stdin → stdout print-only mode,
+   plus its exact stdout schema, **and** lock the enforceable execution gate
+   required before activation: either pre-launch trusted binary identity
+   verification (pinned digest / publisher signature / verified install
+   identity) or an enforceable OS-level read-only sandbox. Arbitrary
+   user-specified executable paths and custom commands remain refused without
+   that trust or sandbox boundary.
 3. **Context window around selection:** Whether to send strictly the selected
    bytes only, or optionally include the enclosing heading/paragraph neighbors
    as read-only context (disclosed in the consent manifest). *(Recommended
@@ -173,6 +185,10 @@ real LLM calls, zero network access):
      - Refuses any adapter invocation whose argv lacks the profile's mandatory
        tool-disable / read-only flags or attempts to run an unverified/arbitrary
        custom command before spawning.
+     - Refuses any untrusted or unverified executable (including a
+       user-supplied binary path pointing to a non-matching or tampered binary
+       for a built-in profile) before spawning, returning a structured
+       content-free diagnostic.
      - Refuses `.cmd`/`.bat`/`.ps1` batch shims and direct shell interpreters
        (`sh`, `bash`, `cmd.exe`, `powershell.exe`) before spawning.
      - Refuses missing, relative-ambiguous, or non-executable binary paths
