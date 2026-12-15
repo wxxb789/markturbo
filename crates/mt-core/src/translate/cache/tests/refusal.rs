@@ -46,7 +46,14 @@ fn a_directory_redirect_into_a_git_worktree_is_refused() {
     let link = root.path().join("redirected-data");
     assert!(redirect(&link, repo.path()), "the host needs a redirect");
     let cache = cache(&link, 256 * 1024, true);
-    assert_eq!(cache.refusal(), Some(Refusal::GitWorktree));
+    assert!(
+        matches!(
+            cache.refusal(),
+            Some(Refusal::Symlink | Refusal::GitWorktree)
+        ),
+        "a redirected data directory was accepted: {:?}",
+        cache.refusal()
+    );
     assert_eq!(cache.store(0, &[entry(key(2), "value")]), 0);
     assert!(!repo.path().join(FILE).exists(), "the target was written");
     assert!(!repo.path().join(format!("{FILE}-wal")).exists());
@@ -218,4 +225,36 @@ fn a_sidecar_redirect_after_open_refuses_every_operation() {
     assert_eq!(cache.store(cache.epoch(), &[entry(key(16), "late")]), 0);
     assert!(!cache.clear(), "Clear followed the after-open redirect");
     assert_eq!(bytes(&target), b"do not touch");
+}
+
+#[test]
+fn a_data_directory_redirect_after_construction_refuses_clear_and_writes() {
+    let root = dir();
+    let data = root.path().join("data");
+    fs::create_dir(&data).expect("the data directory");
+    let cache = cache(&data, 256 * 1024, true);
+    assert_eq!(cache.store(cache.epoch(), &[entry(key(31), "kept")]), 1);
+    cache.close_for_test();
+    let outside = root.path().join("outside");
+    fs::create_dir(&outside).expect("the redirect target");
+    let sentinel = outside.join(FILE);
+    fs::write(&sentinel, b"do not touch").expect("the target sentinel");
+    let backup = root.path().join("backup");
+    fs::rename(&data, &backup).expect("move the verified data directory");
+    assert!(
+        redirect(&data, &outside),
+        "the host cannot redirect the data directory"
+    );
+
+    assert!(
+        !cache.clear(),
+        "Clear followed the redirected data directory"
+    );
+    assert_eq!(
+        cache.store(cache.epoch(), &[entry(key(32), "late")]),
+        0,
+        "a write followed the redirected data directory"
+    );
+    assert_eq!(cache.lookup(&[key(31)]), vec![None]);
+    assert_eq!(bytes(&sentinel), b"do not touch");
 }

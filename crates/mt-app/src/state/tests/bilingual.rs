@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use tempfile::TempDir;
@@ -96,6 +97,108 @@ fn a_full_cache_hit_opens_without_consent_or_a_credential() {
     assert_eq!(store.reads(), 0, "a cache hit read the credential store");
     assert_eq!(super::read_text(&tab), SOURCE);
     assert!(!tab.dirty.get(), "the source was dirtied");
+}
+
+fn a_partial_cache_hit_is_readable_before_credentials() {
+    let (state, _store, _tab, _dir) = setup(true);
+    let bilingual = BilingualDocument::new(&document(SOURCE));
+    let identity = TranslationIdentity::from_settings(&state.settings.get_untracked())
+        .expect("identity")
+        .expect("provider");
+    let cache_identity = identity.cache_identity("zh");
+    let index = bilingual.translatable_blocks()[0];
+    let block = bilingual.block(index).expect("a block");
+    let cache = state.translation_cache();
+    assert_eq!(
+        cache.store(
+            cache.epoch(),
+            &[CacheEntry::new(
+                cache_identity.block_key(block.source.as_bytes()),
+                block.source.len() as u64,
+                "缓存块\n\n",
+            )]
+        ),
+        1
+    );
+
+    state.translate_active();
+    let view = state
+        .bilingual
+        .get()
+        .expect("a partial hit was hidden by the missing credential");
+    assert!(view.awaiting);
+    assert!(!view.model_output);
+    assert_eq!(view.arrival, 0);
+    assert!(view.translated_markdown.contains("缓存块"));
+    assert_eq!(state.pending_consent_kind(), None);
+}
+
+fn a_partial_cache_hit_survives_cancelled_consent() {
+    let (state, _store, _tab, _dir) = setup(false);
+    let bilingual = BilingualDocument::new(&document(SOURCE));
+    let identity = TranslationIdentity::from_settings(&state.settings.get_untracked())
+        .expect("identity")
+        .expect("provider");
+    let cache_identity = identity.cache_identity("zh");
+    let index = bilingual.translatable_blocks()[0];
+    let block = bilingual.block(index).expect("a block");
+    let cache = state.translation_cache();
+    assert_eq!(
+        cache.store(
+            cache.epoch(),
+            &[CacheEntry::new(
+                cache_identity.block_key(block.source.as_bytes()),
+                block.source.len() as u64,
+                "缓存块\n\n",
+            )]
+        ),
+        1
+    );
+
+    state.translate_active();
+    assert_eq!(state.pending_consent_kind(), Some(RequestKind::Translation));
+    assert!(
+        state
+            .bilingual
+            .get()
+            .is_some_and(|view| view.translated_markdown.contains("缓存块")),
+        "the cached block was hidden by the consent card"
+    );
+    state.cancel_translation();
+    assert_eq!(state.pending_consent_kind(), None);
+    assert!(
+        state
+            .bilingual
+            .get()
+            .is_some_and(|view| view.translated_markdown.contains("缓存块")),
+        "cancelling consent hid the cached block"
+    );
+}
+
+fn changing_target_updates_the_reused_bilingual_view() {
+    let (state, _store, tab, _dir) = setup(true);
+    seed(&state, SOURCE, |index| format!("中文块 {index}\n\n"));
+    state.translate_active();
+    let before = state.bilingual.get().expect("the cache-hit view");
+    assert_eq!(before.target, "zh");
+
+    let target = "ja";
+    let bilingual = BilingualDocument::new(&document(SOURCE));
+    let translated = bilingual
+        .translatable_blocks()
+        .into_iter()
+        .map(|index| (index, format!("日本語の塊 {index}\n\n")))
+        .collect::<HashMap<_, _>>();
+    assert!(state.apply_bilingual_output(
+        tab.id,
+        tab.revision.get(),
+        target,
+        &translated,
+        &bilingual,
+    ));
+    let after = state.bilingual.get().expect("the updated view");
+    assert_eq!(after.target, target);
+    assert!(after.translated_markdown.contains("日本語の塊"));
 }
 
 fn uncached_blocks_disclose_exactly_their_prose_bytes() {
@@ -227,6 +330,9 @@ fn disabling_and_clearing_the_cache_leave_the_pane_alone() {
 #[component]
 fn BilingualStateProbe() -> impl IntoElement {
     a_full_cache_hit_opens_without_consent_or_a_credential();
+    a_partial_cache_hit_is_readable_before_credentials();
+    a_partial_cache_hit_survives_cancelled_consent();
+    changing_target_updates_the_reused_bilingual_view();
     uncached_blocks_disclose_exactly_their_prose_bytes();
     a_model_or_endpoint_switch_misses_the_old_cache();
     editing_one_paragraph_discloses_only_that_block();

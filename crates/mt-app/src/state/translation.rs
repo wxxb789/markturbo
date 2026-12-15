@@ -122,6 +122,23 @@ impl AppState {
             ));
             return;
         }
+        if !prepared.cached.is_empty() {
+            // A partial hit is readable before credentials, consent, or the
+            // wire: a missing key or cancelled request must not hide the
+            // blocks already on disk.
+            self.present_bilingual(
+                BilingualFacts {
+                    tab_id: origin.tab_id,
+                    revision: origin.snapshot.revision,
+                    target: &target,
+                    awaiting: true,
+                    model_output: false,
+                    uncached_blocks: prepared.pending_blocks.len(),
+                },
+                prepared.request.document(),
+                &prepared.cached,
+            );
+        }
         let prepared_translation = match identity {
             Some(identity) => PreparedTranslation::from_identity(identity, self.credential_vault()),
             None => PreparedTranslation::from_settings(&settings, self.credential_vault()),
@@ -321,6 +338,7 @@ impl AppState {
                     if !state.apply_bilingual_output(
                         origin.tab_id,
                         origin.snapshot.revision,
+                        &target,
                         &translated,
                         &output.document,
                     ) {

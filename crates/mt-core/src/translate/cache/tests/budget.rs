@@ -335,3 +335,44 @@ fn a_write_lock_fails_open_within_the_busy_timeout() {
     );
     drop(locker);
 }
+
+#[test]
+fn a_fresh_database_uses_incremental_auto_vacuum_and_reclaims_pages() {
+    let dir = dir();
+    let cache = cache(dir.path(), 256 * 1024, true);
+    let entries = (0..8_usize)
+        .map(|index| {
+            entry(
+                key(u8::try_from(index + 20).unwrap_or(0)),
+                payload(index, 2048),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(cache.store(cache.epoch(), &entries), entries.len());
+    let (mode, free_before, free_after) = cache
+        .with_connection_for_test(|connection| {
+            let mode: i64 = connection
+                .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+                .expect("auto_vacuum");
+            connection
+                .execute("DELETE FROM translation_cache", [])
+                .expect("drop the rows");
+            let free_before: i64 = connection
+                .pragma_query_value(None, "freelist_count", |row| row.get(0))
+                .expect("freelist before");
+            connection
+                .execute_batch("PRAGMA incremental_vacuum;")
+                .expect("incremental vacuum");
+            let free_after: i64 = connection
+                .pragma_query_value(None, "freelist_count", |row| row.get(0))
+                .expect("freelist after");
+            (mode, free_before, free_after)
+        })
+        .expect("a live connection");
+    assert_eq!(mode, 2, "the database is not in incremental auto-vacuum");
+    assert!(free_before > 0, "the deleted rows left no free pages");
+    assert!(
+        free_after < free_before,
+        "incremental_vacuum did not reclaim pages: {free_before} -> {free_after}"
+    );
+}

@@ -62,12 +62,14 @@ impl BilingualView {
         awaiting: bool,
         model_output: bool,
         arrival: u64,
+        target: &str,
     ) -> Self {
         let mut next = self.clone();
         next.translated_markdown = SharedString::from(markdown);
         next.awaiting = awaiting;
         next.model_output = model_output;
         next.arrival = arrival;
+        next.target = target.to_owned();
         next.cache_hits = translated_block_count(&blocks);
         next.blocks = blocks;
         next
@@ -338,6 +340,7 @@ impl AppState {
         &self,
         tab_id: u64,
         revision: u64,
+        target: &str,
         translated: &HashMap<usize, String>,
         document: &BilingualDocument,
     ) -> bool {
@@ -350,7 +353,7 @@ impl AppState {
         let blocks = pane_blocks(document, translated);
         let markdown = document.assemble(translated);
         let arrival = current.arrival.saturating_add(1).max(1);
-        let next = current.with_output(blocks, markdown, false, true, arrival);
+        let next = current.with_output(blocks, markdown, false, true, arrival, target);
         self.bilingual.set(Some(next));
         true
     }

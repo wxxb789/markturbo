@@ -13,6 +13,13 @@ use std::path::{Path, PathBuf};
 pub const CACHE_FILE_NAME: &str = "translation-cache.db";
 const SIDECARS: [&str; 2] = ["-wal", "-shm"];
 
+/// The verified database path and the canonical parent it must stay inside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CacheLocation {
+    pub path: PathBuf,
+    pub parent: PathBuf,
+}
+
 /// Why the cache declined to use a path. Content-free: it is safe to log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -47,20 +54,29 @@ impl Refusal {
     }
 }
 
-pub(crate) fn default_cache_path() -> Result<PathBuf, Refusal> {
+pub(crate) fn default_cache_location() -> Result<CacheLocation, Refusal> {
     let dir = crate::runtime_paths::data_dir().ok_or(Refusal::NoDataDirectory)?;
-    cache_path_in(&dir)
+    cache_location_in(&dir)
 }
 
+#[cfg(test)]
 pub(crate) fn cache_path_in(dir: &Path) -> Result<PathBuf, Refusal> {
+    Ok(cache_location_in(dir)?.path)
+}
+
+pub(crate) fn cache_location_in(dir: &Path) -> Result<CacheLocation, Refusal> {
+    refuse_link_or_junction(dir)?;
     let resolved = resolve_directory(dir)?;
     refuse_git_worktree(&resolved)?;
     let path = resolved.join(CACHE_FILE_NAME);
-    verify_database_files(&path)?;
-    Ok(path)
+    verify_database_files(&path, &resolved)?;
+    Ok(CacheLocation {
+        path,
+        parent: resolved,
+    })
 }
 
-pub(crate) fn prepare_directory(path: &Path) -> Result<(), Refusal> {
+pub(crate) fn prepare_directory(path: &Path, verified_parent: &Path) -> Result<(), Refusal> {
     let Some(parent) = path.parent() else {
         return Err(Refusal::Unavailable);
     };
@@ -76,7 +92,7 @@ pub(crate) fn prepare_directory(path: &Path) -> Result<(), Refusal> {
     if !same_directory(&resolved, parent) {
         return Err(Refusal::Redirected);
     }
-    verify_database_files(path)
+    verify_database_files(path, verified_parent)
 }
 
 /// Resolve a directory even when its leaf does not exist yet: canonicalize the
@@ -127,10 +143,42 @@ fn refuse_git_worktree(path: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
+fn refuse_link_or_junction(path: &Path) -> Result<(), Refusal> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if is_link_or_junction(&metadata) => Err(Refusal::Symlink),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(Refusal::Unavailable),
+    }
+}
+
+fn is_link_or_junction(metadata: &std::fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        // FILE_ATTRIBUTE_REPARSE_POINT: a directory junction is not a symlink.
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Refuse a database or sidecar that is a link, a junction, or shared by more
-/// than one directory entry.
-pub(crate) fn verify_database_files(path: &Path) -> Result<(), Refusal> {
-    let parent = resolve_directory(path.parent().ok_or(Refusal::Unavailable)?)?;
+/// than one directory entry. The parent must still resolve to the directory
+/// verified when the cache was built.
+pub(crate) fn verify_database_files(path: &Path, verified_parent: &Path) -> Result<(), Refusal> {
+    let parent_path = path.parent().ok_or(Refusal::Unavailable)?;
+    refuse_link_or_junction(parent_path)?;
+    let parent = resolve_directory(parent_path)?;
+    refuse_git_worktree(&parent)?;
+    if !same_directory(&parent, verified_parent) {
+        return Err(Refusal::Redirected);
+    }
     for candidate in database_files(path) {
         let metadata = match std::fs::symlink_metadata(&candidate) {
             Ok(metadata) => metadata,
@@ -171,8 +219,8 @@ fn same_directory(left: &Path, right: &Path) -> bool {
     }
 }
 
-pub(crate) fn remove_database_files(path: &Path) -> Result<(), Refusal> {
-    verify_database_files(path)?;
+pub(crate) fn remove_database_files(path: &Path, verified_parent: &Path) -> Result<(), Refusal> {
+    verify_database_files(path, verified_parent)?;
     for candidate in database_files(path) {
         match std::fs::remove_file(&candidate) {
             Ok(()) => {}

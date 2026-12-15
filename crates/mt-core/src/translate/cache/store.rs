@@ -99,6 +99,7 @@ pub struct TranslationCache {
 struct Shared {
     budget: CacheBudget,
     path: Option<PathBuf>,
+    verified_parent: Option<PathBuf>,
     refusal: Option<Refusal>,
     disable_checkpoint_on_close: bool,
     state: Mutex<State>,
@@ -124,7 +125,7 @@ impl TranslationCache {
     pub fn open(enabled: bool) -> Self {
         Self::build(
             CacheBudget::default(),
-            paths::default_cache_path(),
+            paths::default_cache_location(),
             enabled,
             true,
         )
@@ -134,7 +135,7 @@ impl TranslationCache {
     /// uses [`Self::open`], which resolves `$MARKTURBO_DATA_DIR`.
     #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub fn open_in(dir: &Path, budget: CacheBudget, enabled: bool) -> Self {
-        Self::build(budget, paths::cache_path_in(dir), enabled, true)
+        Self::build(budget, paths::cache_location_in(dir), enabled, true)
     }
 
     /// Open at an explicit directory without the production close checkpoint
@@ -146,23 +147,24 @@ impl TranslationCache {
         budget: CacheBudget,
         enabled: bool,
     ) -> Self {
-        Self::build(budget, paths::cache_path_in(dir), enabled, false)
+        Self::build(budget, paths::cache_location_in(dir), enabled, false)
     }
 
     fn build(
         budget: CacheBudget,
-        path: Result<PathBuf, Refusal>,
+        path: Result<paths::CacheLocation, Refusal>,
         enabled: bool,
         disable_checkpoint_on_close: bool,
     ) -> Self {
-        let (path, refusal) = match path {
-            Ok(path) => (Some(path), None),
-            Err(refusal) => (None, Some(refusal)),
+        let (path, verified_parent, refusal) = match path {
+            Ok(location) => (Some(location.path), Some(location.parent), None),
+            Err(refusal) => (None, None, Some(refusal)),
         };
         Self {
             shared: Arc::new(Shared {
                 budget,
                 path,
+                verified_parent,
                 refusal,
                 disable_checkpoint_on_close,
                 state: Mutex::new(State {
@@ -233,8 +235,7 @@ impl TranslationCache {
         let Some(path) = self.shared.path.clone() else {
             return vec![None; keys.len()];
         };
-        if paths::verify_database_files(&path).is_err() {
-            state.connection = None;
+        if !self.shared.verify(&mut state, &path) {
             return vec![None; keys.len()];
         }
         match self.shared.read(&mut state, &path, keys, now) {
@@ -261,8 +262,7 @@ impl TranslationCache {
         let Some(path) = self.shared.path.clone() else {
             return 0;
         };
-        if paths::verify_database_files(&path).is_err() {
-            state.connection = None;
+        if !self.shared.verify(&mut state, &path) {
             return 0;
         }
         self.shared.prune_expired(&mut state, &path, now);
@@ -290,8 +290,7 @@ impl TranslationCache {
             {
                 hook();
             }
-            if paths::verify_database_files(&path).is_err() {
-                state.connection = None;
+            if !self.shared.verify(&mut state, &path) {
                 break;
             }
             let written = {
@@ -321,7 +320,10 @@ impl TranslationCache {
         let Some(path) = self.shared.path.clone() else {
             return false;
         };
-        if paths::remove_database_files(&path).is_err() {
+        let Some(parent) = self.shared.verified_parent.clone() else {
+            return false;
+        };
+        if paths::remove_database_files(&path, &parent).is_err() {
             return false;
         }
         state.failed = false;
@@ -382,9 +384,25 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn verify(&self, state: &mut State, path: &Path) -> bool {
+        let Some(parent) = self.verified_parent.as_deref() else {
+            state.connection = None;
+            return false;
+        };
+        if paths::verify_database_files(path, parent).is_err() {
+            state.connection = None;
+            return false;
+        }
+        true
+    }
+
     fn prepare(&self) -> Result<(), Refusal> {
         let path = self.path.as_deref().ok_or(Refusal::Unavailable)?;
-        paths::prepare_directory(path)
+        let parent = self
+            .verified_parent
+            .as_deref()
+            .ok_or(Refusal::Unavailable)?;
+        paths::prepare_directory(path, parent)
     }
 
     fn read(
@@ -394,8 +412,7 @@ impl Shared {
         keys: &[[u8; 32]],
         now: i64,
     ) -> Option<Vec<Option<String>>> {
-        if paths::verify_database_files(path).is_err() {
-            state.connection = None;
+        if !self.verify(state, path) {
             return None;
         }
         let connection = self.connection(state, path, false)?;
@@ -434,7 +451,11 @@ impl Shared {
             if !create && fs::symlink_metadata(path).is_err() {
                 return None;
             }
-            match open_connection(path, self.budget, self.disable_checkpoint_on_close) {
+            let Some(parent) = self.verified_parent.as_deref() else {
+                state.failed = true;
+                return None;
+            };
+            match open_connection(path, parent, self.budget, self.disable_checkpoint_on_close) {
                 Ok((connection, page_size)) => {
                     state.page_size = page_size;
                     state.connection = Some(connection);
@@ -455,11 +476,15 @@ impl Shared {
 
     fn recover(&self, state: &mut State, path: &Path) -> bool {
         state.connection = None;
-        if paths::remove_database_files(path).is_err() {
+        let Some(parent) = self.verified_parent.clone() else {
+            state.failed = true;
+            return false;
+        };
+        if paths::remove_database_files(path, &parent).is_err() {
             state.failed = true;
             return false;
         }
-        match open_connection(path, self.budget, self.disable_checkpoint_on_close) {
+        match open_connection(path, &parent, self.budget, self.disable_checkpoint_on_close) {
             Ok((connection, page_size)) => {
                 state.page_size = page_size;
                 state.connection = Some(connection);
@@ -477,8 +502,7 @@ impl Shared {
         if keys.is_empty() {
             return Some(());
         }
-        if paths::verify_database_files(path).is_err() {
-            state.connection = None;
+        if !self.verify(state, path) {
             return None;
         }
         let per_key = write_cost(state.page_size, 0, 1, 1);
@@ -503,8 +527,7 @@ impl Shared {
     }
 
     fn prune_expired(&self, state: &mut State, path: &Path, now: i64) {
-        if paths::verify_database_files(path).is_err() {
-            state.connection = None;
+        if !self.verify(state, path) {
             return;
         }
         let cutoff = now.saturating_sub(CACHE_TTL_SECONDS);
@@ -540,8 +563,7 @@ impl Shared {
     }
 
     fn ensure_headroom(&self, state: &mut State, path: &Path, required: u64) -> bool {
-        if paths::verify_database_files(path).is_err() {
-            state.connection = None;
+        if !self.verify(state, path) {
             return false;
         }
         for _ in 0..8 {
@@ -569,8 +591,7 @@ impl Shared {
     }
 
     fn trim(&self, state: &mut State, path: &Path) {
-        if paths::verify_database_files(path).is_err() {
-            state.connection = None;
+        if !self.verify(state, path) {
             return;
         }
         for _ in 0..8 {
@@ -590,8 +611,7 @@ impl Shared {
     }
 
     fn checkpoint(&self, state: &mut State, path: &Path) -> bool {
-        if paths::verify_database_files(path).is_err() {
-            state.connection = None;
+        if !self.verify(state, path) {
             return false;
         }
         if !self.has_headroom(path, 0) {
@@ -627,8 +647,7 @@ impl Shared {
     }
 
     fn evict_lru(&self, state: &mut State, path: &Path) -> bool {
-        if paths::verify_database_files(path).is_err() {
-            state.connection = None;
+        if !self.verify(state, path) {
             return false;
         }
         if !self.has_headroom(path, eviction_cost(state.page_size)) {
@@ -712,10 +731,11 @@ fn write_entry(connection: &Connection, entry: &CacheEntry, now: i64) -> rusqlit
 
 fn open_connection(
     path: &Path,
+    verified_parent: &Path,
     budget: CacheBudget,
     disable_checkpoint_on_close: bool,
 ) -> rusqlite::Result<(Connection, u64)> {
-    paths::prepare_directory(path).map_err(|_| locked_error())?;
+    paths::prepare_directory(path, verified_parent).map_err(|_| locked_error())?;
     let connection = Connection::open(path)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     if disable_checkpoint_on_close {
@@ -736,6 +756,22 @@ fn open_connection(
     if !headroom_of(path, budget, setup) {
         return Err(locked_error());
     }
+    // `auto_vacuum` must be set before the first table or the WAL header is
+    // written, or SQLite silently leaves it at 0 and `incremental_vacuum`
+    // becomes a no-op.
+    connection.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+    let auto_vacuum =
+        connection.pragma_query_value(None, "auto_vacuum", |row| row.get::<_, i64>(0))?;
+    if auto_vacuum != 2 {
+        if version != 0 {
+            connection.execute_batch("VACUUM;")?;
+        }
+        let after =
+            connection.pragma_query_value(None, "auto_vacuum", |row| row.get::<_, i64>(0))?;
+        if after != 2 {
+            return Err(locked_error());
+        }
+    }
     let mode = connection
         .pragma_update_and_check(None, "journal_mode", "wal", |row| row.get::<_, String>(0))?;
     if !mode.eq_ignore_ascii_case("wal") {
@@ -743,10 +779,9 @@ fn open_connection(
     }
     connection.execute_batch(
         "PRAGMA wal_autocheckpoint = 0;
-         PRAGMA synchronous = NORMAL;
-         PRAGMA auto_vacuum = INCREMENTAL;",
+         PRAGMA synchronous = NORMAL;",
     )?;
-    if paths::verify_database_files(path).is_err() {
+    if paths::verify_database_files(path, verified_parent).is_err() {
         return Err(locked_error());
     }
     if version == 0 {
