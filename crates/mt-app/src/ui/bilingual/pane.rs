@@ -60,6 +60,7 @@ pub(super) fn pane(
             }
         });
     provide_context(preview::preview_parts());
+    let bilingual = state.bilingual;
     for block in &model.blocks {
         let index = block.index;
         let anchor_state = state.clone();
@@ -73,7 +74,6 @@ pub(super) fn pane(
         } else {
             block.source.clone()
         };
-        let stale = block.stale;
         let mut block_view = view()
             .test_id(&format!("bilingual-{id}-block-{index}"))
             .flex_col()
@@ -94,16 +94,26 @@ pub(super) fn pane(
                     .line_height(px(TYPE_PREVIEW_LINE))
                     .text_color(move || tokens::palette().ink),
             );
-        if stale {
-            block_view = block_view.child(
+        // The badge reads the live view, not the snapshot this row was
+        // built from: an edit flips the block's stale flag without changing
+        // the row's key, and only this conditional re-renders.
+        block_view = block_view.child(when(
+            move || {
+                bilingual.with(|slot| {
+                    slot.as_ref()
+                        .and_then(|view| view.blocks.get(index))
+                        .is_some_and(|block| block.stale)
+                })
+            },
+            move || {
                 view()
                     .test_id(&format!("bilingual-{id}-stale-{index}"))
                     .child(prims::faint(SharedString::from(i18n::t(
                         language,
                         Key::BilingualStale,
-                    )))),
-            );
-        }
+                    ))))
+            },
+        ));
         scroll_view = scroll_view.child(block_view);
     }
     let label = match side {
