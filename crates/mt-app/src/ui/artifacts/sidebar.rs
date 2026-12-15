@@ -111,7 +111,6 @@ fn flattened(entries: &[Artifact], expanded: &HashSet<PathBuf>) -> Vec<Line> {
                 ArtifactKind::Instruction => LineKind::Instruction(artifact.clone()),
                 _ => LineKind::SkillEntry(artifact.clone()),
             };
-            let skill_dir = artifact.skill_dir.clone();
             lines.push(Line {
                 key: format!(
                     "entry:{}:{}",
@@ -121,12 +120,11 @@ fn flattened(entries: &[Artifact], expanded: &HashSet<PathBuf>) -> Vec<Line> {
                 kind,
             });
             if artifact.kind == ArtifactKind::SkillEntry
-                && let Some(dir) = skill_dir
-                && expanded.contains(&dir)
+                && let Some(dir) = artifact.skill_dir.as_deref()
+                && expanded.contains(dir)
             {
                 for file in entries.iter().filter(|entry| {
-                    entry.kind == ArtifactKind::SkillFile
-                        && entry.skill_dir.as_deref() == Some(dir.as_path())
+                    entry.kind == ArtifactKind::SkillFile && entry.skill_dir.as_deref() == Some(dir)
                 }) {
                     lines.push(Line {
                         key: format!("file:{}", file.path.display()),
@@ -185,17 +183,14 @@ fn header_row(origin: Origin, language: Language) -> View {
         .child(prims::faint(origin_label(origin, language)))
 }
 
-fn entry_row(state: AppState, language: Language, artifact: Artifact, indent: Option<f32>) -> View {
-    let left = indent.unwrap_or(SPACE_2);
+fn entry_button(state: AppState, language: Language, artifact: &Artifact, left: f32) -> View {
     let path = artifact.path.clone();
     let origin = origin_label(artifact.origin, language);
-    let harness = artifact.harness.clone();
-    let caption = caption_for(&artifact, origin);
-    let accessible = super::copy::open_label(&artifact.label, origin, &harness, language);
+    let caption = artifact_caption(artifact, origin);
+    let accessible = super::copy::open_label(&artifact.label, origin, &artifact.harness, language);
     let label = artifact.label.clone();
-    let press_state = state.clone();
     let duration = prims::press_color_duration();
-    let main = prims::press_feedback_with_duration(
+    prims::press_feedback_with_duration(
         view()
             .test_id("artifact-row")
             .role(AccessibilityRole::Button)
@@ -209,10 +204,10 @@ fn entry_row(state: AppState, language: Language, artifact: Artifact, indent: Op
             .flex_col()
             .group()
             .on_press(move |_: &PressEvent| {
-                if press_state.palette_is_open() {
-                    press_state.close_palette();
+                if state.palette_is_open() {
+                    state.close_palette();
                 }
-                press_state.open_file(path.clone());
+                state.open_file(path.clone());
             }),
         duration,
     )
@@ -235,8 +230,20 @@ fn entry_row(state: AppState, language: Language, artifact: Artifact, indent: Op
             .line_height(px(TYPE_UI_LINE))
             .text_color(move || tokens::palette().ink_caption)
             .truncate(),
-    );
-    view().w_full().flex_row().items_center().child(main)
+    )
+}
+
+fn entry_row(state: AppState, language: Language, artifact: Artifact, indent: Option<f32>) -> View {
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .child(entry_button(
+            state,
+            language,
+            &artifact,
+            indent.unwrap_or(SPACE_2),
+        ))
 }
 
 fn entry_row_with_toggle(
@@ -247,69 +254,15 @@ fn entry_row_with_toggle(
     dir: PathBuf,
     name: String,
 ) -> View {
-    let origin = origin_label(artifact.origin, language);
-    let harness = artifact.harness.clone();
-    let path = artifact.path.clone();
-    let accessible = super::copy::open_label(&artifact.label, origin, &harness, language);
     let duration = prims::press_color_duration();
-    let press_state = state.clone();
-    let label = artifact.label.clone();
     let is_open = {
         let dir = dir.clone();
         move || expanded.with(|set| set.contains(&dir))
     };
-    let main = prims::press_feedback_with_duration(
-        view()
-            .test_id("artifact-row")
-            .role(AccessibilityRole::Button)
-            .optional_label(Some(SharedString::from(accessible)))
-            .cursor_pointer()
-            .flex_1()
-            .min_w(px(0.0))
-            .pl(px(SPACE_5))
-            .pr(px(SPACE_2))
-            .py(px(SPACE_1))
-            .flex_col()
-            .group()
-            .on_press(move |_: &PressEvent| {
-                if press_state.palette_is_open() {
-                    press_state.close_palette();
-                }
-                press_state.open_file(path.clone());
-            }),
-        duration,
-    )
-    .child(motion::ease_out(
-        text(label)
-            .font_family(FONT_UI)
-            .text_size(px(TYPE_UI))
-            .line_height(px(TYPE_UI_LINE))
-            .text_color(move || tokens::palette().ink_rest)
-            .transition_colors()
-            .duration(move || duration.get())
-            .group_hover(|s| s.text_color(|| tokens::palette().ink))
-            .group_focus_visible(|s| s.text_color(|| tokens::palette().ink))
-            .truncate(),
-    ))
-    .child(
-        text(caption_for(&artifact, origin))
-            .font_family(FONT_UI)
-            .text_size(px(SIDEBAR_CAPTION))
-            .line_height(px(TYPE_UI_LINE))
-            .text_color(move || tokens::palette().ink_caption)
-            .truncate(),
-    );
-    let toggle_name = name;
+    let main = entry_button(state, language, &artifact, SPACE_5);
     let toggle_label = {
         let is_open = is_open.clone();
-        let toggle_name = toggle_name.clone();
-        move || {
-            SharedString::from(super::copy::skill_toggle_label(
-                is_open(),
-                &toggle_name,
-                language,
-            ))
-        }
+        move || SharedString::from(super::copy::skill_toggle_label(is_open(), &name, language))
     };
     let toggle = {
         move || {
@@ -351,7 +304,7 @@ fn entry_row_with_toggle(
         .child(main)
 }
 
-fn caption_for(artifact: &Artifact, origin: &str) -> String {
+pub(crate) fn artifact_caption(artifact: &Artifact, origin: &str) -> String {
     match artifact.kind {
         ArtifactKind::SkillEntry => {
             format!("SKILL.md \u{b7} {origin} \u{b7} {}", artifact.harness)

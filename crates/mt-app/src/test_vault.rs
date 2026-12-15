@@ -604,16 +604,6 @@ pub fn artifact_gate_started(path: &Path) -> usize {
         .map_or(0, |gate| gate.next)
 }
 
-/// How many artifact scans of `path` passed their gate.
-pub fn artifact_gate_completed(path: &Path) -> usize {
-    ARTIFACT_GATES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .find(|gate| same_path(&gate.path, path))
-        .map_or(0, |gate| gate.completed)
-}
-
 pub(crate) fn wait_for_artifact_scan(path: &Path) {
     let release = {
         let mut gates = ARTIFACT_GATES
@@ -629,12 +619,6 @@ pub(crate) fn wait_for_artifact_scan(path: &Path) {
     if let Some(release) = release {
         while !release.exists() {
             std::thread::sleep(Duration::from_millis(5));
-        }
-        let mut gates = ARTIFACT_GATES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(gate) = gates.iter_mut().find(|gate| same_path(&gate.path, path)) {
-            gate.completed += 1;
         }
     }
 }

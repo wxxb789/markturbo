@@ -57,20 +57,6 @@ pub struct Artifact {
     pub skill_dir: Option<PathBuf>,
 }
 
-impl Artifact {
-    pub fn is_instruction(&self) -> bool {
-        self.kind == ArtifactKind::Instruction
-    }
-
-    pub fn is_skill_entry(&self) -> bool {
-        self.kind == ArtifactKind::SkillEntry
-    }
-
-    pub fn is_skill_file(&self) -> bool {
-        self.kind == ArtifactKind::SkillFile
-    }
-}
-
 /// The deduplicated inventory, in deterministic discovery order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inventory {
@@ -98,14 +84,6 @@ impl Inventory {
         self.entries
             .iter()
             .filter(|artifact| artifact.kind == ArtifactKind::SkillFile)
-    }
-
-    pub fn skill_files_for(&self, skill_dir: &Path) -> impl Iterator<Item = &Artifact> {
-        let skill_dir = skill_dir.to_path_buf();
-        self.entries.iter().filter(move |artifact| {
-            artifact.kind == ArtifactKind::SkillFile
-                && artifact.skill_dir.as_deref() == Some(skill_dir.as_path())
-        })
     }
 }
 
@@ -321,26 +299,18 @@ fn collect_support_files(
     if !visited.insert(canonical) {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(mut entries) = walk::entries(dir) else {
         return;
     };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    paths.sort();
-    for path in paths {
-        let Ok(metadata) = std::fs::metadata(&path) else {
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    for entry in entries {
+        let Ok(metadata) = std::fs::metadata(&entry.path) else {
             continue;
         };
         if metadata.is_dir() {
-            if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(walk::is_noise_dir)
-            {
-                continue;
-            }
-            collect_support_files(&path, depth + 1, visited, out);
-        } else if metadata.is_file() && admitted(&path) {
-            out.push(path);
+            collect_support_files(&entry.path, depth + 1, visited, out);
+        } else if metadata.is_file() && admitted(&entry.path) {
+            out.push(entry.path);
         }
     }
 }
@@ -373,7 +343,7 @@ impl Found {
             return;
         }
         let index = self.entries.len();
-        self.indices.insert(key.clone(), index);
+        self.indices.insert(key, index);
         self.entries.push(artifact);
     }
 

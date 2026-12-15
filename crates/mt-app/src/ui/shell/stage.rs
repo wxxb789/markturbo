@@ -566,7 +566,7 @@ fn dock(
     };
     let visible = computed(move || {
         if fullscreen.get() {
-            return dock_state.active.get().is_some();
+            return true;
         }
         let layout = layout.get();
         if layout.field_overlays() {

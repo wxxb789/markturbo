@@ -46,10 +46,10 @@ impl AppState {
         let cache = self.artifact_cache.borrow().clone();
         #[cfg(any(test, feature = "test-vault"))]
         let gate_path = workspace.clone();
-        #[cfg(any(test, feature = "test-vault"))]
-        let dropped_path = workspace.clone();
         let state = self.clone();
         self.spawn_task(async move {
+            #[cfg(any(test, feature = "test-vault"))]
+            let dropped_path = gate_path.clone();
             let scanned = blocking(move || {
                 #[cfg(any(test, feature = "test-vault"))]
                 if let Some(path) = gate_path.as_deref() {

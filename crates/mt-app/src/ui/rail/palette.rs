@@ -5,7 +5,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use mt_core::agent_artifacts::inventory::{Artifact, ArtifactKind};
 use mt_core::settings::Language;
 use nsh_base::input;
 use nsh_core::{Color, prelude::*};
@@ -14,7 +13,7 @@ use crate::{
     i18n::{self, Key},
     state::AppState,
     ui::{
-        motion, prims, room, shell,
+        artifacts, motion, prims, room, shell,
         tokens::{
             self, FONT_INPUT, FONT_UI, Layout, SPACE_1, SPACE_2, SPACE_3, TYPE_UI, TYPE_UI_LINE,
         },
@@ -161,28 +160,30 @@ fn file_rows(state: &AppState, text: &str) -> Vec<Row> {
     let path_key = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
-    for artifact in &state.artifacts.get() {
-        if rows.len() >= MAX_ROWS {
-            break;
+    state.artifacts.with(|entries| {
+        for artifact in entries {
+            if rows.len() >= MAX_ROWS {
+                break;
+            }
+            let detail = artifacts::artifact_caption(artifact, artifact.origin.display_label());
+            let path = artifact.path.to_string_lossy();
+            if !matches_needle(
+                &needle,
+                &[artifact.label.as_str(), path.as_ref(), detail.as_str()],
+            ) {
+                continue;
+            }
+            if !seen.insert(path_key(&artifact.path)) {
+                continue;
+            }
+            rows.push(Row {
+                label: SharedString::from(artifact.label.clone()),
+                detail: SharedString::from(detail),
+                key: format!("artifact:{}", artifact.path.display()),
+                path: artifact.path.clone(),
+            });
         }
-        let detail = artifact_detail(artifact);
-        let path = artifact.path.to_string_lossy();
-        if !matches_needle(
-            &needle,
-            &[artifact.label.as_str(), path.as_ref(), detail.as_str()],
-        ) {
-            continue;
-        }
-        if !seen.insert(path_key(&artifact.path)) {
-            continue;
-        }
-        rows.push(Row {
-            label: SharedString::from(artifact.label.clone()),
-            detail: SharedString::from(detail),
-            key: format!("artifact:{}", artifact.path.display()),
-            path: artifact.path.clone(),
-        });
-    }
+    });
     if rows.len() < MAX_ROWS {
         state.root.with(|root| {
             state.entries.with(|entries| {
@@ -224,21 +225,6 @@ fn matches_needle(needle: &str, values: &[&str]) -> bool {
         || values
             .iter()
             .any(|value| value.to_lowercase().contains(needle))
-}
-
-fn artifact_detail(artifact: &Artifact) -> String {
-    let origin = artifact.origin.display_label();
-    match artifact.kind {
-        ArtifactKind::SkillEntry => {
-            format!("SKILL.md \u{b7} {origin} \u{b7} {}", artifact.harness)
-        }
-        ArtifactKind::SkillFile => format!(
-            "{} \u{b7} {origin} \u{b7} {}",
-            artifact.skill_name.as_deref().unwrap_or_default(),
-            artifact.harness
-        ),
-        ArtifactKind::Instruction => format!("{origin} \u{b7} {}", artifact.harness),
-    }
 }
 
 fn search_rows(state: &AppState) -> Vec<Row> {

@@ -6,4 +6,4 @@ mod sidebar;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use sidebar::sidebar_section;
+pub(crate) use sidebar::{artifact_caption, sidebar_section};
