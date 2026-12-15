@@ -23,6 +23,10 @@ use crate::ui::tokens;
 
 use super::*;
 
+mod bloom;
+
+use self::bloom::bloom_opacity;
+
 const SOURCE: &str = "# Deployment\n\nRead the runbook before shipping.\n\n```rust\nlet kept = 1;\n```\n\nA final paragraph.\n";
 
 static SCENARIO_LOCK: Mutex<()> = Mutex::new(());
@@ -400,14 +404,6 @@ fn right_block_y(app: &Headless) -> f32 {
         .0
 }
 
-fn bloom_opacity(app: &Headless) -> Option<f32> {
-    app.screen()
-        .view_style("id:bilingual-bloom")
-        .ok()
-        .flatten()
-        .map(|style| style.opacity)
-}
-
 fn start_long_preview(reduce_motion: bool) -> Headless {
     fresh_cache();
     set_scenario(Scenario {
@@ -587,18 +583,32 @@ fn model_arrival_ignites_heat_and_a_cache_hit_stays_cold() {
         ..Scenario::default()
     });
     let mut app = start();
+    let batches = Arc::new(Mutex::new(Vec::new()));
+    app.observe({
+        let batches = batches.clone();
+        move |_, batch| {
+            batches
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend(batch.items.iter().cloned());
+        }
+    });
     app.wait_for("id:consent-card").expect("the disclosure");
+    assert!(
+        bloom_opacity(&app, &batches).unwrap_or(0.0) < 0.01,
+        "the bloom was hot before any remote answer"
+    );
     hold_send(&mut app);
     app.wait_for("id:bilingual-right-block-2 >> text:/译/")
         .expect("the model translation");
-    app.wait_until("the arrival to ignite", Duration::from_secs(2), |screen| {
-        screen
-            .view_style("id:bilingual-bloom")
-            .ok()
-            .flatten()
-            .is_some_and(|style| style.opacity > 0.05)
-    })
-    .expect("the model arrival never emitted light");
+    app.wait_for("id:bilingual-bloom")
+        .expect("the arrival's bloom mounted");
+    settle(&mut app, 2);
+    let ignited = bloom_opacity(&app, &batches).expect("the bloom's animated opacity binding");
+    assert!(
+        ignited > 0.0,
+        "the model arrival never ignited the bloom: {ignited}"
+    );
 
     open_menu_item(&mut app, "id:title-menu-translate");
     app.wait_for("id:bilingual-status >> text:Served from the local cache.")
@@ -607,7 +617,10 @@ fn model_arrival_ignites_heat_and_a_cache_hit_stays_cold() {
         !app.screen().matches("id:bilingual-heat").expect("heat"),
         "a full cache hit emitted light"
     );
-    assert_eq!(bloom_opacity(&app), None, "the cache hit left a bloom");
+    assert!(
+        bloom_opacity(&app, &batches).unwrap_or(0.0) < 0.01,
+        "the cache hit left a hot bloom"
+    );
 }
 
 #[test]

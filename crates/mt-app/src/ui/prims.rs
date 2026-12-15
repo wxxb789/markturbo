@@ -250,15 +250,28 @@ pub fn emitter_plate(content: impl IntoElement) -> impl IntoElement {
 /// in the hot hue and the temperature reaches the eye through the glyphs and
 /// through this plate's opacity.)
 pub fn bloom(heat: Heat, height: f32) -> impl IntoElement {
+    bloom_plate(heat, height, None)
+}
+
+/// [`bloom`] with a selector on the plate whose opacity the heat drives, so a
+/// headless test measures the real bloom rather than a wrapper.
+pub fn named_bloom(test_id: &'static str, heat: Heat, height: f32) -> impl IntoElement {
+    bloom_plate(heat, height, Some(test_id))
+}
+
+fn bloom_plate(heat: Heat, height: f32, test_id: Option<&'static str>) -> impl IntoElement {
     let alpha = heat.levels(0.0, BLOOM_EMBER, BLOOM_HOT);
-    view()
+    let mut plate = view()
         .h(px(height))
         .w_full()
         .bg_linear_to_b()
         .gradient_from(Color::TRANSPARENT)
         .gradient_via(move || opaque(tokens::palette().hot_bloom))
-        .gradient_to(Color::TRANSPARENT)
-        .bind_opacity(&alpha)
+        .gradient_to(Color::TRANSPARENT);
+    if let Some(test_id) = test_id {
+        plate = plate.test_id(test_id);
+    }
+    plate.bind_opacity(&alpha)
 }
 
 /// The faint halo plate, capped at 6% and 24px: only the single HOT item has

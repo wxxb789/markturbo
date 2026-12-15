@@ -77,14 +77,15 @@ fn surface_body(
             return;
         };
         let key = (current.tab_id, current.revision);
-        match last_arrival.get() {
-            Some((tab, revision, seen)) if (tab, revision) == key => {
-                if current.model_output && current.arrival > seen {
-                    last_arrival.set(Some((tab, revision, current.arrival)));
-                    heat_effect.ignite();
-                }
-            }
-            _ => last_arrival.set(Some((key.0, key.1, current.arrival))),
+        let ignite = match last_arrival.get() {
+            Some((tab, revision, seen)) if (tab, revision) == key => current.arrival > seen,
+            // A first sighting is a first remote answer when its arrival is
+            // already past zero; a cache hit or a pending view stays cold.
+            _ => current.arrival > 0,
+        };
+        last_arrival.set(Some((key.0, key.1, current.arrival)));
+        if ignite {
+            heat_effect.ignite();
         }
     });
     let close_state = state.clone();
@@ -145,13 +146,11 @@ fn surface_body(
         );
     if model.model_output {
         body = body.child(
-            view().test_id("bilingual-heat").h(px(2.0)).w_full().child(
-                view()
-                    .test_id("bilingual-bloom")
-                    .h(px(2.0))
-                    .w_full()
-                    .child(prims::bloom(heat.clone(), 2.0)),
-            ),
+            view()
+                .test_id("bilingual-heat")
+                .h(px(2.0))
+                .w_full()
+                .child(prims::named_bloom("bilingual-bloom", heat.clone(), 2.0)),
         );
     }
     let rendered_state = state.clone();
