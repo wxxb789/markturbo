@@ -4,6 +4,14 @@ Status: provisional — refine before activation
 
 **Prerequisite:** [Goal 27](27-direct-manual-editing-and-safe-save.md) accepted (reliable in-place editing, selection coordinates, dirty/undo tracking, and atomic safe save in place).
 
+**Contract Amendment Prerequisite (blocking before activation):** This goal is
+**not** pre-authorized by the current Product Contract. Before Goal 28 may be
+activated (`Status: ready`), an owner-approved amendment to
+`PRODUCT.md:101-115` (Local-First And Model-Data Policy — outbound operations
+and disclosure scope), `PRODUCT.md:275-283` (Explicit Non-Goals — "running
+prompts or acting as a coding agent"), and `docs/architecture.md:960`
+(one-use authorization per outbound request) must be committed to `main`.
+
 **Core Design:** [Goals 25–28 Core Design](../design/goals-25-28-core-design.md).
 
 ## Purpose & Intended Advance
@@ -45,26 +53,45 @@ After this goal ships, a developer can:
 
 ## Intended Scope & Invariants
 
-- **Configurable local agent CLI adapter (`mt-core`):**
+- **Enforceable local agent CLI adapter & isolation boundary (`mt-core`):**
   - Define a narrow, vendor-neutral `AgentEditAdapter` boundary in `mt-core`
     with structured request/response types: selected source bytes, surrounding
     non-editable context window (explicitly bounded and disclosed), user
     instruction/action kind, and returned replacement text (plus optional
     rationale/diagnostics).
-  - Ship a configurable CLI runner adapter (supporting `pi` print/headless mode
-    and user-configured executable + argument template in `SettingsData`) with
-    strict subprocess hygiene:
-    - Direct `Command` invocation with argv array (never `sh -c` or
-      `cmd.exe /C` shell interpolation; refuse `.cmd`/`.bat` or shell
-      metacharacter injection hazards).
-    - Pass prompt/selection payload over **stdin** (never in process command-line
-      arguments, honoring the credential/content privacy invariant).
-    - Enforce explicit timeout, bounded stdout/stderr byte cap, process-group
-      termination on cancel/timeout, and Windows `CREATE_NO_WINDOW` so no
-      flashing console window appears.
-    - Run read-only with respect to the user's workspace (the adapter returns
-      proposed text on stdout; MarkTurbo alone mutates the in-memory editor
-      buffer after user approval).
+  - Do **not** conflate arbitrary user-configured binaries with a
+    cryptographically read-only guarantee. Enforce concrete, verifiable
+    isolation boundaries in `mt-core`:
+    - **Verified preset profiles first; explicit untrusted disclosure for custom
+      commands:** Ship an explicit built-in profile for `pi` (passing its
+      verified non-interactive, no-tools/read-only flags so `pi` cannot invoke
+      file-edit or shell tools). Any custom executable path configured in
+      `SettingsData` must resolve to an absolute canonical path (refusing
+      relative/ambiguous paths, `.cmd`/`.bat`/`.ps1` shell shims, and shell
+      interpreters `sh`/`bash`/`cmd.exe`/`powershell.exe`) and be disclosed to
+      the user as **"Unverified custom local command — MarkTurbo cannot
+      sandbox OS-level side effects of arbitrary binaries"**.
+    - **Empty temporary working directory:** Spawn every agent CLI subprocess
+      with `current_dir` set to an empty, isolated per-invocation scratch
+      directory under OS temp (never the user's workspace root or the open
+      document's directory) and pass **no** workspace paths or file paths in
+      argv or stdin unless explicitly disclosed.
+    - **Direct argv invocation + sanitized environment:** Invoke `Command`
+      directly with an explicit argv vector (zero shell interpolation). Never
+      pass document bytes, prompt text, or secrets in argv; transmit only the
+      disclosed request payload over **stdin**. Strip MarkTurbo-internal
+      environment overrides and avoid leaking unrelated credentials.
+    - **Hard resource & lifecycle bounds:** Enforce an explicit wall-clock
+      timeout, bounded stdout and stderr byte caps (aborting and killing the
+      process group as soon as a cap is exceeded rather than buffering
+      unbounded output), process-group / Windows Job Object tree termination on
+      cancel or timeout, and Windows `CREATE_NO_WINDOW` so no console window
+      flashes.
+    - **Post-run source-integrity check:** MarkTurbo alone proposes edits from
+      captured stdout and never writes to disk automatically; before offering
+      Apply, re-verify the tab's `SourceSnapshot` and disk stamp so any
+      unexpected external modification to the open file immediately raises the
+      conflict banner and refuses automatic application.
 - **Validated selection diff & ledger integration (`mt-core` + `mt-app`):**
   - Validate the adapter's returned replacement against the frozen
     `SourceSnapshot` and selected `ByteRange`, producing a local diff/proposal
@@ -74,10 +101,15 @@ After this goal ships, a developer can:
     automatic application cleanly with a clear status notice and never corrupt
     the buffer.
 - **Consent, inline review UI, and cancellation (`mt-app`):**
-  - Disclose the exact executable identity, selected byte count (and any
-    disclosed surrounding context bytes), and prompt instruction before
-    invoking the external CLI (explicit consent via the consent card or
-    per-session trust decision — to be finalized before activation).
+  - Preserve **per-invocation one-use consent** (`PRODUCT.md:101-115` and
+    `docs/architecture.md:960`): every CLI invocation requires an explicit
+    one-use authorization through the consent card disclosing the resolved
+    executable path, whether it is a verified read-only preset (`pi` with
+    no-tools flags) or an unverified custom command, the exact argv flags,
+    the selected byte count (and any disclosed context bytes), and that the
+    local CLI may forward content to a remote LLM. Do **not** add silent
+    per-session trust bypasses unless explicitly authorized in the
+    `PRODUCT.md` / `docs/architecture.md` amendment.
   - Show the inline diff in the reading/editor surface using existing Afterglow
     tokens (`ui::tokens`, `ui::motion`, `motion::Heat` for agent-proposed text;
     cold-struck removed text + hot proposed text) with explicit `Accept` /
@@ -96,24 +128,24 @@ After this goal ships, a developer can:
 Before flipping `Status:` to `ready`, settle these outcome choices (with
 recommended defaults noted):
 
-1. **Exact `pi` CLI invocation contract:** Confirm the exact non-interactive
-   flags and output format for `pi` (e.g. `pi -p` / JSON or plain-text stdout
-   extraction, disabling tool use / filesystem writes via CLI flags) and how
-   custom user adapters declare their argv template and stdout parsing mode.
-2. **Product Contract alignment (`PRODUCT.md`):** `PRODUCT.md` currently lists
-   "running prompts or acting as a coding agent" as an explicit v0.1 non-goal.
-   Confirm and record the owner amendment clarifying that invoking a
-   user-configured local CLI purely as a read-only text-transformation backend
-   with inline diff approval (no autonomous tool execution or silent writes) is
-   authorized under the 2026-12-13 product direction.
-3. **Consent granularity for local CLI runs:** Whether every inline agent edit
-   requires the full 900 ms hold-to-send consent card (matching remote HTTP
-   endpoints) or a faster explicit confirm/session-scoped consent when the
-   executable is a verified local binary (remembering that a local coding agent
-   CLI itself usually forwards the prompt to a remote LLM!). *(Recommended
-   default: treat local coding agent CLIs as outbound-capable and require
-   explicit consent disclosure naming the executable and exact bytes sent.)*
-4. **Context window around selection:** Whether to send strictly the selected
+1. **Blocking contract amendment (`PRODUCT.md` & `docs/architecture.md`):**
+   Land an owner-approved amendment covering `PRODUCT.md:101-115` (outbound
+   disclosure policy for local CLI adapters), `PRODUCT.md:275-283` (narrowing
+   the "running prompts or acting as a coding agent" non-goal to permit
+   selection-scoped text-transformation CLI invocation with explicit inline
+   diff approval), and `docs/architecture.md:960` (confirming one-use
+   authorization applies to every local CLI run). Goal 28 cannot activate
+   before this amendment merges.
+2. **Exact `pi` CLI invocation contract & tool-disabling flags:** Verify the
+   exact non-interactive flags for `pi` that disable all tool use / filesystem
+   writes (e.g. `--no-tools` / print-only mode and exact stdout schema) and
+   confirm whether custom arbitrary executables are allowed in v1 behind the
+   explicit "unverified command" disclosure or restricted strictly to built-in
+   verified CLI presets. *(Recommended default: ship verified `pi` preset with
+   explicit no-tools flags; if custom commands are enabled, require absolute
+   path, refuse shells/shims, run in isolated empty temp cwd, and disclose as
+   unverified.)*
+3. **Context window around selection:** Whether to send strictly the selected
    bytes only, or optionally include the enclosing heading/paragraph neighbors
    as read-only context (disclosed in the consent manifest). *(Recommended
    default: selection-only by default, with optional toggle for enclosing
@@ -121,22 +153,36 @@ recommended defaults noted):
 
 ## Provisional Basis for Acceptance
 
-Once refined to `ready`, completion will be verified headlessly with zero human
-intervention using deterministic mock/stub CLI binaries (zero real LLM calls,
-zero network access):
+Once refined to `ready` (after the prerequisite `PRODUCT.md` /
+`docs/architecture.md` amendment lands), completion will be verified headlessly
+with zero human intervention using deterministic mock/stub CLI binaries (zero
+real LLM calls, zero network access):
 
-1. **`mt-core` adapter & subprocess tests:**
-   - Deterministic stub executable tests prove: stdin payload delivery (no
-     source text in argv), exact stdout replacement extraction, timeout
-     enforcement and child process termination, oversized-output rejection,
-     non-zero exit and malformed-output diagnostics, and shell-injection
-     refusal.
-   - Proposal/diff validation binds strictly to `(SourceSnapshot, ByteRange)`
-     and refuses application if the underlying span changed.
+1. **`mt-core` adapter, isolation & negative/denial tests:**
+   - **Positive path:** Deterministic stub executable proves stdin payload
+     delivery (zero source text or prompt bytes in argv), isolated empty temp
+     `current_dir` (not the workspace directory), exact stdout replacement
+     extraction, and clean exit handling.
+   - **Negative / denial / refusal cases:**
+     - Refuses `.cmd`/`.bat`/`.ps1` batch shims and direct shell interpreters
+       (`sh`, `bash`, `cmd.exe`, `powershell.exe`) before spawning.
+     - Refuses missing, relative-ambiguous, or non-executable binary paths
+       with a structured content-free diagnostic.
+     - Enforces timeout and kills the full child process tree / process group
+       (verified with a stub that spawns a grandchild or sleeps past timeout).
+     - Aborts and kills the subprocess on stdout or stderr byte-cap overflow
+       without unbounded memory growth.
+     - Handles non-zero exit status and malformed/empty stdout cleanly without
+       mutating source or leaking source bytes into diagnostics/logs.
+     - Rejects proposal application when `SourceSnapshot` or `ByteRange`
+       changed or when the target file was modified externally during the run.
 2. **`mt-app` `nsh_testing::Headless` tests:**
    - Selecting a paragraph/section and invoking inline agent edit discloses the
-     configured CLI and exact selected byte scope, executes the stub CLI only
-     after approval, and renders the inline diff.
+     resolved CLI path, preset/unverified status, argv flags, and exact
+     selected byte scope on the consent card; cancelling the consent card
+     spawns zero processes and leaves the buffer untouched.
+   - Executing only after explicit one-use consent renders the inline diff
+     (cold-struck removed text + hot proposed text).
    - `Accept` replaces only the selected byte range, preserves surrounding
      bytes verbatim, marks the tab dirty without saving to disk, and supports
      exact Undo.
@@ -144,8 +190,14 @@ zero network access):
    - Editing the selected range while the stub CLI is blocked refuses apply
      safely; pressing `Escape` mid-flight cancels the request, terminates the
      stub process, and discards late output.
+   - Trying to invoke inline agent edit with an empty selection or an
+     unconfigured/denied CLI shows an explicit diagnostic without opening
+     consent or spawning a process.
 3. **Workspace & architecture gates:**
-   - `uv run --locked --project .harness .harness/mt.py check ci` passes.
+   - `uv run --locked --project .harness .harness/mt.py check ci` passes
+     (including `ui_durations_and_beziers_are_tokenized`).
    - `uv run --locked --project .harness .harness/mt.py arch-metrics` passes
-     and every touched/new file is `<= 999 LOC`.
-   - Live-desktop visual/motion checks remain deferred per Goal 24.
+     and an explicit physical line-count check confirms every touched/new file
+     is `<= 999 LOC`.
+   - Live-desktop visual/motion checks remain deferred to the trailing Goals
+     25–28 live-desktop verification target (Goal 29).

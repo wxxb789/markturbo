@@ -40,16 +40,21 @@ After this goal ships, a developer can:
 ## Intended Scope & Invariants
 
 - **Block-aligned bilingual model (`mt-core`):**
-  - Build on `mt-core::document::Block` spans and `mt-core::translate::segment`
-    to produce paired source/translated block records (`BlockId` / source byte
-    range + verbatim/translatable segments + translated Markdown text) so every
-    paragraph, heading, list item, or fenced block has an explicit 1:1
-    alignment anchor.
+  - Build on `mt_core::Block` (`mt_core::document::block::Block`) top-level
+    spans and `mt_core::translate::segment` to produce paired
+    source/translated block records (`BlockId` / source byte range +
+    verbatim/translatable segments + translated Markdown text).
+    - Note: `mt_core::document::block::Block` currently represents **top-level**
+      Markdown blocks (so a multi-item list is one top-level block, not
+      individual list-item spans). Default alignment anchors are therefore
+      top-level blocks (`Block` spans); if finer per-list-item alignment is
+      wanted later, it must be derived explicitly as a sub-span split rather
+      than assumed from `Block`.
   - Keep `TranslationService` provider-agnostic (`mt-core` never names a
-    vendor). Support pluggable translation providers behind this boundary
-    (existing OpenAI/genai `PreparedTranslation` endpoint plus deterministic
-    test fakes; extensible to future local/custom translators without UI
-    changes).
+    vendor). Reuse the existing `PreparedTranslation` endpoint plus
+    deterministic test fakes behind this boundary; per `PRODUCT.md:282-286`, do
+    not expand the shipping provider catalog in Goal 26 unless an explicit
+    owner-approved `PRODUCT.md` amendment authorizes it.
 - **Content-addressed local translation cache (`mt-core`):**
   - Cache translated blocks locally keyed by `(source_block_sha256,
     target_language, provider_or_model_fingerprint)` with bounded disk/entry
@@ -82,10 +87,13 @@ Before flipping `Status:` to `ready`, settle these outcome choices (with
 recommended defaults noted):
 
 1. **Relationship to existing in-place `Translate` action:** Keep side-by-side
-   bilingual view as the primary translation workflow and either retire
-   in-place buffer overwrite or demote it to an explicit "Copy/Replace with
-   translation" action. *(Recommended default: make bilingual view the default
-   translation action; never overwrite source implicitly.)*
+   bilingual view as the primary, non-destructive translation workflow and
+   retire in-place whole-document buffer overwrite (aligning with
+   `PRODUCT.md:282-286`'s explicit non-goal against whole-document
+   replacement). Copying translated text to clipboard stays non-mutating.
+   *(Recommended default: make non-destructive bilingual view + Copy the only
+   translation output paths; do not offer whole-document Replace unless
+   explicitly authorized by a `PRODUCT.md` amendment.)*
 2. **Left-pane representation:** Rendered native Markdown on both sides (pure
    reading) vs. editable source on the left and translated preview on the right
    (connecting directly into Goal 27). *(Recommended default: allow switching
@@ -95,11 +103,12 @@ recommended defaults noted):
    encrypted at rest on Windows (DPAPI, matching `mt-core::recovery`) or plain
    user-local app-data storage with explicit Clear in Settings, plus default
    size/TTL caps (e.g. 64 MiB / 30 days).
-4. **Provider adapters beyond existing `PreparedTranslation`:** Whether Goal 26
-   ships only with the existing configured model endpoint behind the refactored
-   provider trait, or also adds a second concrete adapter (e.g. DeepL/local
-   Ollama preset). *(Recommended default: keep one clean trait + existing
-   `PreparedTranslation` implementation in Goal 26 so the PR stays bounded.)*
+4. **Provider adapters beyond existing `PreparedTranslation`:** Confirm Goal 26
+   ships solely with the existing configured model endpoint behind
+   `TranslationService` (compliant with `PRODUCT.md:282-286`'s non-goal against
+   expanding provider catalogs prematurely). Adding any additional vendor
+   adapter (e.g. DeepL) is out of scope unless the owner amends `PRODUCT.md`
+   first.
 
 ## Provisional Basis for Acceptance
 
@@ -126,7 +135,10 @@ intervention via:
    - Cancellation (`Escape`) and tab-switch isolation drop superseded results
      cleanly.
 3. **Workspace & architecture gates:**
-   - `uv run --locked --project .harness .harness/mt.py check ci` passes.
+   - `uv run --locked --project .harness .harness/mt.py check ci` passes
+     (including `ui_durations_and_beziers_are_tokenized`).
    - `uv run --locked --project .harness .harness/mt.py arch-metrics` passes
-     and every touched/new file is `<= 999 LOC`.
-   - Live-desktop visual/scroll smoothness checks remain deferred per Goal 24.
+     and an explicit physical line-count check confirms every touched/new file
+     is `<= 999 LOC`.
+   - Live-desktop visual/scroll smoothness checks remain deferred to the
+     trailing Goals 25–28 live-desktop verification target (Goal 29).

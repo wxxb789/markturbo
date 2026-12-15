@@ -62,13 +62,17 @@ After this goal ships, a developer can:
     or unreadable directories produce diagnostics or empty results without
     panicking or blocking the UI.
 - **Fast tree & keyboard switcher (`mt-app`):**
-  - Surface project-level and user-level instruction files and skills in the
-    sidebar tree and/or a dedicated fast switcher filter in the command palette
-    (`Ctrl+P` / quick switcher) with instant substring/path filtering, clear
-    `Project` / `User` origin grouping or labels, and keyboard navigation.
-  - Opening any discovered instruction file, `SKILL.md`, or `references/*` file
-    opens or focuses its tab via existing `AppState` file-open paths and
-    participates in live disk watching (`state/disk.rs`).
+  - Surface project-level and user-level instruction files and skills in **both**
+    the sidebar artifact section/tree (grouped or labelled by `Project` vs
+    `User` origin and harness attribution, with expandable Skill supporting
+    files under `references/`, `scripts/`, and `assets/`) **and** a fast
+    keyboard switcher mode/filter in the command palette (`Ctrl+P` / quick
+    switcher) with instant substring/path filtering, clear `Project` / `User`
+    origin and harness labels, and keyboard navigation.
+  - Opening any discovered instruction file, `SKILL.md`, or supporting file
+    (`references/*`, `scripts/*`, `assets/*` when text-openable) opens or
+    focuses its tab via existing `AppState` file-open paths and participates in
+    live disk watching (`state/disk.rs`).
   - Keep discovery 100% local-only: zero outbound network calls, zero consent
     prompts, zero glow (`Heat`).
   - Virtualize unbounded lists (following `nsh_core::element::list`) if the
@@ -77,10 +81,13 @@ After this goal ships, a developer can:
 ### Full-Screen Reading Mode (`mt-app`)
 
 - **Distraction-free reading state:**
-  - Add a full-screen reading mode toggle (keyboard shortcut — e.g. `F11` or
-    `Mod+Shift+F`-free binding documented in `ui/room.rs` without conflicting
-    with existing `ROOM_KEYS` — plus an accessible UI control in the titlebar
-    or menu).
+  - Add a full-screen reading mode toggle bound in `ui/room.rs`'s `ROOM_KEYS`
+    table to a verified non-conflicting chord — **`shift+mod+r`** (`Ctrl+Shift+R`
+    on Windows/Linux, `⇧⌘R` on macOS) — plus an accessible UI control in the
+    titlebar or menu.
+    - Do **not** bind `F11` (already intercepted by `nsh 0.9.0`'s Win32 and GTK
+      platform hosts for raw OS window fullscreen) or `shift+mod+f` (already
+      bound in `ROOM_KEYS` to content search).
   - In full-screen reading mode:
     - The reading surface takes the full viewport width and height with a
       comfortable centered reading measure from `ui::tokens`; the Shoji
@@ -93,9 +100,17 @@ After this goal ships, a developer can:
     - Exiting full-screen reading (via the toggle shortcut, `Escape`, or a
       quiet hover/focus-reachable exit control) restores the prior pane (`Edit`,
       `Split`, or `Preview`) and prior sidebar open/collapsed state exactly.
-    - Request the OS window fullscreen state through `nsh` when supported by
-      the runtime, while ensuring layout chrome-hiding works identically in
-      `nsh_testing::Headless`.
+    - **OS window mode (`WindowRef::set_mode`):** When entering full-screen
+      reading on a desktop host where `AppState::main_window` holds a
+      `WindowRef`, capture the window's prior `WindowMode` from
+      `window_ref.state().map(|s| s.mode)` (defaulting to `WindowMode::Normal`
+      if unavailable) and call `window_ref.set_mode(WindowMode::FullScreen)`.
+      On exit, restore that captured prior mode (`Normal` or `Maximized`) via
+      `window_ref.set_mode(prior_mode)` if the window was not already
+      `FullScreen` before entry; leave it untouched if the user had already put
+      the OS window in `FullScreen` externally. Layout chrome-hiding stays
+      driven by `AppState` signals so it works identically in
+      `nsh_testing::Headless` where no live desktop `WindowRef` is present.
   - **Escape layer & modal precedence:**
     - Register full-screen reading in `state/layer.rs`'s single `LAYERS` stack
       below modals (`Guard`, `Consent`, `Palette`, `Settings`, `TitleMenu`), so
@@ -105,24 +120,23 @@ After this goal ships, a developer can:
       remain visible and actionable in full-screen reading mode.
   - **Motion & tokens:**
     - Use only `ui::tokens` and `ui::motion` tokens; honour
-      `motion::reduced_motion()`. Zero raw duration/easing literals.
+      `motion::reduced_motion()`. Zero raw duration/easing literals (enforced by
+      `ui::motion::tests::ui_durations_and_beziers_are_tokenized`).
 
 ### Architecture & Non-Goals
 
 - **1 Goal = 1 PR.** Keep every modified or newly created source/test file
-  `<= 999 LOC`. Keep `mt.py arch-metrics` passing (`oversized_files: []`,
-  `state_to_ui_refs: []`).
+  `<= 999 LOC` (verified by an explicit physical line-count check). Keep
+  `mt.py arch-metrics` passing (`oversized_files: []`, `state_to_ui_refs: []`)
+  and `ui_durations_and_beziers_are_tokenized` passing.
 - **Non-goals for Goal 25:** side-by-side translation (Goal 26), editor
   enhancements or save workflow changes (Goal 27), local agent CLI integration
-  (Goal 28), or live-desktop frame-cost/visual matrix runs (deferred per
-  Goal 24).
+  (Goal 28), or live-desktop OS window-fullscreen/frame-cost/visual matrix runs
+  (deferred to the trailing series live-desktop verification target, Goal 29).
 - **Reversible defaults:** Stop and report at once only if an irreversible or
-  out-of-bounds decision arises (for example, `nsh` 0.9.0 lacking a required
-  window fullscreen API that forces a contract change — note that viewport
-  chrome-hiding is still fully implementable even if OS window fullscreen is a
-  no-op in headless). Otherwise take and report clean, reversible defaults
-  (such as exact shortcut choice, switcher filter UX, and centered reading
-  measure token).
+  out-of-bounds decision arises. Otherwise take and report clean, reversible
+  defaults (such as switcher filter affordance, sidebar grouping layout, and
+  centered reading measure token).
 
 ## Done when
 
@@ -132,10 +146,12 @@ intervention, and the final report pairs each item with its command and result:
 1. **Core discovery & classification tests pass (`mt-core`):**
    - Unit/integration tests prove `.cursorrules`, `.cursor/rules/*`,
      `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `*.instructions.md`, and
-     `SKILL.md` + `references/*` are discovered across both injected project
-     roots and injected user/global roots with deterministic ordering,
-     canonical-path deduplication, alias preservation, and zero reads of the
-     host machine's real home directory.
+     `SKILL.md` + supporting files under `references/`, `scripts/`, and
+     `assets/` (filtering out non-text/binary files via `DocType::is_document`)
+     are discovered across both injected project roots and injected user/global
+     roots with deterministic ordering, harness attribution, canonical-path
+     deduplication, alias preservation, and zero reads of the host machine's
+     real home directory.
    - Unreadable directories, noise directories (`node_modules`, `.git`,
      `target`), and broken symlinks fail gracefully without panicking or
      leaking unrelated Markdown files.
@@ -143,7 +159,9 @@ intervention, and the final report pairs each item with its command and result:
    - `nsh_testing::Headless` tests (selecting controls via stable `.test_id(..)`
      and accessible labels) prove:
      - Project-level and user-level instruction files and skills (including
-       skill `references/` files) appear with distinct origin attribution.
+       skill `references/`, `scripts/`, and `assets/` text files) appear in the
+       sidebar artifact surface and the keyboard switcher with distinct
+       `Project` / `User` origin attribution and harness labels.
      - Filtering in the switcher narrows results deterministically and
        selecting an entry opens the exact file in a tab (or focuses its
        existing tab).
@@ -151,12 +169,16 @@ intervention, and the final report pairs each item with its command and result:
        drops the stale scan result (ticket-guarded).
 3. **Headless full-screen reading tests pass (`mt-app`):**
    - `nsh_testing::Headless` tests prove:
-     - Toggling full-screen reading hides the sidebar and title row and
-       presents the rendered reading surface.
+     - Toggling full-screen reading via `shift+mod+r` (and via its accessible
+       UI control) hides the sidebar and title row and presents the rendered
+       reading surface.
      - Toggling off restores the exact prior view (`Edit` / `Split` /
        `Preview`) and prior sidebar state without remounting the active tab's
-       source editor (verified by retaining editor caret/text/undo state across
-       enter → exit).
+       source editor — explicitly verified by retaining editor caret,
+       selection, scroll position, and undo history across enter → exit.
+     - Window-mode state transition logic records the prior `WindowMode`
+       (`Normal` vs `Maximized` vs already-`FullScreen`) and emits the exact
+       expected `FullScreen` / restore target mode on enter and exit.
      - `Escape` closes higher layers (e.g. command palette) before exiting
        full-screen reading, and exits full-screen reading when it is the top
        layer.
@@ -166,14 +188,18 @@ intervention, and the final report pairs each item with its command and result:
        full-screen reading mode.
 4. **Architecture & workspace gates pass:**
    - `uv run --locked --project .harness .harness/mt.py check ci` exits `0`
-     (`GATE: PASS`).
+     (`GATE: PASS`), including
+     `ui::motion::tests::ui_durations_and_beziers_are_tokenized`.
    - `uv run --locked --project .harness .harness/mt.py arch-metrics` exits `0`
-     with empty `oversized_files` and `state_to_ui_refs`.
-   - Every new or touched hand-written source and test file is `<= 999 LOC`.
+     with empty `oversized_files` (`<= 1,500` production LOC) and
+     `state_to_ui_refs`.
+   - An explicit physical line-count check over all added and modified
+     hand-written source and test files confirms every file is `<= 999 LOC`.
    - Docs (`docs/architecture.md` slice map if a new slice is added, and
      `README.md` shortcuts/usage if user-visible controls changed) stay
      accurate.
 5. **Deferred live-desktop verification recorded, not faked:**
-   - Any OS-compositor full-screen window chrome or live-desktop visual/frame
-     check is explicitly listed under pending live-desktop verification
-     (referencing Goal 24) rather than claimed from headless runs.
+   - Live-desktop verification of real Win32/macOS/GTK `WindowMode::FullScreen`
+     transitions, OS chrome restoration, and visual/frame behavior is
+     explicitly listed as pending for the trailing Goals 25–28 live-desktop
+     verification target (Goal 29), never claimed from headless runs.

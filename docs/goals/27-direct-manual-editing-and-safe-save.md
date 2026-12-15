@@ -68,9 +68,15 @@ After this goal ships, a developer can:
 - **Atomic safe save & text safety (`mt-core` + `mt-app`):**
   - Exercise and harden lossless atomic save across all instruction and skill
     file types (`.cursorrules`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`,
-    `references/*.md`) including CRLF/LF, UTF-8 BOM, non-UTF-8 encodings,
+    `references/*.md`) including uniform LF, uniform CRLF, mixed line endings
+    (preserving `mt-core::document::io::encoding::Newline::detect`'s documented
+    majority-convention rule — or explicitly documenting any change if
+    per-line preservation is adopted), UTF-8 BOM, non-UTF-8 encodings,
     symlinked instruction files, and concurrent external writes (conflict
     banner + reload/overwrite/Save As choices).
+  - Preserve **explicit Save** semantics (`Mod+S` / `Shift+Mod+S`) plus
+    encrypted local recovery checkpoints (`mt-core::recovery`); never perform
+    implicit auto-save on blur, timer, or tab switch.
   - Never hold open file handles between reads/writes; never silently clobber
     external edits; clear dirty state and retire the tab's recovery checkpoint
     only after verified atomic commit.
@@ -93,17 +99,25 @@ recommended defaults noted):
    or retained editor state fits cleanly within one PR, include per-tab undo
    survival.)*
 2. **Large-file responsiveness oracle (headless vs. deferred live frame
-   probe):** Decide the exact deterministic headless invariant for "zero-jank
-   on large files" — e.g. proving that a burst of N rapid edits on the
-   10,000-line fixture (`fixtures/perf/large-10k.md`) coalesces to `<= 2`
-   preview rebuilds, drops superseded background parses via `TicketSlot`, and
-   passes `mt-core`'s 10k-line parse bound without wall-clock flakiness in CI.
-   Live-desktop frame-time numbers remain deferred per Goal 24.
-3. **Auto-save vs. explicit Save:** MarkTurbo's Product Contract treats
-   explicit Save + encrypted recovery checkpoints as the safety model (never
-   mutating source files unasked). Confirm explicit Save remains the default
-   with no implicit auto-save on focus loss. *(Recommended default: keep
-   explicit Save + recovery checkpoints.)*
+   probe):** Finalize the deterministic headless invariant for "zero-jank on
+   large files" — strictly separated from wall-clock timing checks:
+   - **Deterministic UI/scheduling oracle (CI gate):** a burst of N rapid edits
+     on the 10,000-line fixture (`fixtures/perf/large-10k.md`) coalesces to
+     bounded preview rebuilds (verified via an explicit rebuild counter, zero
+     wall-clock sleeps) and drops superseded background parses via `TicketSlot`.
+   - **Separate core parse regression guard:** existing
+     `crates/mt-core/tests/performance.rs` (`parses_a_10k_line_document_quickly`)
+     remains a loose algorithmic regression guard in `mt-core`, not a UI
+     responsiveness proof.
+   - **Live-desktop frame-time oracle:** deferred to the trailing Goals 25–28
+     live-desktop verification target (Goal 29).
+3. **Mixed line-ending policy:** Confirm whether Goal 27 retains `mt-core`'s
+   current majority-rule `Newline::detect` normalization on save (writing
+   dominant CRLF or LF while keeping uniform files byte-identical) or extends
+   `LoadedFile` for exact per-line mixed-EOL preservation. *(Recommended
+   default: retain current majority-rule `Newline::detect` and cover uniform
+   LF, uniform CRLF, and mixed-EOL majority behavior with explicit regression
+   tests.)*
 
 ## Provisional Basis for Acceptance
 
@@ -111,24 +125,30 @@ Once refined to `ready`, completion will be verified headlessly with zero human
 intervention via:
 
 1. **`mt-core` tests:**
-   - Lossless round-trip atomic save (CRLF, LF, BOM, encoding preservation),
-     external-modification refusal, concurrent rename-over safety, and symlink
-     target preservation for `.cursorrules`, `AGENTS.md`, `SKILL.md`, and
-     `references/*`.
-   - `cargo test --profile ci -p mt-core --test performance` passes the
-     10,000-line fixture guard.
+   - Lossless round-trip atomic save (uniform LF, uniform CRLF, mixed-EOL
+     policy, BOM, and encoding preservation), external-modification refusal,
+     concurrent rename-over safety, and symlink target preservation for
+     `.cursorrules`, `AGENTS.md`, `SKILL.md`, and `references/*`.
+   - Existing core parse regression guard
+     (`cargo test --profile ci -p mt-core --test performance`,
+     `parses_a_10k_line_document_quickly`) continues to pass independently of
+     the deterministic UI coalescing tests.
 2. **`mt-app` `nsh_testing::Headless` tests:**
    - Seamless read/full-screen → edit transition preserves caret/scroll/undo
      and updates live preview.
    - Rapid edit burst on a large document coalesces preview rebuilds
      deterministically (verified via generation/rebuild counter, not wall-clock
      sleeps) and never applies a superseded preview snapshot.
-   - Dirty indicator appears on edit, clears on `Mod+S` save (and on undo back
-     to clean text if tracked), retires the recovery checkpoint on save, and
-     raises the conflict banner instead of overwriting when modified externally.
+   - Explicit Save semantics hold: editing dirties the buffer without writing
+     to disk on blur/tab switch, dirty indicator appears on edit and clears on
+     `Mod+S` save, recovery checkpoint retires on save, and external disk
+     changes raise the conflict banner instead of overwriting.
 3. **Workspace & architecture gates:**
-   - `uv run --locked --project .harness .harness/mt.py check ci` passes.
+   - `uv run --locked --project .harness .harness/mt.py check ci` passes
+     (including `ui_durations_and_beziers_are_tokenized`).
    - `uv run --locked --project .harness .harness/mt.py arch-metrics` passes
-     and every touched/new file is `<= 999 LOC`.
+     and an explicit physical line-count check confirms every touched/new file
+     is `<= 999 LOC`.
    - Live-desktop typing frame-cost measurements (`mt.py probe frame`) remain
-     deferred per Goal 24.
+     deferred to the trailing Goals 25–28 live-desktop verification target
+     (Goal 29).
