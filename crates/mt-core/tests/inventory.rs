@@ -351,8 +351,14 @@ fn canonical_deduplication_preserves_aliases_for_instructions_and_skills() {
     assert_eq!(entries.len(), 1, "aliased skill appears once");
     let aliases: Vec<String> = entries[0].aliases.iter().map(|a| normalized(a)).collect();
     assert!(
-        aliases.iter().any(|alias| alias.ends_with("/shared")),
-        "the alias directory is preserved: {aliases:?}"
+        aliases
+            .iter()
+            .any(|alias| alias.ends_with("/shared/SKILL.md")),
+        "the alias entrypoint is preserved: {aliases:?}"
+    );
+    assert!(
+        aliases.iter().all(|alias| alias.ends_with("/SKILL.md")),
+        "skill entry aliases name entrypoint files: {aliases:?}"
     );
 
     let files: Vec<&Artifact> = inventory

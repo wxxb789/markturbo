@@ -226,6 +226,7 @@ fn insert_skill(found: &mut Found, skill: &Skill, spec: Option<&RootSpec>) {
         .map(|spec| spec.harness_dir.clone())
         .unwrap_or_default();
     let entry_canonical = canonical_path(&skill.entry);
+    let entry_name = skill.entry.file_name().unwrap_or_default();
     found.insert(Artifact {
         canonical_path: entry_canonical,
         path: skill.entry.clone(),
@@ -235,7 +236,11 @@ fn insert_skill(found: &mut Found, skill: &Skill, spec: Option<&RootSpec>) {
         origin: skill.origin,
         kind: ArtifactKind::SkillEntry,
         doc_type: DocType::Skill,
-        aliases: skill.aliases.clone(),
+        aliases: skill
+            .aliases
+            .iter()
+            .map(|alias| alias.join(entry_name))
+            .collect(),
         label: skill.name.clone(),
         relative_path: Some("SKILL.md".to_owned()),
         skill_name: Some(skill.name.clone()),

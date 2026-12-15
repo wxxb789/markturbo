@@ -25,6 +25,14 @@ fn write(path: &Path, body: &str) {
     std::fs::write(path, body).expect("fixture file");
 }
 
+/// Match the long, forward-slash spelling the app registers for workspace
+/// paths, including Windows 8.3 short names such as `RUNNER~1`.
+fn trace_path(path: &Path) -> String {
+    mt_core::workspace::long_path(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 fn write_skill(dir: &Path, name: &str, body: &str) {
     write(
         &dir.join("SKILL.md"),
@@ -474,7 +482,7 @@ fn SupersedeProbe() -> impl IntoElement {
                 let entries = trace_state.artifacts.get();
                 let paths: Vec<String> = entries
                     .iter()
-                    .map(|artifact| artifact.path.to_string_lossy().replace('\\', "/"))
+                    .map(|artifact| trace_path(&artifact.path))
                     .collect();
                 format!("artifact-paths:{}", paths.join("|"))
             })
@@ -510,10 +518,7 @@ fn superseded_workspace_artifact_scan_never_overwrites_the_newer_workspace() {
     });
     app.press("id:open-second")
         .expect("open the newer workspace");
-    let second_marker = second
-        .join("AGENTS.md")
-        .to_string_lossy()
-        .replace('\\', "/");
+    let second_marker = trace_path(&second.join("AGENTS.md"));
     app.wait_until(
         "the newer workspace publishes its artifacts",
         Duration::from_secs(15),
@@ -534,7 +539,7 @@ fn superseded_workspace_artifact_scan_never_overwrites_the_newer_workspace() {
         .into_iter()
         .find(|text| text.contains("artifact-paths:"))
         .expect("the artifact trace");
-    let first_marker = first.join("AGENTS.md").to_string_lossy().replace('\\', "/");
+    let first_marker = trace_path(&first.join("AGENTS.md"));
     assert!(
         !trace.contains(first_marker.as_str()),
         "the stale scan must not write over the newer workspace: {trace}"
