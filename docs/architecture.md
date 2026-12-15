@@ -36,7 +36,7 @@ Goal 23 organized the app by feature slice. Each slice keeps its state, UI, copy
 | Consent | `state/manifest.rs` | `ui/consent.rs`, `consent_hold.rs`, `consent_copy.rs` | The outbound manifest one card discloses, and the hold-to-send card with its charge and copy |
 | Review | `state/review.rs` | `ui/review.rs`, `review_session.rs`, `review_copy.rs`, `glow.rs` | Preparing, disclosing, sending and reopening a Review; the field, its session, focus and copy; finding decorations |
 | Revision | `state/revision.rs`, `revision_ledger.rs` | `ui/revision.rs` | The hunk decision stack, applying edits, and where every live hunk sits in the text |
-| Translation | `state/translation.rs` | — | One request in flight app-wide; results bound to their origin tab |
+| Bilingual translation | `state/translation.rs`, `state/bilingual.rs` (+ `bilingual/scroll.rs`) | `ui/bilingual.rs`, `ui/bilingual/pane.rs` | Cache-first block preparation, one request in flight app-wide, results bound to their origin tab and revision; the aligned reading panes, block-anchor scroll sync, Copy, and the local cache controls |
 | Effective Agent Context | `state/context.rs` | `ui/context.rs` | Resolving, refreshing and closing the context panel |
 | Instructions and skills | `state/artifacts.rs` | `ui/artifacts/` | Workspace and user-level instruction/skill discovery, the sidebar artifact section and the file switcher's artifact rows |
 | Notices | `state/notices.rs`, `copy.rs`, `flow_copy.rs` | `ui/notices.rs`, `notices_status.rs`, `notices_conflict.rs` | Status line, Undo holds, usage notices, the recovery banner and the external-change conflict; one classifier for every model-call failure |
@@ -215,7 +215,7 @@ mt-core (GPUI-free)
               discovery and identity-bound acquisition of exact frozen
               Agent Skill Review inputs
   review/{provider,revision} + review/provider/revision
-  translate/{provider} + model/endpoint + model
+  translate/{provider,bilingual,cache} + model/endpoint + model
               validation, approved edits, frozen disclosure, endpoint
               identity, one-use authorization and transport
   rendering   diagram/math registry and embedded KaTeX faces
@@ -1078,6 +1078,17 @@ pipes are all verbatim.
 
 `markup_survives_a_provider_that_rewrites_everything` asserts the strong form:
 even a provider returning unrelated text cannot damage document structure.
+
+Translation output is non-destructive: `translate/bilingual.rs` pairs every
+top-level block with its exact source bytes, and the app opens an aligned
+reading view instead of writing the editor buffer. The same block model feeds
+the content-addressed cache (`translate/cache.rs`): a SHA-256 over the wire
+format, normalized endpoint, model, target language and exact source block
+bytes. A fully cached view resolves no credential and opens no socket. The
+SQLite file lives in the per-user data directory, uses WAL with
+`wal_autocheckpoint = 0` and `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, and is bounded
+including its checkpoint peak; refused roots (Git worktrees, redirected links,
+hard links) degrade to cache misses.
 
 ## What was deliberately not built
 

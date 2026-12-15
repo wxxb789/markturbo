@@ -55,8 +55,11 @@ use mt_core::{
     },
     settings::{Language, RecentTarget, RecentTargetKind, SettingsData, ThemePreference},
     translate::{
-        Scope, TRANSLATION_REQUEST_TIMEOUT, TranslationRequest,
-        provider::{PreparedTranslation, PreparedTranslationRequest, TranslationError},
+        TRANSLATION_REQUEST_TIMEOUT,
+        cache::TranslationCache,
+        provider::{
+            PreparedTranslation, PreparedTranslationRequest, TranslationError, TranslationIdentity,
+        },
     },
     usage::{ReviewDurationBucket, UsageAggregate, UsageEvent, UsageEventKind, UsageStore},
     workspace::{
@@ -75,6 +78,7 @@ use nsh_core::{
 use crate::{companion::Companion, ui::motion};
 
 mod artifacts;
+mod bilingual;
 mod context;
 mod copy;
 pub(crate) mod disk;
@@ -100,6 +104,10 @@ mod types;
 mod view;
 mod workspace;
 
+#[cfg(test)]
+pub(crate) use bilingual::set_translation_service_for_test;
+pub use bilingual::{BilingualBlockView, BilingualView};
+pub(crate) use bilingual::{BilingualFacts, BilingualScroll, BilingualSide};
 use editor_bridge::{EditorAnchor, SourceSelection};
 pub(crate) use guard_types::SaveAsOutcome;
 pub use guard_types::{GuardChoice, GuardKind, GuardRequest};
@@ -196,6 +204,15 @@ pub struct AppState {
     pub usage_inspection_open: Signal<bool>,
     pub recovery_records: Signal<Vec<RecoveredRecord>>,
     pub context_open: Signal<bool>,
+    /// The non-destructive bilingual reading surface; `None` when it is closed.
+    pub bilingual: Signal<Option<BilingualView>>,
+    pub(crate) bilingual_scroll: BilingualScroll,
+    /// Opened lazily so a launch that never translates creates no cache file.
+    translation_cache: Rc<RefCell<Option<TranslationCache>>>,
+    /// A deterministic translation service installed by a headless test.
+    #[cfg(test)]
+    pub(crate) translation_fake:
+        Rc<RefCell<Option<Arc<dyn mt_core::translate::TranslationService>>>>,
     pub context_resolved: Signal<Option<ResolvedContext>>,
     pub context_selected: Signal<Vec<usize>>,
     pub context_error: Signal<Option<SharedString>>,
@@ -444,6 +461,11 @@ impl AppState {
             usage_inspection_open: signal(false),
             recovery_records: signal(records),
             context_open: signal(false),
+            bilingual: signal(None),
+            bilingual_scroll: BilingualScroll::default(),
+            translation_cache: Rc::new(RefCell::new(None)),
+            #[cfg(test)]
+            translation_fake: Rc::new(RefCell::new(None)),
             context_resolved: signal(None),
             context_selected: signal(Vec::new()),
             context_error: signal(None),
@@ -549,6 +571,7 @@ impl AppState {
         if changed {
             self.clear_pending_editor_focus();
             self.reset_context();
+            self.abandon_bilingual_for(id);
         }
         if changed && let Some(previous) = previous {
             // A tab still open keeps its session; one that is gone already

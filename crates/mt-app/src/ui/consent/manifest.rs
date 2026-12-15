@@ -106,6 +106,7 @@ fn name(language: Language, origin: OutboundOrigin) -> &'static str {
         OutboundOrigin::ExcludedSource => S::ExcludedSourceName.text(language),
         OutboundOrigin::ReviewContext => S::ReviewContextName.text(language),
         OutboundOrigin::Answers => S::AnswersName.text(language),
+        OutboundOrigin::TranslationBlock => S::TranslationBlockName.text(language),
     }
 }
 
@@ -122,6 +123,7 @@ fn reason_of(language: Language, item: &OutboundItem) -> String {
         OutboundOrigin::ExcludedSource => S::ExcludedSourceReason.text(language).to_owned(),
         OutboundOrigin::ReviewContext => S::ReviewContextReason.text(language).to_owned(),
         OutboundOrigin::Answers => S::AnswersReason.text(language).to_owned(),
+        OutboundOrigin::TranslationBlock => S::TranslationBlockReason.text(language).to_owned(),
     }
 }
 

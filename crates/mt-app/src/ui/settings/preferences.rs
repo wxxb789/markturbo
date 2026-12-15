@@ -25,27 +25,67 @@ use super::{
 pub(super) fn translation_section(state: AppState, language: Language) -> impl IntoElement {
     let change_state = state.clone();
     let blur_state = state.clone();
+    let choice_state = state.clone();
+    let clear_state = state.clone();
     let snapshot = state.settings.get();
     section(
         i18n::t(language, Key::Translation),
-        view().test_id("settings-translation").child(field_row(
-            i18n::t(language, Key::TargetLanguage),
-            view().pb(px(SPACE_1 - HAIRLINE)).child(prims::text_field(
-                "settings-target-language",
+        view()
+            .test_id("settings-translation")
+            .flex_col()
+            .gap(px(SPACE_3))
+            .child(field_row(
                 i18n::t(language, Key::TargetLanguage),
-                snapshot.translate_to.clone(),
-                s(S::TargetLanguagePlaceholder, language),
-                move |value: &str| {
-                    change_state
-                        .settings
-                        .update(|settings| settings.translate_to = value.to_owned());
-                },
-                move || {
-                    blur_state.save_settings_quietly();
-                },
-            )),
-            prims::faint(s(S::TargetLanguageHint, language)),
-        )),
+                view().pb(px(SPACE_1 - HAIRLINE)).child(prims::text_field(
+                    "settings-target-language",
+                    i18n::t(language, Key::TargetLanguage),
+                    snapshot.translate_to.clone(),
+                    s(S::TargetLanguagePlaceholder, language),
+                    move |value: &str| {
+                        change_state
+                            .settings
+                            .update(|settings| settings.translate_to = value.to_owned());
+                    },
+                    move || {
+                        blur_state.save_settings_quietly();
+                    },
+                )),
+                prims::faint(s(S::TargetLanguageHint, language)),
+            ))
+            .child(
+                view()
+                    .test_id("settings-translation-cache")
+                    .flex_col()
+                    .gap(px(SPACE_2))
+                    .child(prims::rest(i18n::t(language, Key::TranslationCache)))
+                    .child(choice_row(
+                        "settings-translation-cache-toggle",
+                        "",
+                        &[
+                            (
+                                "settings-translation-cache-on",
+                                i18n::t(language, Key::UsageOn),
+                                true,
+                            ),
+                            (
+                                "settings-translation-cache-off",
+                                i18n::t(language, Key::UsageOff),
+                                false,
+                            ),
+                        ],
+                        |settings: &SettingsData| settings.translation_cache_enabled,
+                        choice_state,
+                        |state, value| state.set_translation_cache_enabled(value),
+                    ))
+                    .child(prims::faint(i18n::t(language, Key::TranslationCacheHint)))
+                    .child(prims::quiet_action(
+                        "settings-translation-cache-clear",
+                        i18n::t(language, Key::ClearTranslationCache),
+                        move || {
+                            clear_state.clear_translation_cache();
+                        },
+                    )),
+            ),
     )
 }
 

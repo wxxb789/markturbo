@@ -29,12 +29,21 @@ fn preview_track(state: &AppState, layout: Layout) -> bool {
     }
     !layout.field_overlays()
         && state.active.get().is_some()
-        && matches!(state.surface(), FieldSurface::None | FieldSurface::Preview)
+        && (state.bilingual_open()
+            || matches!(state.surface(), FieldSurface::None | FieldSurface::Preview))
 }
 
 fn source_width(state: &AppState, layout: Layout) -> f32 {
     if reading_fullscreen(state) {
         0.0
+    } else if state.bilingual_open() && state.active.get().is_some() {
+        if state.bilingual_rendered_source() {
+            0.0
+        } else if layout.field_overlays() {
+            layout.measure() + 2.0 * tokens::COLUMN_GAP
+        } else {
+            stage_width() * 0.5
+        }
     } else if preview_track(state, layout) {
         stage_width() * state.view_track.get()
     } else if layout.field_overlays() || state.surface() == FieldSurface::None {
@@ -549,32 +558,38 @@ fn dock(
         let state = state.clone();
         move || state.shows_full_preview()
     });
-    let dock_state = state.clone();
     let content_state = state.clone();
-    let left = move || {
-        if fullscreen.get() {
-            return 0.0;
+    let visible_state = state.clone();
+    let left: Rc<dyn Fn() -> f32> = Rc::new({
+        let state = state.clone();
+        move || {
+            if fullscreen.get() {
+                return 0.0;
+            }
+            let layout = layout.get();
+            if state.bilingual_open() && state.bilingual_rendered_source() {
+                0.0
+            } else if !layout.field_overlays() {
+                source_width.get()
+            } else if full_preview.get() {
+                0.0
+            } else {
+                (layout.field_left(client_width_now()) - tokens::RAIL_W).max(0.0)
+            }
         }
-        let layout = layout.get();
-        if !layout.field_overlays() {
-            source_width.get()
-        } else if full_preview.get() {
-            0.0
-        } else {
-            (layout.field_left(client_width_now()) - tokens::RAIL_W).max(0.0)
-        }
-    };
+    });
+    let left_for_visible = Rc::clone(&left);
     let visible = computed(move || {
-        if fullscreen.get() {
+        if fullscreen.get() || visible_state.bilingual_open() {
             return true;
         }
         let layout = layout.get();
         if layout.field_overlays() {
-            dock_state.surface() != FieldSurface::None
+            visible_state.surface() != FieldSurface::None
         } else {
-            left() < stage_width()
-                && (dock_state.surface() != FieldSurface::None
-                    || preview_track(&dock_state, layout))
+            left_for_visible() < stage_width()
+                && (visible_state.surface() != FieldSurface::None
+                    || preview_track(&visible_state, layout))
         }
     });
     let column_preview = move || layout.get().field_overlays() && full_preview.get();
@@ -583,15 +598,21 @@ fn dock(
         .absolute()
         .top(px(0.0))
         .bottom(px(0.0))
-        .left(move || px(left()))
-        .w(move || {
-            px(if fullscreen.get() {
-                stage_width()
-            } else if column_preview() {
-                stage_width().min(layout.get().measure() + 2.0 * tokens::COLUMN_GAP)
-            } else {
-                (stage_width() - left()).max(0.0)
-            })
+        .left({
+            let left = Rc::clone(&left);
+            move || px(left())
+        })
+        .w({
+            let left = Rc::clone(&left);
+            move || {
+                px(if fullscreen.get() {
+                    stage_width()
+                } else if column_preview() {
+                    stage_width().min(layout.get().measure() + 2.0 * tokens::COLUMN_GAP)
+                } else {
+                    (stage_width() - left()).max(0.0)
+                })
+            }
         })
         .pointer_events(move || surface_pointer(visible.get()))
         .overflow_hidden()
@@ -634,13 +655,31 @@ fn dock(
                                 })
                             })
                             .h(relative(1.0))
-                            .child(field_surface(
-                                state.clone(),
-                                language,
-                                layout,
-                                status,
-                                dock_chrome,
-                            )),
+                            .child({
+                                let bilingual_state = state.clone();
+                                when(move || bilingual_state.bilingual_open(), {
+                                    let state = state.clone();
+                                    move || {
+                                        copy_region(
+                                            state.clone(),
+                                            language,
+                                            crate::ui::bilingual::surface,
+                                        )
+                                    }
+                                })
+                                .otherwise({
+                                    let state = state.clone();
+                                    move || {
+                                        field_surface(
+                                            state.clone(),
+                                            language,
+                                            layout,
+                                            status,
+                                            dock_chrome,
+                                        )
+                                    }
+                                })
+                            }),
                     )
             },
         ))

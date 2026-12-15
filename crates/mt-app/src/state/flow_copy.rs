@@ -233,14 +233,22 @@ pub(crate) fn translation_failed(
 }
 
 pub(crate) fn translation_done(language: Language, segments: usize, target: &str) -> String {
-    let shortcut = shortcut(false, "S");
     match language {
         Language::English => {
-            format!("Translated {segments} segments into {target}. Press {shortcut} to save.")
+            format!("Translated {segments} segments into {target}. The document was not changed.")
         }
         Language::Chinese => {
-            format!("已将 {segments} 个段落翻译为 {target}。按 {shortcut} 保存。")
+            format!("已将 {segments} 个段落翻译为 {target}。文档未作任何更改。")
         }
+    }
+}
+
+pub(crate) fn translation_from_cache(language: Language, blocks: usize) -> String {
+    match language {
+        Language::English => format!(
+            "Translated {blocks} blocks from the local cache. The document was not changed."
+        ),
+        Language::Chinese => format!("已从本地缓存读取 {blocks} 个翻译块。文档未作任何更改。"),
     }
 }
 

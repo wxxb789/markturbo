@@ -25,6 +25,7 @@
 //! never glow.
 
 pub mod artifacts;
+pub mod bilingual;
 pub mod cjk_optics;
 pub mod consent;
 pub mod context;
