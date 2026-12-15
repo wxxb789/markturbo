@@ -1,9 +1,9 @@
 # Goal 25–28 Core Design: Instruction & Skill Reading, Bilingual Review, Editing, and Local Agent Assist
 
-**Status:** Shared invariants for Goals 25–28 (Owner Product Direction, 2026-12-13).
+**Status:** Locked shared invariants for Goals 25–28 (Owner Product Direction, 2026-12-13; Goals 26–28 refinement & contract amendment locked 2026-12-15).
 
 This document holds the cross-goal invariants shared by
-[Goal 25](../goals/25-instruction-skill-discovery-and-fullscreen-reading.md),
+[Goal 25](../goals/archive/25-instruction-skill-discovery-and-fullscreen-reading.md) (merged in `09feeff`, PR #153),
 [Goal 26](../goals/26-side-by-side-bilingual-translation.md),
 [Goal 27](../goals/27-direct-manual-editing-and-safe-save.md), and
 [Goal 28](../goals/28-inline-agent-assisted-editing.md). Each goal links here
@@ -19,25 +19,38 @@ Agent Skills (`SKILL.md` plus supporting `references/`, `scripts/`, and
 
 Four outcomes build toward this direction in order, one goal per PR:
 
-1. **Goal 25** — Unified workspace + user-level discovery of instruction files
-   and skills, plus distraction-free full-screen reading.
-2. **Goal 26** — Aligned side-by-side bilingual translation (original Markdown on
-   the left, translated reading view on the right) with synced scroll/paragraph
-   alignment, local caching, and provider abstraction.
-3. **Goal 27** — Seamless in-place manual editing of instruction and skill files
-   with live preview, atomic safe save, undo/dirty state, and zero-jank
-   responsiveness on large files.
-4. **Goal 28** — Inline agent-assisted editing on a selected paragraph or
-   section via a built-in verified read-only local coding agent CLI adapter
-   (e.g. `pi` with all tools disabled), with inline diff review and explicit
-   accept/reject.
+1. **Goal 25 (shipped & archived, `09feeff`)** — Unified workspace +
+   user-level discovery of instruction files and skills
+   (`mt-core::agent_artifacts::inventory`, `state/artifacts.rs`,
+   `ui/artifacts/`), plus distraction-free full-screen reading
+   (`state/reading.rs`, `ui/reading.rs`, `ui/shell/stage.rs`).
+2. **Goal 26 (`ready`)** — Non-destructive aligned side-by-side bilingual
+   translation (retiring in-place whole-document overwrite; Copy stays
+   non-mutating), left pane following active view mode, synced block-anchor
+   scroll alignment, SQLite (`rusqlite` `bundled` + WAL) plaintext block cache
+   in user app-data (`runtime_paths::data_dir()/translation-cache.db`), and
+   reuse of the existing configured `TranslationService` endpoint only.
+3. **Goal 27 (`ready`)** — Seamless in-place manual editing of instruction and
+   skill files with debounced/coalesced large-file live preview, per-tab
+   Undo/Redo preserved across tab switches, explicit atomic safe save (no
+   implicit auto-save) with DPAPI recovery checkpoints, and byte-exact uniform
+   LF/CRLF + BOM + encoding preservation.
+4. **Goal 28 (`ready`)** — Selection-scoped inline agent-assisted editing via a
+   built-in, execution-free pre-launch verified, read-only local coding agent
+   CLI adapter (starting with `pi` strictly stdin → stdout structured JSON
+   print mode with mandatory tool-disabling flags, isolated empty temp working
+   directory + isolated `PI_CODING_AGENT_DIR` + default-deny env allowlist,
+   one-use consent bound to verified image identity, and inline diff
+   Accept/Reject; full-file selection refused).
 
 ## Enduring Architectural Invariants
 
 1. **Strict `mt-core` / `mt-app` boundary.**
    - `mt-core` remains completely free of UI, `nsh`, and WebView dependencies.
-     Discovery, alignment/caching, lossless file I/O, atomic save, diff/hunk
-     validation, and local CLI adapter contracts live in `mt-core` with pure
+     Discovery (`agent_artifacts::inventory`), bilingual block alignment and
+     SQLite translation cache (`translate`), lossless file I/O and atomic save
+     (`document::io`), diff/hunk validation (`text_diff`, `review::revision`),
+     and local read-only CLI adapter contracts live in `mt-core` with pure
      unit/integration tests.
    - `mt-app` owns window/UI state, `nsh` components, and vertical slices under
      `crates/mt-app/src/state/` and `crates/mt-app/src/ui/`.
@@ -45,7 +58,7 @@ Four outcomes build toward this direction in order, one goal per PR:
      (enforced by `mt.py arch-metrics`). Slices talk through `AppState` methods
      and `TabSession`, never by reaching into another slice's fields.
 
-2. **File-size discipline (`<= 1,000 LOC` per hand-written file).**
+2. **File-size discipline (`<= 999 LOC` per hand-written file).**
    - Every new or substantially touched source and test file stays strictly
      under 1,000 physical lines (`<= 999 LOC`), matching the post-PR #148
      codebase convention. Split along deep-module seams rather than dumping
@@ -64,27 +77,101 @@ Four outcomes build toward this direction in order, one goal per PR:
      `ui::motion::tests::ui_durations_and_beziers_are_tokenized` inside
      `mt.py check ci`). Honour `motion::reduced_motion()`.
    - Only model output, outbound data, and agent-proposed edits emit light
-     (`motion::Heat`). Local actions (discovery, reading, navigation, manual
-     editing, local saves) never glow.
+     (`motion::Heat`). Local actions (discovery, reading, cache hits,
+     navigation, manual editing, local saves) never glow.
    - The overlay layer stays `PointerEvents::BoxNone`. Never mutate a WebView
-     from render; use `web_dirty` + deferred signal updates.
+     from render; defer HTML generation through an effect writing to a
+     `Signal<String>` (`WebDocument::new` in `ui/preview/web_pane.rs`).
 
-4. **User-text safety, consent, and privacy.**
-   - Opening, discovering, reading, rendering, manual editing, and local
-     recovery remain 100% local-only operations; they send zero bytes externally.
-   - Ordinary files stay ordinary files: preserve detected encoding and BOM
-     losslessly and preserve uniform LF/CRLF line endings byte-for-byte
-     (mixed-EOL files follow `mt-core::document::io::encoding::Newline::detect`'s
-     majority-convention rule on save, matching Goal 27); never hold long-lived
-     file handles or restrictive Windows share modes; refuse silent overwrite
-     on external modification.
-   - Any operation that transmits document text to a remote model endpoint or
-     invokes an external agent CLI discloses exact outbound scope and requires
-     explicit user consent before execution. No silent sends, no automatic
-     whole-file rewrites, no unapproved mutations of source files. Any goal
-     that expands outbound operations or alters the explicit non-goals in
-     `PRODUCT.md` requires an owner-approved `PRODUCT.md` / `docs/architecture.md`
-     contract amendment as a prerequisite before activation.
+4. **User-text safety, consent, storage, and privacy.**
+   - Opening, discovering, reading, rendering, reading the local translation
+     cache, manual editing, and local recovery remain 100% local-only
+     operations; they send zero bytes externally and spawn zero coding agent
+     CLI subprocesses (PlantUML diagram rendering remains an explicit local
+     diagram helper in `mt-core::rendering::diagrams`).
+   - **Ordinary files stay ordinary files:**
+     - Preserve detected encoding and UTF-8 BOM losslessly; preserve uniform LF
+       and uniform CRLF line endings byte-for-byte; normalize mixed-EOL files
+       via `mt_core::document::io::Newline::detect`'s majority-convention rule
+       on save (ties `crlf == lf` break to `Newline::Lf`).
+     - Explicit Save (`Mod+S` / `Shift+Mod+S`) plus DPAPI-encrypted recovery
+       checkpoints (`mt-core::recovery`) only — never perform implicit
+       auto-save on blur, timer, or tab switch.
+     - Never hold open source file handles between reads/writes or use
+       restrictive Windows share modes on source file handles (internal
+       verified backup deletion in `document/io/commit/windows_replace.rs`
+       retains its short-lived `FILE_SHARE_READ` verification handle); refuse
+       silent overwrite on external modification.
+   - **Non-destructive translation & local cache boundary (Goal 26):**
+     - In-place whole-document translation overwrite is retired; the only
+       translation outputs are the non-destructive side-by-side bilingual
+       reading view and Copy translated text.
+     - The local block cache lives in `runtime_paths::data_dir()/translation-cache.db`
+       (SQLite via `rusqlite` `features = ["bundled"]`, WAL mode, respecting
+       `MARKTURBO_DATA_DIR` while refusing any override resolving inside a Git
+       worktree including directory and file-level DB/`-wal`/`-shm` symlinks,
+       junctions, aliases, and hard links with link count `> 1`), storing
+       plaintext UTF-8 translated block values keyed by an unambiguous
+       length-prefixed
+       SHA-256 over `(provider_wire_format, normalized_endpoint_url,
+       resolved_model_id, target_language, source_block_bytes)` with zero
+       workspace/file paths and zero credentials. Cache lookup precedes
+       credential resolution so 100% cache-hit opens perform zero credential
+       reads and zero network calls. Enforces 64 MiB actual on-disk footprint
+       (`db + -wal + -shm`), including transient pre-truncation WAL checkpoint
+       peaks (`PRAGMA wal_autocheckpoint = 0` +
+       `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` on every connection, proactive
+       checkpoint headroom reservation, and conservative pre-write headroom
+       checks before every write/LRU/eviction transaction including under
+       pinned WAL readers),
+       30-day TTL anchored to `last_used_at`, LRU eviction + budgeted WAL
+       checkpoint/truncate + incremental reclamation, fail-open cache-miss
+       fallback on lock contention,
+       corrupt-DB delete+rebuild, mutex-serialized
+       Clear/disable epoch fencing against in-flight backfills, opt-out toggle,
+       and one-click Clear in Settings.
+     - Only the existing configured model endpoint behind `TranslationService`
+       is used (no extra vendor catalog).
+   - **One-use outbound consent & local read-only CLI boundary (Goal 28):**
+     - Governed by the 2026-12-15 owner-approved amendment in
+       [`PRODUCT.md`](../../PRODUCT.md) and
+       [`docs/architecture.md`](../architecture.md).
+     - Every remote model request (uncached Translation blocks, Review,
+       Revision) and every built-in local coding agent CLI invocation requires
+       explicit **one-use consent** via `ui/consent.rs` disclosing exact
+       outbound scope and target identity (bound for CLI adapters to exact
+       verified image identity/digest, full argv, and frozen request). Zero
+       silent per-session trust bypasses, zero binary execution before consent,
+       zero automatic whole-file rewrites (including refusing full-file
+       selection), and zero unapproved mutations of source files.
+     - Local agent CLI execution admits only built-in, execution-free
+       manifest-verified, read-only adapters (built-in release manifest binding
+       exact conformance-verified `pi` image digests to profile versions;
+       strictly stdin → stdout JSON-envelope framed `--mode json` print mode
+       validating `pi v1.10.0` `message_end` `message.stopReason == "stop"` and
+       terminal `agent_settled` `aborted != true` with hard-coded
+       tool-disabling flags), airtight platform-enforced verify-to-load image
+       binding (Windows `FILE_SHARE_READ`-only handle +
+       `GetFinalPathNameByHandleW` + reparse-point check + OS-provable
+       image-object identity via `DEBUG_ONLY_THIS_PROCESS`
+       `CREATE_PROCESS_DEBUG_EVENT.hFile`
+       `GetFileInformationByHandleEx(FileIdInfo)` full 128-bit `FILE_ID_INFO`
+       match before `DebugActiveProcessStop` [failing closed if `FileIdInfo` is
+       unavailable], OR complete frozen namespace handles opened with
+       sharing-checked `FILE_LIST_DIRECTORY` access without `FILE_SHARE_DELETE`
+       from volume root to leaf parent / OS-protected non-user-writable install
+       dir; never path-string equality alone; Unix sealed immutable
+       image via
+       `memfd_create` seals or fail-closed refusal), isolated empty temp
+       `current_dir` and isolated `PI_CODING_AGENT_DIR` / `--agent-dir`,
+       default-deny env allowlist with no shell-command auth hooks, direct argv
+       (refusing shell shims/interpreters, workspace-planted binaries, and
+       arbitrary custom executables), wall-clock timeout and stdout/stderr byte
+       caps with pre-execution stable-Rust Windows non-breakaway Job Object
+       attachment (`CREATE_NO_WINDOW` + `CREATE_SUSPENDED`/`ChildExt::main_thread_handle`
+       or direct Win32 `CreateProcessW` + `PROC_THREAD_ATTRIBUTE_JOB_LIST`) or
+       Unix process-group kill, and post-run `SourceSnapshot` + disk-stamp
+       conflict verification.
    - Credentials, secrets, and user document content never enter settings
      plaintext, logs, process arguments, telemetry, or test/acceptance evidence.
    - Keep `panic = "unwind"` and the vendored RaTeX allocation clamp

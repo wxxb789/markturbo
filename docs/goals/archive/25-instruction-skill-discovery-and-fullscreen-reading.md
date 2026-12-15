@@ -1,10 +1,10 @@
 # Goal 25 — Instruction & Skill Discovery and Distraction-Free Full-Screen Reading
 
-Status: ready
+Status: archived — merged in `09feeff` (PR #153, 2026-12-15); live-desktop OS window-fullscreen/visual checks deferred to Goal 29
 
 **Prerequisite:** none (starts on `main`; independent of Goal 24's deferred live-desktop checks).
 
-**Core Design:** [Goals 25–28 Core Design](../design/goals-25-28-core-design.md).
+**Core Design:** [Goals 25–28 Core Design](../../design/goals-25-28-core-design.md).
 
 ## Purpose & Intended Advance
 

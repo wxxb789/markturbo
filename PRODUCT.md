@@ -94,28 +94,44 @@ running instead of starting a second copy.
 
 ## Local-First And Model-Data Policy
 
-Opening, editing, rendering, searching, discovering Skills, resolving Effective
-Agent Context, and creating recovery checkpoints are local-only operations.
-They send no document or context content.
+Opening, editing, rendering, searching, discovering instruction files and
+Skills, reading from the local translation cache, resolving Effective Agent
+Context, and creating recovery checkpoints are local-only operations. They send
+no document or context content.
 
-Semantic Review and Translation may send content to a configured endpoint only
-after a user explicitly starts that operation. Before sending, the UI discloses:
+Semantic Review and Translation (for uncached blocks) may send content to a
+configured endpoint only after a user explicitly starts that operation. Inline
+Agent-Assisted Editing may invoke a built-in, execution-free pre-launch
+verified, read-only local coding agent CLI adapter (starting with `pi` strictly
+in non-interactive stdin → stdout structured print mode with all tools disabled
+and isolated config/environment) only on a strict proper user selection (never
+whole-document replacement) and only after a user explicitly starts that
+operation. Before sending or spawning, the UI discloses:
 
-- whether the endpoint is local or remote;
-- the provider wire format and normalized endpoint identity;
-- whether the scope is a selection, document, or document plus named Effective
-  Agent Context sources;
+- for HTTP model endpoints: whether the endpoint is local or remote, and the
+  provider wire format and normalized endpoint identity;
+- for a built-in local coding agent CLI adapter: the verified canonical
+  executable path and verified image identity/digest, the built-in adapter
+  profile and its mandatory tool-disabling argv flags, and that the local CLI
+  may forward the disclosed bytes to a remote LLM;
+- whether the scope is a selection (plus any explicitly opted-in bounded
+  read-only surrounding context), uncached translatable translation segments,
+  document, or document plus named Effective Agent Context sources, with exact
+  byte counts;
 - when the artifact is an Agent Skill package, every file that will leave the
   device by normalized relative path, byte size, and inclusion reason;
 - that protocol framing and the disclosed source content cross the boundary.
 
-Consent is scoped to the operation, endpoint identity, and displayed content
-scope. A material change requires confirmation again. The application performs
-no background model request, content telemetry, training upload, or hidden
-workspace scan. A file that is not in the displayed Agent Skill package list
-must not be sent. If a normally in-scope supporting file is omitted, Review
-labels the result partial rather than representing the package as fully
-reviewed.
+Consent is one-use per invocation and scoped to the operation, endpoint or
+verified CLI adapter image identity, full argv, and displayed content scope.
+There is no silent per-session trust bypass, and no candidate CLI binary is
+ever executed before consent is granted. A material change requires
+confirmation again. The application performs no background model request, no
+background CLI spawn, no content telemetry, no training upload, and no hidden
+workspace scan. A file
+that is not in the displayed Agent Skill package list must not be sent. If a
+normally in-scope supporting file is omitted, Review labels the result partial
+rather than representing the package as fully reviewed.
 
 Without a configured model, all local-only capabilities remain available.
 Semantic Review explains that model configuration is missing rather than
@@ -274,13 +290,22 @@ event summaries are deleted within 90 days after the `continue`, `revise`, or
 
 ## Explicit Non-Goals
 
-- running prompts or acting as a coding agent;
+- acting as a coding agent, running whole-repo agent prompts, granting shell or
+  file-tool execution, or allowing arbitrary custom user executables (narrow
+  exception approved 2026-12-15: strict selection-scoped text transformation
+  — refusing full-document selection — via a built-in, execution-free
+  pre-launch verified, read-only local coding agent CLI adapter invoked
+  strictly stdin → stdout with mandatory tool-disabling flags, isolated
+  config/environment, one-use consent bound to the verified image identity, and
+  explicit inline diff Accept/Reject);
 - a generic chat interface, autonomous agent, or model-output comparison tool;
 - a full IDE, WYSIWYG editor, PKM system, knowledge graph, or collaboration suite;
 - cloud storage, cloud recovery, accounts, sync, or a proprietary document format;
 - hidden telemetry or uploading source/model content for product improvement;
 - automatic edits, whole-document replacement, or applying a model result
-  without source-snapshot validation and explicit approval;
+  without source-snapshot validation and explicit approval (including
+  in-place whole-document translation overwrite, which is retired in favour of
+  non-destructive side-by-side bilingual reading and Copy);
 - expanding beyond the three required desktop platforms, or expanding providers,
   renderers, diagram types, themes, or harness catalogs before recurring value
   is validated;
@@ -321,3 +346,15 @@ event summaries are deleted within 90 days after the `continue`, `revise`, or
   not qualify.
 - **No UI-iteration authorization is recorded here.** The intended further UI
   work requires its own future bounded goal; this record does not approve it.
+- **Contract amendment approved 2026-12-15 (Goals 26–28):** authorizes
+  strict selection-scoped Inline Agent-Assisted Editing (refusing whole-file
+  selection) solely through built-in, execution-free pre-launch verified,
+  read-only local coding agent CLI adapters (starting with `pi` strictly
+  stdin → stdout structured JSON print mode with mandatory tool-disabling
+  flags, isolated empty temp working directory and agent config dir,
+  default-deny env allowlist, one-use consent bound to verified image identity,
+  and explicit inline diff approval), and retires in-place whole-document
+  translation overwrite in favour of non-destructive side-by-side bilingual
+  reading + Copy. Arbitrary custom executables, whole-repo agent prompts,
+  shell/file-tool execution, and silent session trust bypasses remain
+  explicitly out of scope.
