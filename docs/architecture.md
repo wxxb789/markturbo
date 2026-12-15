@@ -975,16 +975,33 @@ content cannot follow a response to a different identity.
 
 The UI prepares the immutable outbound content first, shows the operation, endpoint
 identity, local/remote and transport facts, and content scope, then consumes a
-one-use authorization before transport can run. Opening, editing, rendering,
-searching, Skill discovery, context resolution, and recovery create no such
-authorization and send no model request. Transport failures are converted to
-content-free diagnostics; credentials, request bodies, and provider response bodies
-are not formatted into application errors or logs. The executable installs a no-op
-tracing subscriber before `env_logger`: this disables tracing's optional log bridge,
-which Linux UI dependencies enable and which would otherwise forward genai's raw
-response-body trace events under `RUST_LOG=trace`. Agent Skill packages cross a
-production adapter seam only as the frozen entries that produced the displayed path,
-byte-size, and inclusion-reason inventory.
+one-use authorization before transport or subprocess execution can run. Opening,
+editing, rendering, searching, instruction/Skill discovery, local translation
+cache reads, context resolution, and recovery create no such authorization and
+send no model request or spawn no CLI process.
+
+The same one-use authorization discipline governs the local read-only coding
+agent CLI adapter boundary (`mt-core`, approved 2026-12-15 for Goal 28): only
+built-in verified read-only profiles (starting with `pi` in non-interactive
+stdin → stdout print mode with hard-coded tool-disabling flags) are admissible.
+Before spawning, the adapter verifies trusted binary identity on the canonical
+absolute path (refusing `.cmd`/`.bat`/`.ps1` shims, shell interpreters, and
+tampered/unverified binaries), isolates `current_dir` to an empty per-invocation
+temp directory, passes request bytes strictly over stdin with a sanitized
+environment, enforces wall-clock timeout and stdout/stderr byte caps with
+Windows Job Object / process-group tree termination and `CREATE_NO_WINDOW`, and
+re-verifies `SourceSnapshot` and disk stamp before offering inline diff
+application. Arbitrary user executables and silent per-session trust bypasses
+are refused.
+
+Transport and adapter failures are converted to content-free diagnostics;
+credentials, request bodies, CLI payloads, and provider/CLI response bodies are
+not formatted into application errors or logs. The executable installs a no-op
+tracing subscriber before `env_logger`: this disables tracing's optional log
+bridge, which Linux UI dependencies enable and which would otherwise forward
+genai's raw response-body trace events under `RUST_LOG=trace`. Agent Skill
+packages cross a production adapter seam only as the frozen entries that
+produced the displayed path, byte-size, and inclusion-reason inventory.
 
 Agent Skill Review binds its package to the directory identity captured when
 `SKILL.md` was loaded, not to a pathname that an agent can retarget before

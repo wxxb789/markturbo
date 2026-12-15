@@ -1,8 +1,8 @@
 # Goal 27 — Seamless Direct Manual Editing & Safe Save on Large Files
 
-Status: provisional — refine before activation
+Status: ready
 
-**Prerequisite:** [Goal 25](25-instruction-skill-discovery-and-fullscreen-reading.md) accepted (can run in parallel with or immediately after [Goal 26](26-side-by-side-bilingual-translation.md); if Goal 26 lands first, manual edits must also update or mark stale the bilingual translation pane cleanly).
+**Prerequisite:** [Goal 25](archive/25-instruction-skill-discovery-and-fullscreen-reading.md) merged (`09feeff`, PR #153 — unified artifact discovery and full-screen reading surface in place). Can run in parallel with or immediately after [Goal 26](26-side-by-side-bilingual-translation.md); if Goal 26 is already merged when Goal 27 runs, manual edits must also mark touched bilingual blocks stale without blocking keystrokes or triggering network calls.
 
 **Core Design:** [Goals 25–28 Core Design](../design/goals-25-28-core-design.md).
 
@@ -11,138 +11,217 @@ Status: provisional — refine before activation
 Reviewing an `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, or `SKILL.md` almost
 always leads directly to small manual fixes — tightening a rule, fixing a path,
 editing a skill's `references/` doc — and developers expect immediate,
-jank-free editing with live preview and bulletproof file safety.
+jank-free editing with live preview, intact undo/redo across tabs, and
+bulletproof file safety.
 
 MarkTurbo already has strong foundations (`mt-core::document::io` lossless
 atomic save + conflict detection + `FILE_SHARE_READ | WRITE | DELETE`,
-DPAPI recovery checkpoints, `ui/document.rs` mounted editor, and Goal 22's
-Edit/Split/Preview track). However, several gaps block frictionless manual
-editing of instruction/skill files:
+DPAPI recovery checkpoints in `mt-core::recovery`, `ui/document.rs` mounted
+editor, `state/reading.rs` full-screen reading, and Edit/Split/Preview view
+tracks). However, three gaps block frictionless manual editing of instruction
+and skill files:
 
-- Entering edit from reading/full-screen reading should be one seamless
-  transition with caret/scroll continuity and instant live preview sync.
-- Large Markdown files (e.g. 10,000+ lines) currently re-run full-document
-  `preprocess_markdown` and full `TextView` markdown parsing synchronously on
-  every keystroke (`ui/preview.rs::preview_of` recomputes on every `tab.text`
-  signal change), risking typing jank and dropped input frames.
-- Dirty-state clarity, per-tab undo/redo preservation across pane/view changes,
-  and external-conflict/atomic-save edge cases (including `SKILL.md` and
-  `references/*` files) need end-to-end verification under rapid editing.
+1. **Tab switches lose Undo/Redo:** `ui/document.rs::column` keys the `nsh`
+   `Editor` by `tab.id`, and `nsh-base 0.9.0`'s `Editor` keeps its undo/redo
+   stack internally inside its private `buffer` without an export/import API —
+   so switching from Tab A to Tab B and back remounts the editor and wipes
+   Tab A's undo/redo history (previously recorded as a known limit in
+   `docs/goal-21-acceptance.md`).
+2. **Synchronous full-document preview rebuilds on every keystroke:**
+   `ui/preview.rs::preview_of` currently computes `preprocess_markdown`
+   synchronously inside a reactive `Memo<String>` on every `tab.text` change,
+   and `TextView` re-parses the full Markdown synchronously on the UI thread —
+   risking typing jank on 10,000-line files (`fixtures/perf/large-10k.md`).
+3. **End-to-end read-to-edit continuity & safe-save hardening:** entering Edit
+   or Split from Preview / Full-Screen Reading should preserve reading position
+   and focus cleanly, dirty-state indicators and explicit Save semantics must
+   hold across all instruction/skill artifact types (including `.cursorrules`,
+   `SKILL.md`, `references/*`, symlinks, and mixed-EOL files).
 
 After this goal ships, a developer can:
 
-1. **Switch seamlessly from reading (including full-screen or bilingual view)
-   into in-place manual editing** of any discovered instruction file,
-   `SKILL.md`, or supporting `references/` file with live preview synchronized
-   to the edited section.
-2. **Edit large instruction/spec files without typing jank** — preview updates
-   are debounced/coalesced or incrementally scheduled off the hot keystroke
-   path so typing stays responsive while keeping the editor authoritative.
-3. **Save with complete confidence** — atomic safe save preserves encoding,
-   BOM, and line endings, surfaces clear dirty indicators and undo/redo state,
-   detects external disk modifications without locking files or losing edits,
-   and retires recovery checkpoints cleanly.
+1. **Switch seamlessly from reading (Preview, Full-Screen Reading, or Bilingual
+   view) into in-place manual editing** of any discovered instruction file,
+   `SKILL.md`, or supporting file with reading-position continuity and live
+   preview synchronized to the edited section.
+2. **Keep per-tab Undo/Redo history across tab switches** as well as across
+   Edit/Split/Preview, Full-Screen Reading, and Settings transitions.
+3. **Edit large Markdown files without typing jank** — bursts of keystrokes
+   coalesce into bounded preview rebuilds off the hot keystroke path with
+   `TicketSlot` latest-wins cancellation.
+4. **Save explicitly with complete confidence** (`Mod+S` / `Shift+Mod+S`) —
+   never implicit auto-save — with DPAPI recovery checkpoints, byte-exact
+   uniform LF/CRLF + UTF-8 BOM + encoding preservation, majority-convention
+   mixed-EOL handling, and external-change conflict safety.
 
-## Intended Scope & Invariants
+## Scope & Contracts
 
-- **Seamless read-to-edit transition (`mt-app`):**
-  - One-step transition from reading / full-screen reading into Edit or Split
-    mode, preserving reading position (scrolling the editor near the viewed
-    heading/block where feasible) and keeping the editor mounted across
-    Edit/Split/Preview and breakpoint crossings so caret, selection, and undo
-    history survive.
-  - Clear, restrained dirty-state indicator in the titlebar and sidebar row
-    (using `ui::tokens` ink only; local edits never glow).
-  - Keyboard-first save (`Mod+S`), Save As (`Shift+Mod+S`), and undo/redo
-    (`Mod+Z` / `Shift+Mod+Z` or `Mod+Y`) work reliably without focus loss.
-- **Zero-jank live preview on large files (`mt-core` + `mt-app`):**
-  - Decouple keystroke commits in the source editor from heavy preview
-    preprocessing/rendering (e.g. coalesced debounce + background or budgeted
-    reparse with `TicketSlot` latest-wins cancellation, so rapid typing never
-    queues redundant full-document parses on the UI thread).
-  - Preserve `web_dirty` deferral for Web compatibility preview and keep
-    `mt-core` parsing pure and deterministic.
-  - If Goal 26's bilingual pane is active, manual edits mark only touched
-    blocks stale (or reflect cached blocks) without blocking keystrokes or
-    triggering automatic network calls.
-- **Atomic safe save & text safety (`mt-core` + `mt-app`):**
-  - Exercise and harden atomic save across all instruction and skill file types
-    (`.cursorrules`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `references/*.md`),
-    preserving detected encoding, UTF-8 BOM, and uniform LF/CRLF line endings
-    byte-for-byte while normalizing mixed-EOL files via
-    `mt-core::document::io::encoding::Newline::detect`'s majority-convention
-    rule (matching [Core Design](../design/goals-25-28-core-design.md)),
-    alongside symlinked instruction files and concurrent external writes
-    (conflict banner + reload/overwrite/Save As choices).
-  - Preserve **explicit Save** semantics (`Mod+S` / `Shift+Mod+S`) plus
-    encrypted local recovery checkpoints (`mt-core::recovery`); never perform
-    implicit auto-save on blur, timer, or tab switch.
-  - Never hold open file handles between reads/writes; never silently clobber
-    external edits; clear dirty state and retire the tab's recovery checkpoint
-    only after verified atomic commit.
-- **Architecture & size:**
-  - Keep every modified/new file `<= 999 LOC`, `mt.py arch-metrics` clean, and
-    100% local-only (zero outbound traffic).
+### 1. Lightweight Per-Tab Undo/Redo Stack Across Tab Switches (`mt-core` + `mt-app`)
 
-## Unresolved Choices — Refine Before Activation
+- Because `nsh-base 0.9.0`'s `Editor` does not expose serializable undo history
+  on `EditorApi`, implement a clean, bounded, lightweight **per-tab Undo/Redo
+  history stack** (pure data structure in `mt-core` or `crates/mt-app/src/state/`
+  stored per tab inside `TabSession` in `state/tabs.rs`, dropped cleanly when
+  a tab closes).
+- **Invariants:**
+  - Records edits made to each tab (capturing text/diff entries plus
+    caret/selection `SourceSelection` / `EditorAnchor` snapshot where
+    available) with a sensible bounded entry/byte limit and coalescing of
+    contiguous typing bursts if helpful, while ensuring distinct edits and
+    programmatic/revision edits undo cleanly.
+  - Survives **tab switches** (`Tab A -> Tab B -> Tab A`), **view-mode
+    switches** (`Edit <-> Split <-> Preview`), **Full-Screen Reading
+    enter/exit**, and **Settings open/close** without losing undo or redo
+    steps.
+  - Re-bind or intercept `Mod+Z` (Undo) and `Shift+Mod+Z` / `Mod+Y` (Redo) when
+    the source editor has focus (keeping `state/revision.rs` / `RevisionLedger`
+    undo precedence intact while an Approved Revision session is active, and
+    avoiding double-undo with `nsh`'s internal buffer undo).
+  - Keep `tab.dirty` accurate: undoing back to the last saved revision (clean
+    baseline) clears `tab.dirty` (or tracks clean-save mark faithfully) and
+    redoing restores `tab.dirty == true`.
+  - Clean reload from disk (`adopt_disk_version` in `state/guard.rs`) resets
+    the tab's undo/redo baseline cleanly so undo cannot silently resurrect
+    pre-reload bytes over an explicitly reloaded file.
+  - Update the outdated "tab switch clears undo" comment in
+    `crates/mt-app/src/ui/document.rs` once per-tab undo survival ships.
 
-Before flipping `Status:` to `ready`, settle these outcome choices (with
-recommended defaults noted):
+### 2. Seamless Read-to-Edit Transition & Dirty-State Clarity (`mt-app`)
 
-1. **Per-tab undo history across tab switches:** `docs/goal-21-acceptance.md`
-   records that switching tabs currently remounts the `nsh` `Editor` and clears
-   its undo stack. Decide whether Goal 27 introduces a `mt-core` or `state`
-   per-tab undo stack (or leverages an `nsh` API if available) so undo survives
-   tab switches, or keeps undo scoped to the mounted active tab across view
-   and settings transitions only. *(Recommended default: inspect `nsh` 0.9.0+
-   capabilities when activating Goal 27; if a lightweight `mt-core` undo stack
-   or retained editor state fits cleanly within one PR, include per-tab undo
-   survival.)*
-2. **Large-file responsiveness oracle (headless vs. deferred live frame
-   probe):** Finalize the deterministic headless invariant for "zero-jank on
-   large files" — strictly separated from wall-clock timing checks:
-   - **Deterministic UI/scheduling oracle (CI gate):** a burst of N rapid edits
-     on the 10,000-line fixture (`fixtures/perf/large-10k.md`) coalesces to
-     bounded preview rebuilds (verified via an explicit rebuild counter, zero
-     wall-clock sleeps) and drops superseded background parses via `TicketSlot`.
-   - **Separate core parse regression guard:** existing
-     `crates/mt-core/tests/performance.rs` (`parses_a_10k_line_document_quickly`)
-     remains a loose algorithmic regression guard in `mt-core`, not a UI
-     responsiveness proof.
-   - **Live-desktop frame-time oracle:** deferred to the trailing Goals 25–28
-     live-desktop verification target (Goal 29).
+- Provide a one-step transition from Preview or Full-Screen Reading
+  (`state/reading.rs`) directly into Edit or Split mode (accessible control +
+  keyboard path), exiting full-screen reading cleanly, focusing the source
+  editor, and positioning/scrolling the editor near the currently viewed
+  heading/block where feasible.
+- Preserve mounted editor continuity across Edit/Split/Preview, Full-Screen
+  Reading, Settings, and layout breakpoint crossings (`1040 px` / `1280 px`).
+- Display clear, restrained dirty-state indicators in the titlebar and sidebar
+  row using `ui::tokens` ink only (local editing never emits `motion::Heat`).
+- Keyboard shortcuts `Mod+S` (Save), `Shift+Mod+S` (Save As), `Mod+Z` (Undo),
+  and `Shift+Mod+Z` / `Mod+Y` (Redo) work reliably without focus loss.
 
-## Provisional Basis for Acceptance
+### 3. Zero-Jank Coalesced Live Preview on Large Files (`mt-app` + `mt-core`)
 
-Once refined to `ready`, completion will be verified headlessly with zero human
-intervention via:
+- Decouple keystroke commits in `ui/document.rs` from heavy preview
+  preprocessing (`ui/preview.rs::preprocess_markdown`) and Markdown rendering:
+  - Replace the synchronous per-keystroke `preview_of` recomputation with a
+    **coalesced/debounced preview scheduler** using `TicketSlot` latest-wins
+    cancellation (running `preprocess_markdown` off the hot UI keystroke path
+    and dropping any superseded parse before it commits to the rendered preview
+    signal).
+  - Expose an explicit, test-observable **preview rebuild counter** (e.g.
+    behind `#[cfg(any(test, feature = "test-vault"))]` or on `AppState`) so
+    headless tests verify coalescing deterministically with **zero wall-clock
+    sleeps**.
+  - Preserve `web_dirty` deferred WebView updates in `ui/preview/web_pane.rs`
+    (never mutate a WebView from render).
+  - If Goal 26's bilingual pane is present on `main`, manual edits mark only
+    touched blocks stale (or reflect cached blocks) without blocking keystrokes
+    or triggering automatic outbound requests.
+- **Locked Large-File Responsiveness Oracle (three strictly separated tiers):**
+  1. **Deterministic headless UI/scheduling oracle (Goal 27 CI gate):** a burst
+     of `N` rapid edits (e.g. `N >= 20`) on `fixtures/perf/large-10k.md`
+     coalesces to a strictly bounded number of preview rebuilds (verified via
+     the explicit rebuild counter, zero wall-clock sleeps) and proves
+     superseded background preview builds are dropped via `TicketSlot` so the
+     preview always converges to the latest edit and never applies a stale
+     snapshot.
+  2. **Separate core parse regression guard (`mt-core`):** existing
+     `crates/mt-core/tests/performance.rs`
+     (`parses_a_10k_line_document_quickly`,
+     `repeated_edits_do_not_accumulate_cost`) remains a standalone algorithmic
+     regression guard in `mt-core`, not a UI responsiveness proof.
+  3. **Live-desktop frame-time probe:** deferred to Goal 29 (`mt.py probe
+     frame` on an active Windows 11 x64 desktop).
 
-1. **`mt-core` tests:**
-   - Round-trip atomic save (byte-exact uniform LF and uniform CRLF, BOM, and
-     encoding preservation, plus explicit coverage of the `Newline::detect`
-     majority-convention rule for mixed-EOL files), external-modification refusal,
-     concurrent rename-over safety, and symlink target preservation for
-     `.cursorrules`, `AGENTS.md`, `SKILL.md`, and `references/*`.
-   - Existing core parse regression guard
-     (`cargo test --profile ci -p mt-core --test performance`,
-     `parses_a_10k_line_document_quickly`) continues to pass independently of
-     the deterministic UI coalescing tests.
-2. **`mt-app` `nsh_testing::Headless` tests:**
-   - Seamless read/full-screen → edit transition preserves caret/scroll/undo
-     and updates live preview.
-   - Rapid edit burst on a large document coalesces preview rebuilds
-     deterministically (verified via generation/rebuild counter, not wall-clock
-     sleeps) and never applies a superseded preview snapshot.
-   - Explicit Save semantics hold: editing dirties the buffer without writing
-     to disk on blur/tab switch, dirty indicator appears on edit and clears on
-     `Mod+S` save, recovery checkpoint retires on save, and external disk
-     changes raise the conflict banner instead of overwriting.
-3. **Workspace & architecture gates:**
-   - `uv run --locked --project .harness .harness/mt.py check ci` passes
-     (including `ui_durations_and_beziers_are_tokenized`).
-   - `uv run --locked --project .harness .harness/mt.py arch-metrics` passes
-     and an explicit physical line-count check confirms every touched/new file
-     is `<= 999 LOC`.
-   - Live-desktop typing frame-cost measurements (`mt.py probe frame`) remain
-     deferred to the trailing Goals 25–28 live-desktop verification target
-     (Goal 29).
+### 4. Explicit Atomic Safe Save, EOL Preservation & Conflict Safety (`mt-core` + `mt-app`)
+
+- **Explicit Save only:** Preserve explicit Save (`Mod+S`) and Save As
+  (`Shift+Mod+S`) plus encrypted local DPAPI recovery checkpoints
+  (`mt-core::recovery`); **never** perform implicit auto-save on blur, timer,
+  or tab switch.
+- **Lossless encoding, BOM, and EOL rules (`mt-core::document::io`):**
+  - Uniform LF files round-trip byte-for-byte as LF; uniform CRLF files
+    round-trip byte-for-byte as CRLF.
+  - UTF-8 BOM and detected non-UTF-8 encodings (e.g. GBK, Shift-JIS) are
+    preserved losslessly.
+  - Mixed-EOL files follow `mt-core::document::io::encoding::Newline::detect`'s
+    **majority-convention rule** on save (explicitly verified by unit tests).
+- **Artifact coverage & file safety:**
+  - Verify atomic safe save, external-modification refusal, symlink target
+    preservation, and `FILE_SHARE_READ | WRITE | DELETE` (zero long-lived open
+    file handles) across `.cursorrules`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`,
+    and `references/*.md`.
+  - Clear dirty state and retire the tab's DPAPI recovery checkpoint only after
+    a verified atomic commit; never silently clobber external disk edits (raise
+    the conflict banner with Reload / Overwrite / Save As).
+- **Architecture & size invariants:**
+  - 100% local-only (zero outbound network traffic, zero `motion::Heat`).
+  - Keep every new/modified hand-written source and test file `<= 999 LOC`,
+    `mt.py arch-metrics` clean (`oversized_files: []`,
+    `state_to_ui_refs: []`), and `ui_durations_and_beziers_are_tokenized`
+    passing.
+- **Non-goals for Goal 27:** side-by-side bilingual translation (Goal 26),
+  inline local agent CLI editing (Goal 28), implicit auto-save, or live-desktop
+  frame-cost/UIA measurements (Goal 29).
+- **Reversible defaults:** Stop and report at once only if an irreversible or
+  out-of-bounds decision arises. Otherwise take and report clean, reversible
+  defaults (such as undo-stack capacity cap, typing-coalesce window, and
+  preview debounce interval).
+
+## Basis for Acceptance (Done when)
+
+Every item below is verified headlessly during the run without human
+intervention, and the final report pairs each item with its exact command and
+result:
+
+1. **Core safe-save, EOL, undo-stack & parse-guard tests pass (`mt-core`):**
+   - Round-trip atomic save tests prove byte-exact preservation of uniform LF,
+     uniform CRLF, UTF-8 BOM, and legacy encoding, plus explicit verification
+     of `Newline::detect`'s majority-convention rule on mixed-EOL inputs.
+   - External-modification conflict refusal, concurrent rename-over safety, and
+     symlink target preservation pass for `.cursorrules`, `AGENTS.md`,
+     `CLAUDE.md`, `SKILL.md`, and `references/*.md`.
+   - Unit tests for the per-tab Undo/Redo stack prove multi-step undo/redo,
+     redo truncation on new edit, clean-save-mark dirty tracking, bounded
+     capacity eviction, and reset on reload.
+   - Existing core parse regression guard passes:
+     `cargo test --profile ci -p mt-core --test performance`
+     (`parses_a_10k_line_document_quickly` and
+     `repeated_edits_do_not_accumulate_cost`).
+2. **Headless editing, per-tab Undo/Redo, large-file coalescing & save tests pass (`mt-app`):**
+   - `nsh_testing::Headless` tests (selecting controls via stable `.test_id(..)`
+     and accessible labels) prove:
+     - **Per-tab Undo/Redo across tab switches:** edit Tab A, switch to Tab B,
+       edit Tab B, switch back to Tab A → `Mod+Z` undoes Tab A's edit cleanly
+       and `Shift+Mod+Z` / `Mod+Y` redoes it, while Tab B retains its own
+       independent undo/redo stack; undo/redo also survives Edit/Split/Preview,
+       Full-Screen Reading enter/exit, and Settings open/close, and returns
+       `dirty == false` when undone to the saved baseline.
+     - **Seamless read/full-screen → edit transition:** entering edit from
+       Preview or Full-Screen Reading restores editing focus without losing
+       document state and updates live preview.
+     - **Deterministic large-file preview coalescing (zero wall-clock sleeps):**
+       a burst of `N >= 20` rapid edits on `fixtures/perf/large-10k.md`
+       coalesces to strictly bounded preview rebuilds (`rebuilds < N`, verified
+       via the explicit rebuild counter), drops superseded background builds
+       via `TicketSlot`, and converges to the exact final document text.
+     - **Explicit Save & conflict safety:** editing sets the dirty indicator
+       without writing to disk on blur or tab switch; `Mod+S` commits
+       atomically, clears the dirty indicator, and retires the tab's recovery
+       checkpoint; an external disk modification triggers the conflict banner
+       instead of silently overwriting.
+3. **Workspace & architecture gates pass:**
+   - `uv run --locked --project .harness .harness/mt.py check ci` exits `0`
+     (`GATE: PASS`), including
+     `ui::motion::tests::ui_durations_and_beziers_are_tokenized`.
+   - `uv run --locked --project .harness .harness/mt.py arch-metrics` exits `0`
+     with empty `oversized_files` and `state_to_ui_refs`.
+   - Explicit physical line-count check over all added and modified
+     hand-written source and test files confirms every file is `<= 999 LOC`.
+   - `docs/architecture.md` and `docs/goal-21-acceptance.md` (or inline
+     `ui/document.rs` doc comments) stay consistent with per-tab undo survival.
+4. **Deferred live-desktop verification recorded, not faked:**
+   - Live-desktop typing frame-cost measurements (`mt.py probe frame`) on
+     Windows 11 x64 are recorded as pending for Goal 29, never claimed from
+     headless runs.
