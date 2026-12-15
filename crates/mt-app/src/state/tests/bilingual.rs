@@ -1,11 +1,17 @@
 use std::sync::Arc;
 
+use tempfile::TempDir;
+
 use mt_core::{
     Document,
     credentials::CredentialVault,
     model::{EndpointIdentity, Provider},
     test_support::credentials::FakeCredentialStore,
-    translate::{bilingual::BilingualDocument, cache::CacheEntry, provider::TranslationIdentity},
+    translate::{
+        bilingual::BilingualDocument,
+        cache::{CacheBudget, CacheEntry, TranslationCache},
+        provider::TranslationIdentity,
+    },
 };
 
 use super::*;
@@ -22,7 +28,7 @@ fn configure_translation(state: &AppState) {
     });
 }
 
-fn setup(fail_read: bool) -> (AppState, Arc<FakeCredentialStore>, Tab) {
+fn setup(fail_read: bool) -> (AppState, Arc<FakeCredentialStore>, Tab, TempDir) {
     let store = Arc::new(FakeCredentialStore::new());
     if fail_read {
         store.set_fail_read(true);
@@ -33,12 +39,15 @@ fn setup(fail_read: bool) -> (AppState, Arc<FakeCredentialStore>, Tab) {
         store.insert(endpoint.credential_target().as_str(), "placeholder");
     }
     let state = AppState::with_vault(CredentialVault::with_test_store(store.clone()));
+    let dir = tempfile::tempdir().expect("a temp cache directory");
+    let cache = TranslationCache::open_in(dir.path(), CacheBudget::default(), true);
+    state.install_translation_cache_for_test(cache);
     configure_translation(&state);
     state.new_document();
     let tab = state.active_tab().expect("the tab");
     tab.text.set(SharedString::from(SOURCE));
     tab.dirty.set(false);
-    (state, store, tab)
+    (state, store, tab, dir)
 }
 
 fn document(text: &str) -> Document {
@@ -75,7 +84,7 @@ fn seed(
 }
 
 fn a_full_cache_hit_opens_without_consent_or_a_credential() {
-    let (state, store, tab) = setup(true);
+    let (state, store, tab, _dir) = setup(true);
     seed(&state, SOURCE, |index| format!("缓存块 {index}\n\n"));
 
     state.translate_active();
@@ -90,7 +99,7 @@ fn a_full_cache_hit_opens_without_consent_or_a_credential() {
 }
 
 fn uncached_blocks_disclose_exactly_their_prose_bytes() {
-    let (state, _store, tab) = setup(false);
+    let (state, _store, tab, _dir) = setup(false);
 
     state.translate_active();
     assert_eq!(state.pending_consent_kind(), Some(RequestKind::Translation));
@@ -129,7 +138,7 @@ fn uncached_blocks_disclose_exactly_their_prose_bytes() {
 }
 
 fn a_model_or_endpoint_switch_misses_the_old_cache() {
-    let (state, _store, _tab) = setup(false);
+    let (state, _store, _tab, _dir) = setup(false);
     seed(&state, SOURCE, |index| format!("旧缓存 {index}\n\n"));
 
     state.settings.update(|settings| {
@@ -147,7 +156,7 @@ fn a_model_or_endpoint_switch_misses_the_old_cache() {
 }
 
 fn editing_one_paragraph_discloses_only_that_block() {
-    let (state, _store, tab) = setup(false);
+    let (state, _store, tab, _dir) = setup(false);
     let original = BilingualDocument::new(&document(SOURCE));
     let changed_source = SOURCE.replace("A final paragraph.", "A final paragraph, edited.");
     let edited = BilingualDocument::new(&document(&changed_source));
@@ -187,7 +196,7 @@ fn editing_one_paragraph_discloses_only_that_block() {
 }
 
 fn copy_never_dirties_or_mutates_the_source() {
-    let (state, _store, tab) = setup(true);
+    let (state, _store, tab, _dir) = setup(true);
     seed(&state, SOURCE, |index| format!("复制块 {index}\n\n"));
     state.translate_active();
     let before = state.bilingual_text().expect("the view");
@@ -202,7 +211,7 @@ fn copy_never_dirties_or_mutates_the_source() {
 }
 
 fn disabling_and_clearing_the_cache_leave_the_pane_alone() {
-    let (state, _store, tab) = setup(true);
+    let (state, _store, tab, _dir) = setup(true);
     seed(&state, SOURCE, |index| format!("块 {index}\n\n"));
     state.translate_active();
     let before = state.bilingual_text();

@@ -155,3 +155,67 @@ fn a_file_redirect_at_a_sidecar_is_refused() {
         assert!(std::fs::symlink_metadata(&sidecar_path).is_ok());
     }
 }
+
+#[cfg(windows)]
+fn short_path(path: &Path) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+    use windows::core::PCWSTR;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut buffer = vec![0u16; wide.len()];
+    loop {
+        // SAFETY: `wide` is NUL-terminated and `buffer` is live and sized.
+        let written = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buffer)) };
+        if written == 0 {
+            return None;
+        }
+        if (written as usize) < buffer.len() {
+            buffer.truncate(written as usize);
+            return Some(std::ffi::OsString::from_wide(&buffer).into());
+        }
+        buffer.resize(written as usize + 1, 0);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_short_path_spelling_resolves_to_the_same_cache_path() {
+    use crate::translate::cache::paths::cache_path_in;
+
+    let root = dir();
+    let data = root.path().join("data");
+    fs::create_dir(&data).expect("the data directory");
+    let Some(short) = short_path(&data) else {
+        return;
+    };
+    assert_eq!(
+        cache_path_in(&short).expect("the short spelling"),
+        cache_path_in(&data).expect("the long spelling"),
+        "an 8.3 short path named a different cache file"
+    );
+    let cache = cache(&short, 256 * 1024, true);
+    assert_eq!(cache.store(cache.epoch(), &[entry(key(11), "value")]), 1);
+    assert!(db(&data).is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sidecar_redirect_after_open_refuses_every_operation() {
+    let dir = dir();
+    let root = dir.path().join("redirected");
+    fs::create_dir(&root).expect("the redirect target");
+    let cache = cache(dir.path(), 256 * 1024, true);
+    assert_eq!(cache.store(cache.epoch(), &[entry(key(15), "kept")]), 1);
+    let target = root.path().join("outside");
+    fs::write(&target, b"do not touch").expect("the target file");
+    let shm = sidecar(dir.path(), "-shm");
+    let _ = fs::remove_file(&shm);
+    if !file_redirect(&shm, &target) {
+        panic!("the host cannot create a sidecar redirect");
+    }
+    assert_eq!(cache.lookup(&[key(15)]), vec![None]);
+    assert_eq!(cache.store(cache.epoch(), &[entry(key(16), "late")]), 0);
+    assert!(!cache.clear(), "Clear followed the after-open redirect");
+    assert_eq!(bytes(&target), b"do not touch");
+}

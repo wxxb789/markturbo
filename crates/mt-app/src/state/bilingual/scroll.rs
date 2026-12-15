@@ -98,14 +98,10 @@ impl BilingualScroll {
         if !offset.is_finite() {
             return None;
         }
-        let index = side.index();
-        let mut suppress = self.suppress.get();
-        if suppress[index] {
-            suppress[index] = false;
-            self.suppress.set(suppress);
-            self.feedback.set(self.feedback.get().saturating_add(1));
+        if self.take_suppressed(side) {
             return None;
         }
+        let index = side.index();
         let target_side = side.other();
         let anchors = self.anchors.borrow();
         let target = map_offset(
@@ -114,11 +110,96 @@ impl BilingualScroll {
             &anchors[target_side.index()],
         )?;
         drop(anchors);
-        suppress[target_side.index()] = true;
-        self.suppress.set(suppress);
+        self.suppress_target(target_side);
         let animated = !reduced_motion;
         self.syncs.set(self.syncs.get().saturating_add(1));
         Some((target_side, target, animated))
+    }
+
+    /// Consume the one programmatic echo for `side`.
+    pub fn take_suppressed(&self, side: BilingualSide) -> bool {
+        let mut suppress = self.suppress.get();
+        if !suppress[side.index()] {
+            return false;
+        }
+        suppress[side.index()] = false;
+        self.suppress.set(suppress);
+        self.feedback.set(self.feedback.get().saturating_add(1));
+        true
+    }
+
+    /// Map the mounted editor's source line through the block start lines to
+    /// the translated pane's anchor offset.
+    pub fn sync_editor_line(
+        &self,
+        line: u32,
+        lines: &[u32],
+        target: BilingualSide,
+        reduced_motion: bool,
+    ) -> Option<(BilingualSide, f32, bool)> {
+        let anchors = self.anchors.borrow();
+        let target_anchors = anchors.get(target.index())?;
+        if lines.len() != target_anchors.len() || lines.is_empty() {
+            return None;
+        }
+        let index = lines.iter().rposition(|start| *start <= line)?;
+        let start = lines[index];
+        let end = lines
+            .get(index + 1)
+            .copied()
+            .unwrap_or(start.saturating_add(1));
+        let span = end.saturating_sub(start).max(1);
+        let ratio = (line.saturating_sub(start) as f32 / span as f32).clamp(0.0, 1.0);
+        let anchor = target_anchors[index];
+        if anchor.height <= 0.0 {
+            return None;
+        }
+        let offset = anchor.start + ratio * anchor.height;
+        drop(anchors);
+        self.suppress_target(target);
+        self.syncs.set(self.syncs.get().saturating_add(1));
+        Some((target, offset, !reduced_motion))
+    }
+
+    /// Map a translated-pane offset back to the source line that leads it.
+    pub fn line_at_offset(&self, offset: f32, lines: &[u32], target: BilingualSide) -> Option<u32> {
+        if !offset.is_finite() {
+            return None;
+        }
+        let anchors = self.anchors.borrow();
+        let target_anchors = anchors.get(target.index())?;
+        if lines.len() != target_anchors.len() || lines.is_empty() {
+            return None;
+        }
+        let offset = offset.max(0.0);
+        let index = target_anchors
+            .iter()
+            .enumerate()
+            .find(|(index, anchor)| {
+                anchor.height > 0.0
+                    && (offset < anchor.start + anchor.height
+                        || (*index + 1 == target_anchors.len() && offset >= anchor.start))
+            })
+            .map(|(index, _)| index)
+            .unwrap_or(target_anchors.len() - 1);
+        let anchor = target_anchors[index];
+        if anchor.height <= 0.0 {
+            return None;
+        }
+        let start = lines[index];
+        let end = lines
+            .get(index + 1)
+            .copied()
+            .unwrap_or(start.saturating_add(1));
+        let span = end.saturating_sub(start).max(1);
+        let ratio = ((offset - anchor.start) / anchor.height).clamp(0.0, 1.0);
+        Some(start.saturating_add((ratio * span as f32).round() as u32))
+    }
+
+    fn suppress_target(&self, side: BilingualSide) {
+        let mut suppress = self.suppress.get();
+        suppress[side.index()] = true;
+        self.suppress.set(suppress);
     }
 
     #[cfg(test)]
@@ -223,5 +304,23 @@ mod tests {
             .sync(BilingualSide::Left, 1.0, true)
             .expect("a leader");
         assert!(!animated, "reduced motion asked for an animation");
+    }
+
+    #[test]
+    fn editor_lines_map_through_the_right_anchors_and_back() {
+        let scroll = BilingualScroll::default();
+        scroll.record_anchor(BilingualSide::Right, 0, 0.0, 40.0);
+        scroll.record_anchor(BilingualSide::Right, 1, 40.0, 80.0);
+        scroll.record_anchor(BilingualSide::Right, 2, 120.0, 20.0);
+        let lines = [0, 4, 9];
+        let (side, target, _) = scroll
+            .sync_editor_line(7, &lines, BilingualSide::Right, false)
+            .expect("a line target");
+        assert_eq!(side, BilingualSide::Right);
+        assert!((target - 88.0).abs() < 0.001, "mapped to {target}");
+        assert_eq!(
+            scroll.line_at_offset(104.0, &lines, BilingualSide::Right),
+            Some(8)
+        );
     }
 }

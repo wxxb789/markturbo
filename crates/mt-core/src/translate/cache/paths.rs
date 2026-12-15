@@ -69,7 +69,11 @@ pub(crate) fn prepare_directory(path: &Path) -> Result<(), Refusal> {
     }
     let resolved = resolve_directory(parent)?;
     refuse_git_worktree(&resolved)?;
-    if resolved != parent {
+    // `resolve_directory` returns the canonical long spelling. A caller's
+    // `RUNNER~1` short spelling names the same directory on Windows, so
+    // compare both sides in their long form instead of refusing a false
+    // redirect.
+    if !same_directory(&resolved, parent) {
         return Err(Refusal::Redirected);
     }
     verify_database_files(path)
@@ -143,11 +147,28 @@ pub(crate) fn verify_database_files(path: &Path) -> Result<(), Refusal> {
             return Err(Refusal::HardLink);
         }
         let resolved = std::fs::canonicalize(&candidate).map_err(|_| Refusal::Redirected)?;
-        if resolved.parent() != Some(parent.as_path()) {
+        if !resolved
+            .parent()
+            .is_some_and(|resolved_parent| same_directory(resolved_parent, &parent))
+        {
             return Err(Refusal::Redirected);
         }
     }
     Ok(())
+}
+
+fn same_directory(left: &Path, right: &Path) -> bool {
+    let left = crate::workspace::long_path(left);
+    let right = crate::workspace::long_path(right);
+    #[cfg(windows)]
+    {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
 }
 
 pub(crate) fn remove_database_files(path: &Path) -> Result<(), Refusal> {

@@ -23,6 +23,8 @@ pub(crate) use scroll::{BilingualScroll, BilingualSide};
 #[derive(Clone, Debug, PartialEq)]
 pub struct BilingualBlockView {
     pub index: usize,
+    /// Source line (from 0) where this block starts, for editor alignment.
+    pub line: u32,
     pub source: SharedString,
     pub translated: Option<SharedString>,
     pub translatable: bool,
@@ -153,6 +155,10 @@ impl AppState {
     pub(super) fn clear_bilingual_surface(&self) {
         self.bilingual.set(None);
         self.bilingual_scroll.reset();
+        self.bilingual_right_target.set(None);
+        self.bilingual_right_offset.set(0.0);
+        self.bilingual_right_view.set(None);
+        self.bilingual_editor_echo.set(false);
     }
 
     fn abandon_translation(&self) {
@@ -171,6 +177,13 @@ impl AppState {
         let cache = TranslationCache::open(enabled);
         *self.translation_cache.borrow_mut() = Some(cache.clone());
         cache
+    }
+
+    /// Install a caller-owned cache. Tests use a `TempDir` so a headless run
+    /// never reads or clears the real per-user cache.
+    #[cfg(test)]
+    pub(crate) fn install_translation_cache_for_test(&self, cache: TranslationCache) {
+        *self.translation_cache.borrow_mut() = Some(cache);
     }
 
     pub fn set_translation_cache_enabled(&self, enabled: bool) {
@@ -209,8 +222,82 @@ impl AppState {
         side: BilingualSide,
         offset: f32,
     ) -> Option<(BilingualSide, f32, bool)> {
+        if side == BilingualSide::Right && !self.bilingual_rendered_source() {
+            self.bilingual_right_offset.set(offset);
+            if let Some(target) = self.bilingual_right_target.get() {
+                if (offset - target).abs() <= 1.0 {
+                    self.bilingual_right_target.set(None);
+                }
+                return None;
+            }
+            let lines = self.bilingual_lines()?;
+            let line =
+                self.bilingual_scroll
+                    .line_at_offset(offset, &lines, BilingualSide::Right)?;
+            self.scroll_editor_to_line(line);
+            return None;
+        }
         self.bilingual_scroll
             .sync(side, offset, crate::ui::motion::reduced_motion())
+    }
+
+    /// The editor's visible source line leads the translated pane in Split
+    /// and Edit. The programmatic right-pane scroll is consumed once by
+    /// [`Self::sync_bilingual_scroll`], so the pair cannot drive each other.
+    pub(crate) fn sync_bilingual_editor_scroll(&self, line: u32) {
+        #[cfg(test)]
+        self.bilingual_editor_line.set(line);
+        if self.bilingual_editor_echo.replace(false) || self.bilingual_rendered_source() {
+            return;
+        }
+        let Some(lines) = self.bilingual_lines() else {
+            return;
+        };
+        let Some((_, target, animated)) = self.bilingual_scroll.sync_editor_line(
+            line,
+            &lines,
+            BilingualSide::Right,
+            crate::ui::motion::reduced_motion(),
+        ) else {
+            return;
+        };
+        if let Some(view) = self.bilingual_right_view.get() {
+            if (target - self.bilingual_right_offset.get()).abs() <= 1.0 {
+                return;
+            }
+            self.bilingual_right_target.set(Some(target));
+            view.scroll_to_offset(Points(target), animated);
+        }
+    }
+
+    fn bilingual_lines(&self) -> Option<Vec<u32>> {
+        let view = self.bilingual.get_untracked()?;
+        Some(view.blocks.iter().map(|block| block.line).collect())
+    }
+
+    fn scroll_editor_to_line(&self, line: u32) {
+        let Some((tab, editor)) = self.mounted_source_editor() else {
+            return;
+        };
+        if self
+            .bilingual
+            .get_untracked()
+            .is_none_or(|view| view.tab_id != tab)
+        {
+            return;
+        }
+        let Some(api) = editor.api::<EditorApi>() else {
+            return;
+        };
+        if api.visible_range().start.line == line {
+            return;
+        }
+        self.bilingual_editor_echo.set(true);
+        api.scroll_to_line(line);
+    }
+
+    pub(crate) fn attach_bilingual_right(&self, view: ElementRef) {
+        self.bilingual_right_view.set(Some(view));
     }
 
     pub(crate) fn record_bilingual_anchor(
@@ -231,14 +318,18 @@ impl AppState {
         translated: &HashMap<usize, String>,
     ) {
         let view = self.bilingual.with_untracked(|current| {
-            let arrival = current
-                .as_ref()
-                .filter(|_view| facts.model_output)
-                .map_or(0, |view| view.arrival.wrapping_add(1));
+            let arrival = if facts.model_output {
+                current
+                    .as_ref()
+                    .map_or(1, |view| view.arrival.saturating_add(1).max(1))
+            } else {
+                0
+            };
             build_view(facts, document, translated, arrival)
         });
         self.bilingual.set(Some(view));
         self.bilingual_scroll.reset();
+        self.bilingual_right_target.set(None);
     }
 
     /// Merge a completed model answer into the open view when it is still the
@@ -258,7 +349,7 @@ impl AppState {
         }
         let blocks = pane_blocks(document, translated);
         let markdown = document.assemble(translated);
-        let arrival = current.arrival.wrapping_add(1);
+        let arrival = current.arrival.saturating_add(1).max(1);
         let next = current.with_output(blocks, markdown, false, true, arrival);
         self.bilingual.set(Some(next));
         true
@@ -308,20 +399,34 @@ fn pane_blocks(
     document: &BilingualDocument,
     translated: &HashMap<usize, String>,
 ) -> Vec<BilingualBlockView> {
+    let source = document.source();
     document
         .blocks()
         .iter()
-        .map(|block| pane_block(block, translated))
+        .map(|block| {
+            let line = source
+                .as_bytes()
+                .get(..block.range.start)
+                .map_or(0, |prefix| {
+                    prefix.iter().filter(|byte| **byte == b'\n').count()
+                });
+            pane_block(block, translated, u32::try_from(line).unwrap_or(u32::MAX))
+        })
         .collect()
 }
 
-fn pane_block(block: &BilingualBlock, translated: &HashMap<usize, String>) -> BilingualBlockView {
+fn pane_block(
+    block: &BilingualBlock,
+    translated: &HashMap<usize, String>,
+    line: u32,
+) -> BilingualBlockView {
     let translated = translated
         .get(&block.index)
         .cloned()
         .or_else(|| (!block.translatable).then(|| block.source.clone()));
     BilingualBlockView {
         index: block.index,
+        line,
         source: SharedString::from(block.source.clone()),
         translated: translated.map(SharedString::from),
         translatable: block.translatable,

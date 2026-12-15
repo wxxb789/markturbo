@@ -159,26 +159,115 @@ fn closing_the_last_connection_does_not_checkpoint_the_wal() {
 #[test]
 fn the_negative_control_checkpoints_without_the_close_disable() {
     let dir = dir();
-    let control = dir.path().join("control.db");
-    let connection = Connection::open(&control).expect("open the control");
-    connection
-        .execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA wal_autocheckpoint = 0;
-             CREATE TABLE control (value TEXT);
-             INSERT INTO control VALUES ('row');",
-        )
-        .expect("write the control");
-    let database = bytes(&control);
-    let wal = bytes(&control.with_file_name("control.db-wal"));
-    assert!(!wal.is_empty(), "the control left no WAL frames");
-    drop(connection);
-    let database_after = bytes(&control);
-    let wal_after = bytes(&control.with_file_name("control.db-wal"));
+    let cache =
+        TranslationCache::open_in_without_close_disable(dir.path(), CacheBudget::default(), true);
+    assert_eq!(
+        cache.store(
+            cache.epoch(),
+            &[
+                entry(key(3), payload(3, 4096)),
+                entry(key(4), payload(4, 4096)),
+                entry(key(5), payload(5, 4096)),
+            ]
+        ),
+        3
+    );
+    let database = db(dir.path());
+    let wal = sidecar(dir.path(), "-wal");
+    let database_before = bytes(&database);
+    let wal_before = bytes(&wal);
+    assert!(!wal_before.is_empty(), "the control left no WAL frames");
+    cache.close_for_test();
     assert!(
-        database_after != database || wal_after.is_empty(),
+        bytes(&database) != database_before || bytes(&wal).is_empty(),
         "without NO_CKPT_ON_CLOSE the last close still checkpointed"
     );
+}
+
+#[test]
+fn a_minimal_cap_refuses_the_schema_without_overrunning() {
+    let dir = dir();
+    let cap = 16 * 1024;
+    let cache = cache(dir.path(), cap, true);
+    assert!(
+        cache.with_connection_for_test(|_| ()).is_none(),
+        "the schema opened below its own budget"
+    );
+    assert!(cache.footprint() <= cap);
+}
+
+#[test]
+fn an_expired_read_filters_without_deleting() {
+    let dir = dir();
+    let seeded = cache(dir.path(), 256 * 1024, true);
+    assert_eq!(seeded.store_at(0, &[entry(key(12), "expired")], 0), 1);
+    let cap = seeded.footprint().saturating_add(20 * 1024);
+    drop(seeded);
+
+    let cache = cache(dir.path(), cap, true);
+    assert_eq!(
+        cache.lookup_at(&[key(12)], crate::translate::cache::CACHE_TTL_SECONDS + 1),
+        vec![None],
+        "expired row was a hit"
+    );
+    assert_eq!(rows(&cache), 1, "an unbudgeted read deleted the row");
+    assert!(cache.footprint() <= cap);
+}
+
+#[test]
+fn a_pinned_lru_touch_is_skipped_when_headroom_is_short() {
+    let dir = dir();
+    let seeded = cache(dir.path(), 256 * 1024, true);
+    assert_eq!(
+        seeded.store_at(
+            seeded.epoch(),
+            &[
+                entry(key(13), payload(13, 2048)),
+                entry(key(14), payload(14, 2048))
+            ],
+            10
+        ),
+        2
+    );
+    let cap = seeded.footprint().saturating_add(20 * 1024);
+    let before = seeded
+        .with_connection_for_test(|connection| {
+            connection
+                .query_row(
+                    "SELECT last_used_at FROM translation_cache WHERE cache_key = ?1",
+                    [key(13).as_slice()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("the stored row")
+        })
+        .expect("the seeded connection");
+    drop(seeded);
+
+    let reader = Connection::open(db(dir.path())).expect("a pinned reader");
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM translation_cache;")
+        .expect("a read transaction");
+    let cache = cache(dir.path(), cap, true);
+    let hits = cache.lookup_at(&[key(13), key(14)], 11);
+    assert_eq!(hits.len(), 2);
+    assert!(
+        hits.iter().all(Option::is_some),
+        "the touch test lost a hit"
+    );
+    let after = cache
+        .with_connection_for_test(|connection| {
+            connection
+                .query_row(
+                    "SELECT last_used_at FROM translation_cache WHERE cache_key = ?1",
+                    [key(13).as_slice()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("the stored row")
+        })
+        .expect("the live connection");
+    assert_eq!(after, before, "the LRU touch ignored the headroom budget");
+    assert!(cache.footprint() <= cap);
+    drop(reader);
 }
 
 #[test]

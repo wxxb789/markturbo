@@ -17,7 +17,10 @@ fn plaintext_values_round_trip_and_never_name_a_path_or_credential() {
     assert_eq!(cache.lookup(&[key]), vec![Some("你好，世界。".to_owned())]);
     let file = db(dir.path());
     assert!(file.is_file(), "the cache lives in the data directory");
-    let raw = bytes(&file);
+    // The value can still be in the WAL before a checkpoint; both files are
+    // the cache's plaintext storage.
+    let mut raw = bytes(&file);
+    raw.extend(bytes(&sidecar(dir.path(), "-wal")));
     assert!(
         raw.windows("你好，世界。".len())
             .any(|window| window == "你好，世界。".as_bytes()),

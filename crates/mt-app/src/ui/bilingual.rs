@@ -36,13 +36,14 @@ mod tests;
 pub(crate) fn surface(state: AppState, language: Language) -> AnyElement {
     let views = state.bilingual;
     let rows_state = state;
+    let heat = motion::Heat::cold();
+    let last_arrival = Rc::new(Cell::new(None::<(u64, u64, u64)>));
     each(
         move || views.get().into_iter().collect::<Vec<_>>(),
         |model: &BilingualView| {
             (
                 model.tab_id,
                 model.revision,
-                model.arrival,
                 model.awaiting,
                 model.model_output,
                 model.blocks.len(),
@@ -50,24 +51,40 @@ pub(crate) fn surface(state: AppState, language: Language) -> AnyElement {
             )
         },
         move |model: ReadSignal<BilingualView>, _| {
-            surface_body(rows_state.clone(), language, model.get())
+            surface_body(
+                rows_state.clone(),
+                language,
+                model.get(),
+                heat.clone(),
+                last_arrival.clone(),
+            )
         },
     )
     .into_element()
 }
 
-fn surface_body(state: AppState, language: Language, model: BilingualView) -> AnyElement {
-    let heat = motion::Heat::cold();
-    let last_arrival = Rc::new(Cell::new(model.arrival));
+fn surface_body(
+    state: AppState,
+    language: Language,
+    model: BilingualView,
+    heat: motion::Heat,
+    last_arrival: Rc<Cell<Option<(u64, u64, u64)>>>,
+) -> AnyElement {
     let heat_effect = heat.clone();
     let effect_state = state.clone();
     effect(move || {
         let Some(current) = effect_state.bilingual.get() else {
             return;
         };
-        if current.model_output && current.arrival != last_arrival.get() {
-            last_arrival.set(current.arrival);
-            heat_effect.ignite();
+        let key = (current.tab_id, current.revision);
+        match last_arrival.get() {
+            Some((tab, revision, seen)) if (tab, revision) == key => {
+                if current.model_output && current.arrival > seen {
+                    last_arrival.set(Some((tab, revision, current.arrival)));
+                    heat_effect.ignite();
+                }
+            }
+            _ => last_arrival.set(Some((key.0, key.1, current.arrival))),
         }
     });
     let close_state = state.clone();
@@ -128,16 +145,19 @@ fn surface_body(state: AppState, language: Language, model: BilingualView) -> An
         );
     if model.model_output {
         body = body.child(
-            view()
-                .test_id("bilingual-heat")
-                .h(px(2.0))
-                .w_full()
-                .child(prims::bloom(heat.clone(), 2.0)),
+            view().test_id("bilingual-heat").h(px(2.0)).w_full().child(
+                view()
+                    .test_id("bilingual-bloom")
+                    .h(px(2.0))
+                    .w_full()
+                    .child(prims::bloom(heat.clone(), 2.0)),
+            ),
         );
     }
     let rendered_state = state.clone();
     let left_ref = element_ref();
     let right_ref = element_ref();
+    state.attach_bilingual_right(right_ref);
     body.child(
         view()
             .flex_1()

@@ -1,6 +1,9 @@
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+
+use tempfile::TempDir;
 
 use mt_core::Document;
 use mt_core::credentials::CredentialVault;
@@ -9,7 +12,7 @@ use mt_core::settings::Language;
 use mt_core::test_support::credentials::FakeCredentialStore;
 use mt_core::translate::TranslationService;
 use mt_core::translate::bilingual::BilingualDocument;
-use mt_core::translate::cache::CacheEntry;
+use mt_core::translate::cache::{CacheBudget, CacheEntry, TranslationCache};
 use mt_core::translate::provider::TranslationIdentity;
 use nsh_core::geometry::{point, px};
 use nsh_engine::EngineConfig;
@@ -24,6 +27,11 @@ const SOURCE: &str = "# Deployment\n\nRead the runbook before shipping.\n\n```ru
 
 static SCENARIO_LOCK: Mutex<()> = Mutex::new(());
 static SCENARIO: Mutex<Option<Scenario>> = Mutex::new(None);
+
+/// The cache directory the current headless test owns. A `TempDir` never
+/// names the real per-user data directory, so a run cannot read or clear the
+/// user's cache; nextest isolates each test in its own process.
+static TEST_CACHE: Mutex<Option<(TempDir, PathBuf)>> = Mutex::new(None);
 
 struct Scenario {
     source: String,
@@ -175,6 +183,11 @@ fn Harness() -> impl IntoElement {
         store.insert(endpoint.credential_target().as_str(), "placeholder");
     }
     let state = AppState::with_vault(CredentialVault::with_test_store(store));
+    let path = test_cache_path();
+    let dir = path.parent().expect("the temp cache directory");
+    let cache = TranslationCache::open_in(dir, CacheBudget::default(), true);
+    let _ = cache.clear();
+    state.install_translation_cache_for_test(cache);
     configure(&state);
     if let Some(service) = scenario.service.clone() {
         crate::state::set_translation_service_for_test(&state, Some(service));
@@ -189,7 +202,9 @@ fn Harness() -> impl IntoElement {
     if scenario.translate {
         state.translate_active();
     }
-    view()
+    #[cfg(test)]
+    let probe_state = state.clone();
+    let root = view()
         .flex_1()
         .h(relative(1.0))
         .w_full()
@@ -203,7 +218,19 @@ fn Harness() -> impl IntoElement {
             state,
             Language::English,
             tokens::Layout::of(1440.0),
-        ))
+        ));
+    #[cfg(test)]
+    let root = root.child(
+        view()
+            .test_id("bilingual-editor-line-probe")
+            .child(prims::faint(move || {
+                SharedString::from(format!(
+                    "editor-line: {}",
+                    probe_state.bilingual_editor_line.get()
+                ))
+            })),
+    );
+    root
 }
 
 fn start() -> Headless {
@@ -283,7 +310,24 @@ fn long_source() -> String {
 }
 
 fn fresh_cache() {
-    let _ = mt_core::translate::cache::TranslationCache::open(true).clear();
+    let dir = tempfile::tempdir().expect("a temp cache directory");
+    let path = dir.path().join("translation-cache.db");
+    let _ = TranslationCache::open_in(dir.path(), CacheBudget::default(), true).clear();
+    *TEST_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((dir, path));
+}
+
+fn test_cache_path() -> PathBuf {
+    let mut current = TEST_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if current.is_none() {
+        let dir = tempfile::tempdir().expect("a temp cache directory");
+        let path = dir.path().join("translation-cache.db");
+        *current = Some((dir, path));
+    }
+    current.as_ref().expect("the temp cache").1.clone()
 }
 
 fn store_reads() -> u64 {
@@ -295,9 +339,7 @@ fn store_reads() -> u64 {
 }
 
 fn cache_file() -> std::path::PathBuf {
-    mt_core::runtime_paths::data_dir()
-        .expect("a data directory")
-        .join("translation-cache.db")
+    test_cache_path()
 }
 
 fn open_menu_item(app: &mut Headless, item_id: &str) {
@@ -356,6 +398,14 @@ fn right_block_y(app: &Headless) -> f32 {
         .origin
         .y
         .0
+}
+
+fn bloom_opacity(app: &Headless) -> Option<f32> {
+    app.screen()
+        .view_style("id:bilingual-bloom")
+        .ok()
+        .flatten()
+        .map(|style| style.opacity)
 }
 
 fn start_long_preview(reduce_motion: bool) -> Headless {
@@ -527,6 +577,40 @@ fn approving_consent_populates_copies_and_reruns_from_cache() {
 }
 
 #[test]
+fn model_arrival_ignites_heat_and_a_cache_hit_stays_cold() {
+    let _guard = lock();
+    fresh_cache();
+    let service = Arc::new(Recording::default());
+    set_scenario(Scenario {
+        translate: true,
+        service: Some(service.clone()),
+        ..Scenario::default()
+    });
+    let mut app = start();
+    app.wait_for("id:consent-card").expect("the disclosure");
+    hold_send(&mut app);
+    app.wait_for("id:bilingual-right-block-2 >> text:/译/")
+        .expect("the model translation");
+    app.wait_until("the arrival to ignite", Duration::from_secs(2), |screen| {
+        screen
+            .view_style("id:bilingual-bloom")
+            .ok()
+            .flatten()
+            .is_some_and(|style| style.opacity > 0.05)
+    })
+    .expect("the model arrival never emitted light");
+
+    open_menu_item(&mut app, "id:title-menu-translate");
+    app.wait_for("id:bilingual-status >> text:Served from the local cache.")
+        .expect("the cache-hit rerun");
+    assert!(
+        !app.screen().matches("id:bilingual-heat").expect("heat"),
+        "a full cache hit emitted light"
+    );
+    assert_eq!(bloom_opacity(&app), None, "the cache hit left a bloom");
+}
+
+#[test]
 fn editing_one_paragraph_sends_only_that_block() {
     let _guard = lock();
     fresh_cache();
@@ -681,6 +765,57 @@ fn block_anchor_scroll_sync_moves_the_other_pane_once() {
         (again - settled).abs() < 1.0,
         "the panes oscillated: {settled} then {again}"
     );
+}
+
+#[test]
+fn split_scroll_aligns_the_mounted_editor_with_the_translated_pane() {
+    let _guard = lock();
+    fresh_cache();
+    set_scenario(Scenario {
+        source: long_source(),
+        cache: true,
+        translate: true,
+        fail_read: true,
+        ..Scenario::default()
+    });
+    let mut app = start();
+    app.wait_for("id:bilingual-right-block-2 >> text:/缓存块/")
+        .expect("the cache-hit pane");
+    app.press_key("mod+e").expect("split");
+    app.wait_for("id:bilingual-right-scroll")
+        .expect("the translated pane in Split");
+    assert!(
+        app.screen().matches("id:source-editor").expect("editor"),
+        "Split lost the mounted editor"
+    );
+
+    let before = right_block_y(&app);
+    app.scroll("id:source-editor", px(600.0))
+        .expect("scroll the editor");
+    app.wait_until(
+        "the translated pane to follow the editor",
+        Duration::from_secs(2),
+        |screen| {
+            screen
+                .layout("id:bilingual-right-block-2")
+                .ok()
+                .flatten()
+                .is_some_and(|layout| layout.bounds.origin.y.0 < before - 20.0)
+        },
+    )
+    .expect("the right pane did not follow the Split editor");
+    let settled = right_block_y(&app);
+    settle(&mut app, 6);
+    let again = right_block_y(&app);
+    assert!(
+        (again - settled).abs() < 1.0,
+        "the Split panes oscillated: {settled} then {again}"
+    );
+
+    app.scroll("id:bilingual-right-scroll", px(-2000.0))
+        .expect("scroll the translated pane back");
+    app.wait_for("id:bilingual-editor-line-probe >> text:editor-line: 0")
+        .expect("the translated pane did not drive the editor");
 }
 
 #[test]

@@ -29,8 +29,11 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 const WAL_DIVISOR: u64 = 16;
 const MIN_WAL_CAP: u64 = 16 * 1024;
 const MIN_DB_BYTES: u64 = 16 * 1024;
-const TXN_OVERHEAD: u64 = 12 * 1024;
 const EVICT_BATCH: i64 = 1;
+/// A WAL frame header plus the page it carries.
+const WAL_FRAME_HEADER: u64 = 24;
+/// Pages a fresh table, its index and the schema need before the first row.
+const SCHEMA_PAGES: u64 = 8;
 
 #[cfg(test)]
 type PreTruncateObserver = Arc<dyn Fn(u64) + Send + Sync>;
@@ -97,6 +100,7 @@ struct Shared {
     budget: CacheBudget,
     path: Option<PathBuf>,
     refusal: Option<Refusal>,
+    disable_checkpoint_on_close: bool,
     state: Mutex<State>,
     #[cfg(test)]
     pre_truncate: Mutex<Option<PreTruncateObserver>>,
@@ -108,6 +112,7 @@ struct State {
     enabled: bool,
     epoch: u64,
     connection: Option<Connection>,
+    page_size: u64,
     failed: bool,
 }
 
@@ -117,17 +122,39 @@ impl TranslationCache {
     /// Opening performs no directory creation, no database creation and no
     /// connection: those happen on the first enabled lookup or write.
     pub fn open(enabled: bool) -> Self {
-        Self::build(CacheBudget::default(), paths::default_cache_path(), enabled)
+        Self::build(
+            CacheBudget::default(),
+            paths::default_cache_path(),
+            enabled,
+            true,
+        )
     }
 
     /// Open at an explicit data directory. Tests own this root; production
     /// uses [`Self::open`], which resolves `$MARKTURBO_DATA_DIR`.
     #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub fn open_in(dir: &Path, budget: CacheBudget, enabled: bool) -> Self {
-        Self::build(budget, paths::cache_path_in(dir), enabled)
+        Self::build(budget, paths::cache_path_in(dir), enabled, true)
     }
 
-    fn build(budget: CacheBudget, path: Result<PathBuf, Refusal>, enabled: bool) -> Self {
+    /// Open at an explicit directory without the production close checkpoint
+    /// disable. Test-only: the negative control must exercise this cache's
+    /// own open path, not a separately configured raw connection.
+    #[cfg(test)]
+    pub(crate) fn open_in_without_close_disable(
+        dir: &Path,
+        budget: CacheBudget,
+        enabled: bool,
+    ) -> Self {
+        Self::build(budget, paths::cache_path_in(dir), enabled, false)
+    }
+
+    fn build(
+        budget: CacheBudget,
+        path: Result<PathBuf, Refusal>,
+        enabled: bool,
+        disable_checkpoint_on_close: bool,
+    ) -> Self {
         let (path, refusal) = match path {
             Ok(path) => (Some(path), None),
             Err(refusal) => (None, Some(refusal)),
@@ -137,10 +164,12 @@ impl TranslationCache {
                 budget,
                 path,
                 refusal,
+                disable_checkpoint_on_close,
                 state: Mutex::new(State {
                     enabled,
                     epoch: 0,
                     connection: None,
+                    page_size: 4096,
                     failed: false,
                 }),
                 #[cfg(test)]
@@ -204,6 +233,10 @@ impl TranslationCache {
         let Some(path) = self.shared.path.clone() else {
             return vec![None; keys.len()];
         };
+        if paths::verify_database_files(&path).is_err() {
+            state.connection = None;
+            return vec![None; keys.len()];
+        }
         match self.shared.read(&mut state, &path, keys, now) {
             Some(rows) => rows,
             None => vec![None; keys.len()],
@@ -228,13 +261,17 @@ impl TranslationCache {
         let Some(path) = self.shared.path.clone() else {
             return 0;
         };
+        if paths::verify_database_files(&path).is_err() {
+            state.connection = None;
+            return 0;
+        }
         self.shared.prune_expired(&mut state, &path, now);
         let mut stored = 0;
         for entry in entries {
             if entry.translated.is_empty() {
                 continue;
             }
-            let required = entry.translated.len() as u64 + TXN_OVERHEAD;
+            let required = write_cost(state.page_size, entry.translated.len() as u64, 1, 1);
             // A single value whose transaction plus one page of database
             // cannot fit is refused before any growth.
             if MIN_DB_BYTES.saturating_add(required) > self.shared.budget.cap_bytes {
@@ -252,6 +289,10 @@ impl TranslationCache {
                 .clone()
             {
                 hook();
+            }
+            if paths::verify_database_files(&path).is_err() {
+                state.connection = None;
+                break;
             }
             let written = {
                 let Some(connection) = self.shared.connection(&mut state, &path, true) else {
@@ -353,6 +394,10 @@ impl Shared {
         keys: &[[u8; 32]],
         now: i64,
     ) -> Option<Vec<Option<String>>> {
+        if paths::verify_database_files(path).is_err() {
+            state.connection = None;
+            return None;
+        }
         let connection = self.connection(state, path, false)?;
         match read_rows(connection, keys, now) {
             Ok(rows) => {
@@ -389,8 +434,11 @@ impl Shared {
             if !create && fs::symlink_metadata(path).is_err() {
                 return None;
             }
-            match open_connection(path) {
-                Ok(connection) => state.connection = Some(connection),
+            match open_connection(path, self.budget, self.disable_checkpoint_on_close) {
+                Ok((connection, page_size)) => {
+                    state.page_size = page_size;
+                    state.connection = Some(connection);
+                }
                 Err(error) if is_corruption(&error) => {
                     if !self.recover(state, path) {
                         return None;
@@ -411,8 +459,9 @@ impl Shared {
             state.failed = true;
             return false;
         }
-        match open_connection(path) {
-            Ok(connection) => {
+        match open_connection(path, self.budget, self.disable_checkpoint_on_close) {
+            Ok((connection, page_size)) => {
+                state.page_size = page_size;
                 state.connection = Some(connection);
                 state.failed = false;
                 true
@@ -428,27 +477,62 @@ impl Shared {
         if keys.is_empty() {
             return Some(());
         }
-        if !self.has_headroom(path, TXN_OVERHEAD) {
+        if paths::verify_database_files(path).is_err() {
+            state.connection = None;
+            return None;
+        }
+        let per_key = write_cost(state.page_size, 0, 1, 1);
+        let available = self.headroom(path)?;
+        let fit = usize::try_from(available / per_key).unwrap_or(usize::MAX);
+        let keys = &keys[..keys.len().min(fit)];
+        if keys.is_empty() {
             return None;
         }
         let connection = self.connection(state, path, true)?;
+        let transaction = connection.unchecked_transaction().ok()?;
         for key in keys {
-            let _ = connection.execute(
-                "UPDATE translation_cache SET last_used_at = ?1 WHERE cache_key = ?2",
-                params![now, key.as_slice()],
-            );
+            transaction
+                .execute(
+                    "UPDATE translation_cache SET last_used_at = ?1 WHERE cache_key = ?2",
+                    params![now, key.as_slice()],
+                )
+                .ok()?;
         }
+        transaction.commit().ok()?;
         Some(())
     }
 
     fn prune_expired(&self, state: &mut State, path: &Path, now: i64) {
-        if !self.has_headroom(path, TXN_OVERHEAD) {
+        if paths::verify_database_files(path).is_err() {
+            state.connection = None;
+            return;
+        }
+        let cutoff = now.saturating_sub(CACHE_TTL_SECONDS);
+        let Some(connection) = self.connection(state, path, true) else {
+            return;
+        };
+        let expired: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM translation_cache WHERE last_used_at < ?1",
+                [cutoff],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if expired <= 0 {
+            return;
+        }
+        let required = write_cost(
+            state.page_size,
+            0,
+            u64::try_from(expired).unwrap_or(u64::MAX),
+            u64::try_from(expired).unwrap_or(u64::MAX),
+        );
+        if !self.has_headroom(path, required) {
             return;
         }
         let Some(connection) = self.connection(state, path, true) else {
             return;
         };
-        let cutoff = now.saturating_sub(CACHE_TTL_SECONDS);
         let _ = connection.execute(
             "DELETE FROM translation_cache WHERE last_used_at < ?1",
             [cutoff],
@@ -456,6 +540,10 @@ impl Shared {
     }
 
     fn ensure_headroom(&self, state: &mut State, path: &Path, required: u64) -> bool {
+        if paths::verify_database_files(path).is_err() {
+            state.connection = None;
+            return false;
+        }
         for _ in 0..8 {
             let (db, wal, shm) = sizes(path);
             if peak_bytes(db, wal, shm).saturating_add(required) <= self.budget.cap_bytes {
@@ -464,7 +552,16 @@ impl Shared {
             if wal > 0 && self.checkpoint(state, path) {
                 continue;
             }
+            let before = peak_bytes(db, wal, shm);
             if !self.evict_lru(state, path) {
+                return false;
+            }
+            // Return the eviction's WAL frames and the freed pages before the
+            // next iteration measures the gain; a pinned reader leaves both
+            // in place and the store fails open.
+            let _ = self.checkpoint(state, path);
+            let (after_db, after_wal, after_shm) = sizes(path);
+            if peak_bytes(after_db, after_wal, after_shm) >= before {
                 return false;
             }
         }
@@ -472,6 +569,10 @@ impl Shared {
     }
 
     fn trim(&self, state: &mut State, path: &Path) {
+        if paths::verify_database_files(path).is_err() {
+            state.connection = None;
+            return;
+        }
         for _ in 0..8 {
             let (db, wal, shm) = sizes(path);
             let total = db.saturating_add(wal).saturating_add(shm);
@@ -489,6 +590,10 @@ impl Shared {
     }
 
     fn checkpoint(&self, state: &mut State, path: &Path) -> bool {
+        if paths::verify_database_files(path).is_err() {
+            state.connection = None;
+            return false;
+        }
         if !self.has_headroom(path, 0) {
             return false;
         }
@@ -522,7 +627,11 @@ impl Shared {
     }
 
     fn evict_lru(&self, state: &mut State, path: &Path) -> bool {
-        if !self.has_headroom(path, TXN_OVERHEAD) {
+        if paths::verify_database_files(path).is_err() {
+            state.connection = None;
+            return false;
+        }
+        if !self.has_headroom(path, eviction_cost(state.page_size)) {
             return false;
         }
         let Some(connection) = self.connection(state, path, true) else {
@@ -545,8 +654,13 @@ impl Shared {
     }
 
     fn has_headroom(&self, path: &Path, extra: u64) -> bool {
+        self.headroom(path)
+            .is_some_and(|available| available >= extra)
+    }
+
+    fn headroom(&self, path: &Path) -> Option<u64> {
         let (db, wal, shm) = sizes(path);
-        peak_bytes(db, wal, shm).saturating_add(extra) <= self.budget.cap_bytes
+        self.budget.cap_bytes.checked_sub(peak_bytes(db, wal, shm))
     }
 }
 
@@ -570,13 +684,7 @@ fn read_rows(
             {
                 Some(translated)
             }
-            Some(_) => {
-                let _ = connection.execute(
-                    "DELETE FROM translation_cache WHERE cache_key = ?1",
-                    params![key.as_slice()],
-                );
-                None
-            }
+            Some(_) => None,
             None => None,
         });
     }
@@ -602,11 +710,32 @@ fn write_entry(connection: &Connection, entry: &CacheEntry, now: i64) -> rusqlit
     Ok(())
 }
 
-fn open_connection(path: &Path) -> rusqlite::Result<Connection> {
+fn open_connection(
+    path: &Path,
+    budget: CacheBudget,
+    disable_checkpoint_on_close: bool,
+) -> rusqlite::Result<(Connection, u64)> {
     paths::prepare_directory(path).map_err(|_| locked_error())?;
     let connection = Connection::open(path)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
-    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    if disable_checkpoint_on_close {
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    }
+    let page_size = connection.pragma_query_value(None, "page_size", |row| row.get::<_, i64>(0))?;
+    let page_size = u64::try_from(page_size).unwrap_or(4096).max(1);
+    let version =
+        connection.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+    if version != 0 && version != SCHEMA_VERSION {
+        return Err(corrupt_error());
+    }
+    let setup = if version == 0 {
+        schema_cost(page_size)
+    } else {
+        page_size.saturating_mul(2)
+    };
+    if !headroom_of(path, budget, setup) {
+        return Err(locked_error());
+    }
     let mode = connection
         .pragma_update_and_check(None, "journal_mode", "wal", |row| row.get::<_, String>(0))?;
     if !mode.eq_ignore_ascii_case("wal") {
@@ -617,24 +746,70 @@ fn open_connection(path: &Path) -> rusqlite::Result<Connection> {
          PRAGMA synchronous = NORMAL;
          PRAGMA auto_vacuum = INCREMENTAL;",
     )?;
-    let version =
-        connection.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    if version != 0 && version != SCHEMA_VERSION {
-        return Err(corrupt_error());
+    if paths::verify_database_files(path).is_err() {
+        return Err(locked_error());
     }
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS translation_cache (
-            cache_key BLOB PRIMARY KEY NOT NULL,
-            source_bytes INTEGER NOT NULL,
-            translated TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            last_used_at INTEGER NOT NULL
-         ) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS translation_cache_last_used
-            ON translation_cache(last_used_at);",
-    )?;
-    connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    Ok(connection)
+    if version == 0 {
+        if !headroom_of(path, budget, schema_cost(page_size)) {
+            return Err(locked_error());
+        }
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS translation_cache (
+                cache_key BLOB PRIMARY KEY NOT NULL,
+                source_bytes INTEGER NOT NULL,
+                translated TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                last_used_at INTEGER NOT NULL
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS translation_cache_last_used
+                ON translation_cache(last_used_at);",
+        )?;
+        connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        // Return the first schema's WAL frames to the database before rows
+        // start competing for the same budget; the transient stays inside
+        // the schema gate checked above.
+        let _ = connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+    Ok((connection, page_size))
+}
+
+/// The conservative WAL-plus-backfill bytes one write may add.
+///
+/// `rows` modified rows and `index_rows` index entries are each assumed to
+/// dirty their own table and index leaf plus split headroom; `payload_bytes`
+/// adds its multi-page values. WAL frame headers are counted per page, then
+/// doubled for the checkpoint that backfills the database before the WAL is
+/// truncated.
+fn write_cost(page_size: u64, payload_bytes: u64, rows: u64, index_rows: u64) -> u64 {
+    let page = page_size.max(1);
+    let payload_pages = payload_bytes
+        .saturating_add(page.saturating_sub(1))
+        .saturating_div(page);
+    let table_pages = payload_pages.saturating_add(rows);
+    let index_pages = index_rows.saturating_add(2);
+    table_pages
+        .saturating_add(index_pages)
+        .saturating_mul(page.saturating_add(WAL_FRAME_HEADER))
+        .saturating_mul(2)
+}
+
+fn schema_cost(page_size: u64) -> u64 {
+    SCHEMA_PAGES
+        .saturating_mul(page_size.max(1).saturating_add(WAL_FRAME_HEADER))
+        .saturating_mul(2)
+}
+
+/// One row's table and index page, doubled for the backfill: enough to prove
+/// a single eviction fits without reserving another full row's payload.
+fn eviction_cost(page_size: u64) -> u64 {
+    2_u64
+        .saturating_mul(page_size.max(1).saturating_add(WAL_FRAME_HEADER))
+        .saturating_mul(2)
+}
+
+fn headroom_of(path: &Path, budget: CacheBudget, extra: u64) -> bool {
+    let (db, wal, shm) = sizes(path);
+    peak_bytes(db, wal, shm).saturating_add(extra) <= budget.cap_bytes
 }
 
 fn is_corruption(error: &rusqlite::Error) -> bool {
