@@ -109,18 +109,20 @@ Four outcomes build toward this direction in order, one goal per PR:
      - The local block cache lives in `runtime_paths::data_dir()/translation-cache.db`
        (SQLite via `rusqlite` `features = ["bundled"]`, WAL mode, respecting
        `MARKTURBO_DATA_DIR` while refusing any override resolving inside a Git
-       worktree including directory and file-level DB/`-wal`/`-shm`
-       symlinks/junctions/aliases), storing plaintext UTF-8 translated block
-       values keyed by an unambiguous length-prefixed
+       worktree including directory and file-level DB/`-wal`/`-shm` symlinks,
+       junctions, aliases, and hard links with link count `> 1`), storing
+       plaintext UTF-8 translated block values keyed by an unambiguous
+       length-prefixed
        SHA-256 over `(provider_wire_format, normalized_endpoint_url,
        resolved_model_id, target_language, source_block_bytes)` with zero
        workspace/file paths and zero credentials. Cache lookup precedes
        credential resolution so 100% cache-hit opens perform zero credential
        reads and zero network calls. Enforces 64 MiB actual on-disk footprint
-       (`db + -wal + -shm`) with pre-write budget enforcement under pinned WAL
-       readers, 30-day TTL anchored to `last_used_at`, LRU eviction + WAL
-       checkpoint/truncate + space reclamation, fail-open cache-miss fallback
-       on lock contention, corrupt-DB delete+rebuild, mutex-serialized
+       (`db + -wal + -shm`) with a conservative pre-write headroom check before
+       every write/LRU/eviction transaction under pinned WAL readers, 30-day
+       TTL anchored to `last_used_at`, LRU eviction + WAL checkpoint/truncate +
+       space reclamation, fail-open cache-miss fallback on lock contention,
+       corrupt-DB delete+rebuild, mutex-serialized
        Clear/disable epoch fencing against in-flight backfills, opt-out toggle,
        and one-click Clear in Settings.
      - Only the existing configured model endpoint behind `TranslationService`
@@ -141,9 +143,13 @@ Four outcomes build toward this direction in order, one goal per PR:
        manifest-verified, read-only adapters (built-in release manifest binding
        exact conformance-verified `pi` image digests to profile versions;
        strictly stdin → stdout JSON-envelope framed `--mode json` print mode
-       validating final assistant status/stop reason with hard-coded
-       tool-disabling flags), platform-enforced verify-to-load image binding
-       (no independent path re-hash-then-spawn), isolated empty temp
+       validating `pi v1.10.0` `message_end` `message.stopReason == "stop"` and
+       terminal `agent_settled` `aborted != true` with hard-coded
+       tool-disabling flags), airtight platform-enforced verify-to-load image
+       binding (Windows `FILE_SHARE_READ`-only handle +
+       `GetFinalPathNameByHandleW` + reparse-point check + suspended
+       `QueryFullProcessImageNameW` match; Unix sealed immutable image via
+       `memfd_create` seals or fail-closed refusal), isolated empty temp
        `current_dir` and isolated `PI_CODING_AGENT_DIR` / `--agent-dir`,
        default-deny env allowlist with no shell-command auth hooks, direct argv
        (refusing shell shims/interpreters, workspace-planted binaries, and

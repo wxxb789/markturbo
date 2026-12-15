@@ -984,7 +984,8 @@ The same one-use authorization discipline governs the local read-only coding
 agent CLI adapter boundary (`mt-core`, approved 2026-12-15 for Goal 28): only
 built-in verified read-only profiles (starting with `pi` in non-interactive
 stdin → stdout JSON-envelope framed `--mode json` print mode with hard-coded
-tool-disabling flags and strict assistant stop-reason validation) are
+tool-disabling flags and strict `pi v1.10.0` `message_end`
+`message.stopReason == "stop"` + terminal `agent_settled` validation) are
 admissible. Verification is strictly execution-free before consent: the adapter
 authenticates trusted binary identity against a built-in conformance-verified
 release manifest binding each exact image SHA-256 digest (and optional OS
@@ -993,9 +994,12 @@ profile version (refusing `.cmd`/`.bat`/`.ps1` shims, shell interpreters,
 workspace-planted binaries, arbitrary user hashes, and tampered/unverified
 binaries), binds one-use consent to the exact verified image identity, full
 argv, and frozen request, and enforces platform-bound verification through OS
-image load (e.g. holding a Windows `FILE_SHARE_READ`-only handle across
-verification and launch; failing closed where safe binding cannot be
-guaranteed). Each run isolates `current_dir` and agent config
+image load (Windows: `FILE_SHARE_READ`-only handle hash +
+`GetFinalPathNameByHandleW` + reparse-point check + suspended `CreateProcessW`
+Job attach + `QueryFullProcessImageNameW` match before `ResumeThread`; Unix:
+sealed immutable image such as Linux `memfd_create` with `F_SEAL_*` or
+fail-closed refusal where immutability cannot be guaranteed). Each run isolates
+`current_dir` and agent config
 (`PI_CODING_AGENT_DIR` / `--agent-dir`) to an empty per-invocation temp root
 under a default-deny environment allowlist with no shell-command credential
 hooks, passes JSON-framed request bytes strictly over stdin, enforces

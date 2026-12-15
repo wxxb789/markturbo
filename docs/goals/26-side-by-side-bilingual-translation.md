@@ -77,16 +77,21 @@ After this goal ships, a developer can:
 - **Storage engine & location:** SQLite via `rusqlite` (`features = ["bundled"]`)
   in WAL mode at `runtime_paths::data_dir()/translation-cache.db` (respecting
   absolute `MARKTURBO_DATA_DIR`).
-  - **Git-worktree & file-level alias refusal:** before opening, creating,
-    writing, or deleting the database, resolve both the target data directory
-    **and** any existing `translation-cache.db`, `translation-cache.db-wal`,
-    and `translation-cache.db-shm` files (checking `symlink_metadata` and
-    canonical path resolution across symlinks, Windows junctions, and path
-    aliases) and walk ancestors for a `.git` directory or `.git` file. Refuse
-    fail-open with a content-free diagnostic (falling back to cache-miss) if
-    either the directory or any DB/sidecar file-level symlink/alias resolves
-    inside a Git worktree (including an explicit `MARKTURBO_DATA_DIR` override)
-    or redirects outside the verified data directory.
+  - **Git-worktree, symlink/junction & hard-link refusal:** before opening,
+    creating, writing, or deleting the database, inspect both the target data
+    directory **and** any existing `translation-cache.db`,
+    `translation-cache.db-wal`, and `translation-cache.db-shm` files:
+    - check `symlink_metadata` and canonical path resolution across symlinks,
+      Windows junctions, and path aliases, walking ancestors for a `.git`
+      directory or `.git` file;
+    - check file link count and **reject hard links** (`nNumberOfLinks > 1`
+      via `GetFileInformationByHandle` on Windows; `st_nlink > 1` on Unix) on
+      the DB and `-wal`/`-shm` sidecars;
+    - refuse fail-open with a content-free diagnostic (falling back to
+      cache-miss without writing to or deleting redirected/hard-linked targets)
+      if either the directory or any DB/sidecar resolves inside a Git worktree
+      (including an explicit `MARKTURBO_DATA_DIR` override), redirects outside
+      the verified data directory, or has link count `> 1`.
 - **Cache key encoding & credential-lookup ordering:**
   - Compute an unambiguous, versioned, **length-prefixed** SHA-256 key (e.g.
     `u32` big-endian byte length before every field, plus a fixed schema-domain
@@ -115,22 +120,26 @@ After this goal ships, a developer can:
     DPAPI-encrypt the translation cache). Store **zero** workspace paths,
     **zero** file paths, and **zero** credentials anywhere in the database.
 - **Retention, exact disk metering, concurrency, and fail-safe rules:**
-  - **Exact 64 MiB disk bound (including pinned-WAL-reader protection):** meter
-    actual on-disk footprint across `translation-cache.db` +
+  - **Exact 64 MiB disk bound & conservative pre-write WAL headroom budget:**
+    meter actual on-disk footprint across `translation-cache.db` +
     `translation-cache.db-wal` + `translation-cache.db-shm` (default cap
-    **64 MiB**, configurable for tests). Enforce a **pre-write budget check**:
-    before committing new cached entries, inspect current on-disk `db + -wal +
-    -shm` footprint plus the incoming payload overhead; when inserting or
-    maintaining the cache would exceed the cap, evict oldest entries by
-    `last_used_at` (LRU), run `PRAGMA wal_checkpoint(TRUNCATE)`, and reclaim
-    freed pages (`incremental_vacuum` with `auto_vacuum = INCREMENTAL` or
-    `VACUUM` when needed) so the actual on-disk footprint drops back at or
-    below the cap. If a **pinned WAL reader** prevents checkpointing/truncation
-    and on-disk footprint remains at or above the cap, **fail closed on the
-    cache write** (skip storing the entry and degrade fail-open to cache-miss
-    with a content-free diagnostic) rather than allowing `db + -wal + -shm` to
-    grow unchecked past 64 MiB. Refuse to cache a single entry whose size alone
-    exceeds the cap.
+    **64 MiB**, configurable for tests). Enforce a **conservative pre-write
+    headroom check before every write or maintenance transaction** (inserts,
+    LRU `last_used_at` touch updates, and eviction deletes — since all append
+    WAL frames):
+    - if `current_db_wal_shm_bytes + conservative_txn_overhead > cap`, first
+      attempt `PRAGMA wal_checkpoint(TRUNCATE)` and (when room is still needed
+      and WAL checkpointing succeeds) LRU eviction by `last_used_at` + page
+      reclamation (`incremental_vacuum` with `auto_vacuum = INCREMENTAL` or
+      `VACUUM` when needed) so the actual on-disk footprint drops back with
+      sufficient headroom;
+    - if checkpoint/reclaim cannot free enough headroom (for example because a
+      **pinned WAL reader** blocks WAL truncation — even when the DB is
+      currently slightly below 64 MiB), **skip/degrade that write or LRU
+      update fail-open** (do not start a WAL-appending transaction that would
+      push `db + -wal + -shm` over the cap, emitting only a content-free
+      diagnostic) rather than exceeding 64 MiB. Refuse to cache a single entry
+      whose size + transaction overhead alone exceeds the cap.
   - **Exact 30-day TTL:** anchor expiry strictly to `last_used_at` (updated on
     cache hits); entries where `now - last_used_at > 30 days` are treated as
     expired misses on read and pruned during startup/write maintenance.
@@ -243,7 +252,7 @@ result:
        and proving zero workspace/file paths or credentials appear in the
        SQLite file;
      - plaintext UTF-8 storage under `translation-cache.db` (never inside a
-       workspace directory), plus explicit **Git-worktree & file-level alias
+       workspace directory), plus explicit **Git-worktree, symlink & hard-link
        refusal tests**:
        1. passing `MARKTURBO_DATA_DIR` inside a Git repo/worktree (and via a
           directory symlink/junction into a Git repo), asserting zero DB files
@@ -252,6 +261,10 @@ result:
           `-wal`/`-shm` sidecars) pointing into a Git repo or outside the
           verified data dir, asserting cache open/write/Clear refuses fail-open
           without writing to or deleting the target;
+       3. pre-placing a **hard link** (`nNumberOfLinks > 1` / `st_nlink > 1`)
+          at `translation-cache.db` or a `-wal`/`-shm` sidecar, asserting cache
+          open/write/Clear refuses fail-open without modifying or deleting the
+          linked file;
      - **cache-before-credentials test:** 100% cache-hit translation succeeds
        with an unconfigured / failing `CredentialVault` and zero credential
        lookups;
@@ -262,10 +275,11 @@ result:
        after LRU eviction by `last_used_at` + WAL checkpoint/truncate + space
        reclamation (verified with a configurable test cap + 64 MiB default
        constant assertion), single oversized-entry refusal, and 30-day
-       `last_used_at` TTL expiry pruning, plus a **pinned-WAL-reader cap
-       test** holding an active read transaction open across writes and
-       proving total `db + -wal + -shm` footprint never grows unchecked past
-       the configured cap;
+       `last_used_at` TTL expiry pruning, plus a **pinned-WAL-reader headroom
+       cap test** starting from a below-cap DB where the next insert or LRU
+       `last_used_at` update transaction would exceed the cap under an active
+       pinned read transaction and proving the write degrades fail-open
+       *before* `db + -wal + -shm` ever exceeds the configured cap;
      - bounded `busy_timeout` fail-open cache-miss fallback under an active
        write lock;
      - corrupt-DB fail-safe delete + rebuild (writing garbage bytes to

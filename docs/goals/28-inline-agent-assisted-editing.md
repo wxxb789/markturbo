@@ -76,8 +76,8 @@ After this goal ships, a developer can:
     release manifest** of conformance-verified `pi` release images, with
     **mandatory, hard-coded, non-overridable read-only flags**:
     - `--print` (non-interactive print mode, process prompt and exit)
-    - `--mode json` (structured JSONL event stream exposing assistant message
-      content, completion status, and stop reason)
+    - `--mode json` (structured JSONL event stream emitting `message_end` with
+      `message.stopReason` and terminal `agent_settled`)
     - `--agent-dir <isolated_empty_agent_dir>` (overrides user config dir)
     - `--no-session` (ephemeral; do not write session files)
     - `--no-tools` (disable all built-in and extension tools)
@@ -99,12 +99,16 @@ After this goal ships, a developer can:
     verbatim; zero source text, prompt text, workspace paths, file paths, or
     secrets in argv).
   - Read `--mode json` JSONL stdout events incrementally and strictly validate
-    the **final assistant event's status and stop reason**:
-    - Accept **only** a clean completion (`status` non-error and normal
-      end-of-turn stop reason); **refuse** any `error` event, aborted run,
-      missing terminal completion event, or truncated stop reason (`length` /
-      `max_tokens`) **even when the process exits with code 0 and a parseable
-      JSON replacement string is present**.
+    `pi v1.10.0`'s exact JSONL wire schema:
+    - Consume the **full** JSONL stream through the terminal `agent_settled`
+      event (verifying `aborted != true`, and **never** stopping early on an
+      intermediate `agent_end` event in case `pi` performs an internal retry).
+    - On the final assistant `message_end` event (`message.role == "assistant"`),
+      `message.stopReason` **MUST** equal `"stop"`; **refuse** `"length"`,
+      `"error"`, `"aborted"`, or any missing/unknown `stopReason`, and refuse
+      any stream missing a terminal `agent_settled` or assistant `message_end`
+      event — **even when the process exits with code 0 and a parseable JSON
+      replacement string is present**.
     - Extract the assistant's structured JSON replacement envelope
       (`{"replacement": "..."}` parsed strictly with explicit schema
       validation), preserving exact leading and trailing whitespace inside
@@ -158,21 +162,31 @@ diagnostic if any gate fails):
      - Enforce **platform-bound verification through OS image load** — do
        **not** re-hash a path and then spawn by path independently after
        closing the handle:
-       - On **Windows**: open the canonical binary with read-only access and
-         `FILE_SHARE_READ` only (disallowing write and delete sharing so no
-         concurrent process can overwrite, rename-over, or unlink the file
-         while held), verify its file object identity and SHA-256 digest (and
-         signature when required) against the consent-bound manifest entry
-         through that open handle, and **keep that read-locked handle open
-         across `CreateProcessW` image load** (releasing only after the
-         suspended process has mapped the image / launched, or failing closed
-         if the file cannot be opened without write/delete sharing or fails
-         post-open identity verification).
-       - On **Unix / other platforms**: bind via verified open descriptor /
-         non-writable root check + fd-pinned execution where supported (e.g.
-         `fexecve` / `/proc/self/fd` on Linux when verifiable) and **fail
-         closed** on any platform where safe verify-to-load binding cannot be
-         guaranteed (never silently downgrade to an unpinned path spawn).
+      - On **Windows** (primary target):
+        1. open the candidate binary with read-only access and
+           `FILE_SHARE_READ` only (disallowing write and delete sharing);
+        2. compute SHA-256 directly from that open handle and verify it (plus
+           Authenticode signature when required) against the built-in manifest
+           and consent-bound identity;
+        3. derive the canonical load path from the held handle via
+           `GetFinalPathNameByHandleW`, and verify no path component is a
+           reparse point or unstable volume alias;
+        4. while still holding that handle open, spawn `CreateProcessW` with
+           `CREATE_SUSPENDED | CREATE_NO_WINDOW` and attach the non-breakaway
+           Job Object;
+        5. verify the suspended process's loaded image path via
+           `QueryFullProcessImageNameW` matches the held handle's final path
+           before calling `ResumeThread` (terminating the suspended process
+           immediately on any mismatch);
+        6. fail closed immediately if any step cannot be proven.
+      - On **Unix (non-primary / CI compatibility)**: note that `fexecve` binds
+        only an inode and does **not** guarantee immutable bytes if the file is
+        mutated in place. Require executing from a freshly verified immutable
+        sealed image (e.g. Linux `memfd_create` verified and sealed with
+        `F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL` before
+        `fexecve`), and **fail closed** on any Unix platform where verified
+        image immutability cannot be guaranteed (never silently downgrade to
+        an unpinned path spawn or unsealed mutable inode).
 3. **Isolated empty working directory & isolated `pi` user-config directory:**
    - Create a fresh, empty per-invocation scratch root under OS `$TEMP`
      (`tempfile::tempdir()`), cleaned up on drop, containing:
@@ -248,8 +262,9 @@ diagnostic if any gate fails):
        `--no-context-files` + default-deny env ignores planted user
        `~/.pi/agent/models.json` (including command hooks) and `SYSTEM.md`,
        that JSON envelope framing preserves leading/trailing whitespace
-       end-to-end, and that JSONL assistant `status` / `stop_reason` parsing
-       matches that exact `pi` image's output format.
+       end-to-end, and that JSONL `message_end` (`message.role == "assistant"`,
+       `message.stopReason == "stop"`) and terminal `agent_settled`
+       (`aborted != true`) parsing matches that exact `pi` image's wire schema.
    - Default `mt.py check ci` remains 100% hermetic and network-free via
      deterministic compiled stub executables, while the conformance harness
      records verified image digests in the manifest and fails closed for any
@@ -321,10 +336,13 @@ shipped in the built-in trusted release manifest), and the final report pairs
 each item with its exact command and result:
 
 1. **Core adapter, execution-free binary-trust & subprocess-isolation tests pass (`mt-core`):**
-   - **Positive path:** Deterministic compiled test stub (authorized via
-     execution-free pinned SHA-256 digest in test trust policy) proves:
-     - structured JSON stdin-only payload delivery (zero source bytes or prompt
-       bytes in argv) and structured `--mode json` stdout extraction;
+    - **Positive path:** Deterministic compiled test stub (authorized via
+      execution-free pinned SHA-256 digest in test trust policy) proves:
+      - structured JSON stdin-only payload delivery (zero source bytes or prompt
+        bytes in argv) and exact `pi v1.10.0` `--mode json` JSONL wire schema
+        parsing (assistant `message_end` with `message.stopReason == "stop"`
+        consumed through terminal `agent_settled` with `aborted != true`,
+        ignoring intermediate `agent_end` retries);
      - exact **leading and trailing whitespace preservation** (spaces, tabs,
        leading/trailing `\n`) through the JSON envelope round-trip;
      - all mandatory read-only flags present in argv (`--print`, `--mode json`,
@@ -347,11 +365,18 @@ each item with its exact command and result:
        1. authorize a verified stub binary, replace its bytes on disk between
           consent and launch, and assert launch fails closed with zero
           execution of the swapped binary;
-       2. explicitly test a mismatch/swap injected **after** the final identity
-          verification step (or verify locked-handle enforcement blocks
-          replacement until image load completes, and verify a simulated
-          post-verification identity mismatch / unsupported-binding platform
-          fails closed with zero execution);
+      2. **post-verification path/namespace mismatch refusal:** inject/simulate
+         a mismatch between the held handle's `GetFinalPathNameByHandleW` path
+         (or reparse-point component) and the suspended process's
+         `QueryFullProcessImageNameW` path after verification, and prove the
+         suspended process is terminated before `ResumeThread` with zero
+         execution;
+      3. **post-verification in-place content mutation refusal:** prove
+         Windows `FILE_SHARE_READ`-only handle locking rejects in-place write
+         and delete/rename mutations until image load completes, and on Unix
+         prove sealed-image immutability (or fail-closed refusal on platforms
+         where verified immutability cannot be guaranteed) blocks in-place
+         content mutation after verification;
      - refuses any invocation missing a mandatory tool-disabling flag or
        attempting an out-of-scope custom executable;
      - refuses untrusted, tampered (SHA-256 mismatch), arbitrary user-supplied
@@ -371,24 +396,31 @@ each item with its exact command and result:
        group);
      - aborts and kills the process tree immediately on stdout byte-cap
        overflow and on stderr byte-cap overflow without unbounded buffering;
-     - **JSONL assistant stop-reason / status refusal:** a stub returning
-       **exit code 0** with a **valid, parseable JSON replacement string**
-       inside a final assistant JSONL event marked `error` or truncated
-       (`length` / `max_tokens`) is **refused cleanly** without proposing or
-       mutating source bytes;
+     - **Exact `pi v1.10.0` JSONL wire-schema refusal tests:** stubs emitting
+       the `pi v1.10.0` JSONL wire format with **exit code 0** and a **valid,
+       parseable JSON replacement string** are **refused cleanly** (zero buffer
+       mutation) for each of:
+       - assistant `message_end` with `message.stopReason == "length"`
+         (truncation);
+       - assistant `message_end` with `message.stopReason == "error"` or
+         `"aborted"`, or terminal `agent_settled` with `aborted == true`;
+       - missing terminal `agent_settled` or missing assistant `message_end`
+         (including a stream that ends after an intermediate `agent_end` without
+         `agent_settled`);
      - handles non-zero exit status, malformed/empty JSON stdout, and invalid
        UTF-8 cleanly without mutating source or leaking source bytes into error
        messages/logs;
      - rejects proposal application when `SourceSnapshot` changed or when the
        backing file's `FileStamp` changed externally on disk during the run.
-   - **Per-approved-image real-`pi` conformance evidence:** for every `pi`
-     release image digest shipped in the built-in trusted manifest, run and
-     record the real-`pi` conformance check against a local loopback mock HTTP
-     server (proving planted `~/.pi/agent/models.json` & `SYSTEM.md` are
-     ignored, JSON envelope framing preserves leading/trailing whitespace, and
-     JSONL stop-reason/status parsing matches that exact image); record the
-     exact verified image SHA-256 digest(s) and command output in the final
-     report while keeping default `mt.py check ci` 100% hermetic.
+    - **Per-approved-image real-`pi` conformance evidence:** for every `pi`
+      release image digest shipped in the built-in trusted manifest, run and
+      record the real-`pi` conformance check against a local loopback mock HTTP
+      server (proving planted `~/.pi/agent/models.json` & `SYSTEM.md` are
+      ignored, JSON envelope framing preserves leading/trailing whitespace, and
+      JSONL `message_end` `message.stopReason` and terminal `agent_settled`
+      parsing matches that exact image); record the
+      exact verified image SHA-256 digest(s) and command output in the final
+      report while keeping default `mt.py check ci` 100% hermetic.
 2. **Headless inline agent-edit UI, consent & cancellation tests pass (`mt-app`):**
    - `nsh_testing::Headless` tests (selecting controls via stable `.test_id(..)`
      and accessible labels, backed by deterministic stub binary) prove:
