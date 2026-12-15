@@ -207,7 +207,7 @@ fn a_sidecar_redirect_after_open_refuses_every_operation() {
     fs::create_dir(&root).expect("the redirect target");
     let cache = cache(dir.path(), 256 * 1024, true);
     assert_eq!(cache.store(cache.epoch(), &[entry(key(15), "kept")]), 1);
-    let target = root.path().join("outside");
+    let target = root.join("outside");
     fs::write(&target, b"do not touch").expect("the target file");
     let shm = sidecar(dir.path(), "-shm");
     let _ = fs::remove_file(&shm);
