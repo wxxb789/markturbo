@@ -125,11 +125,28 @@ fn ArtifactProbe() -> impl IntoElement {
     state.open_folder(root);
     let active = state.clone();
     let tabs = state.clone();
+    let entries_state = state.clone();
+    let language_state = state.clone();
     let presence = notices::StatusPresence::new(state.clone());
     view()
         .w_full()
         .h(relative(1.0))
         .flex_col()
+        .child(
+            text(move || format!("entries:{}", entries_state.entries.with(Vec::len)))
+                .test_id("artifact-entries"),
+        )
+        .child(
+            view()
+                .test_id("artifact-chinese")
+                .w(px(8.0))
+                .h(px(8.0))
+                .on_press(move |_: &PressEvent| {
+                    language_state.settings.update(|settings| {
+                        settings.language = mt_core::settings::Language::Chinese
+                    });
+                }),
+        )
         .child(
             text(move || {
                 let name = active
@@ -310,6 +327,17 @@ fn sidebar_lists_project_and_user_artifacts_and_expands_skills() {
 fn switcher_filters_artifacts_opens_files_and_focuses_existing_tabs() {
     let _fixture = Fixture::new();
     let mut app = artifact_app();
+    app.wait_until(
+        "the workspace tree entries",
+        Duration::from_secs(10),
+        |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("entries:") && *text != "entries:0")
+        },
+    )
+    .expect("the workspace tree loaded");
     app.press_key("mod+p").expect("open the file switcher");
     app.wait_for("id:palette-input").expect("the palette");
     app.wait_until(
@@ -326,6 +354,14 @@ fn switcher_filters_artifacts_opens_files_and_focuses_existing_tabs() {
     assert!(
         has_text(&texts, "AGENTS.md") && has_text(&texts, "Project · agents"),
         "project instructions carry origin and harness: {texts:?}"
+    );
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|text| text.as_str() == "AGENTS.md")
+            .count(),
+        1,
+        "the instruction appears once despite its workspace tree entry: {texts:?}"
     );
     assert!(
         has_text(&texts, ".claude/CLAUDE.md") && has_text(&texts, "User · claude-code"),
@@ -373,6 +409,44 @@ fn switcher_filters_artifacts_opens_files_and_focuses_existing_tabs() {
         .expect("open the project instruction");
     app.wait_for("text:active-name:AGENTS.md")
         .expect("the instruction opens in the active tab");
+}
+
+#[test]
+fn switcher_uses_the_active_language_for_artifact_origin_details() {
+    let _fixture = Fixture::new();
+    let mut app = artifact_app();
+    app.press("id:artifact-chinese")
+        .expect("switch the UI to Chinese");
+    app.settle();
+    app.press_key("mod+p").expect("open the file switcher");
+    app.wait_for("id:palette-input").expect("the palette");
+    app.wait_until(
+        "localized artifact rows",
+        Duration::from_secs(10),
+        |screen| {
+            let texts = screen.texts();
+            texts.contains(&"SKILL.md · 项目 · claude-code")
+                && texts.contains(&"项目 · agents")
+                && texts.contains(&"用户 · claude-code")
+        },
+    )
+    .expect("the switcher localizes artifact details");
+    let texts = palette_texts(&app);
+    assert!(
+        !has_text(&texts, "Project · claude-code") && !has_text(&texts, "User · claude-code"),
+        "no English-only origin detail remains in Chinese: {texts:?}"
+    );
+
+    app.type_text("id:palette-input", "用户")
+        .expect("filter by the localized origin detail");
+    app.wait_for("id:palette-rows >> text:.claude/CLAUDE.md")
+        .expect("the user instruction matches its localized detail");
+    let filtered = palette_texts(&app);
+    assert!(
+        has_text(&filtered, "用户 · claude-code")
+            && !has_text(&filtered, "SKILL.md · 项目 · claude-code"),
+        "the localized detail filters deterministically: {filtered:?}"
+    );
 }
 
 #[component]

@@ -1,7 +1,7 @@
 //! Unified project/user instruction and skill inventory over injected roots.
 
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{collections::HashSet, fs};
 
 use mt_core::{
     DocType, Origin,
@@ -90,6 +90,25 @@ fn broken_file_symlink(link: &Path) -> bool {
     #[cfg(not(any(windows, unix)))]
     {
         let _ = link;
+        false
+    }
+}
+
+fn file_alias(target: &Path, link: &Path) -> bool {
+    if let Some(parent) = link.parent() {
+        fs::create_dir_all(parent).expect("link parent");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link).is_ok()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (target, link);
         false
     }
 }
@@ -341,6 +360,21 @@ fn canonical_deduplication_preserves_aliases_for_instructions_and_skills() {
         .filter(|entry| entry.label == "references/ref.md")
         .collect();
     assert_eq!(files.len(), 1);
+    let spellings: Vec<String> = std::iter::once(normalized(&files[0].path))
+        .chain(files[0].aliases.iter().map(|alias| normalized(alias)))
+        .collect();
+    assert!(
+        spellings
+            .iter()
+            .any(|path| path.ends_with("/.agents/skills/shared/references/ref.md")),
+        "the alias spelling is preserved: {spellings:?}"
+    );
+    assert!(
+        spellings
+            .iter()
+            .any(|path| path.ends_with("/.claude/skills/shared/references/ref.md")),
+        "the canonical spelling is preserved: {spellings:?}"
+    );
     assert!(
         files[0]
             .aliases
@@ -349,6 +383,94 @@ fn canonical_deduplication_preserves_aliases_for_instructions_and_skills() {
         "supporting files keep their alias path: {:?}",
         files[0].aliases
     );
+    assert_eq!(
+        files[0].canonical_path,
+        fs::canonicalize(skill.join("references/ref.md")).expect("canonical reference path")
+    );
+    let mut canonical_paths = HashSet::new();
+    for artifact in &inventory.entries {
+        assert!(
+            canonical_paths.insert(artifact.canonical_path.clone()),
+            "artifact canonical path appears twice: {}",
+            normalized(&artifact.canonical_path)
+        );
+    }
+}
+
+#[test]
+fn supporting_files_stay_confined_to_the_skill_root() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let project = temp.path().join("project");
+    let skill = project.join(".claude/skills/confined");
+    write_skill(&skill, "confined", "Confined skill.");
+    write(&skill.join("references/inside.md"), "# Inside\n");
+    let outside = temp.path().join("outside");
+    write(&outside.join("secret.md"), "# Secret\n");
+
+    let dir_linked = directory_alias(&outside, &skill.join("references/outside-dir"));
+    let file_linked = file_alias(
+        &outside.join("secret.md"),
+        &skill.join("references/outside-file.md"),
+    );
+    let _loop_linked = directory_alias(&skill.join("references"), &skill.join("references/loop"));
+    if !dir_linked && !file_linked {
+        eprintln!("skipping symlink confinement check: links are unavailable");
+        return;
+    }
+
+    let roots = inventory::project_roots_for(&project);
+    let mut cache = DiscoveryCache::default();
+    let inventory = inventory::discover_with_cache(&roots, false, &mut cache);
+    let skill_root = fs::canonicalize(&skill).expect("canonical skill root");
+    let files: Vec<&Artifact> = inventory.skill_files().collect();
+    assert!(
+        files
+            .iter()
+            .any(|entry| { normalized(&entry.path).ends_with("/references/inside.md") }),
+        "the legitimate supporting file is discovered: {:?}",
+        files
+            .iter()
+            .map(|entry| normalized(&entry.path))
+            .collect::<Vec<_>>()
+    );
+    if dir_linked {
+        assert!(
+            files
+                .iter()
+                .all(|entry| !normalized(&entry.path).contains("outside-dir")),
+            "an external directory link must not be traversed: {:?}",
+            files
+                .iter()
+                .map(|entry| normalized(&entry.path))
+                .collect::<Vec<_>>()
+        );
+    }
+    if file_linked {
+        assert!(
+            files
+                .iter()
+                .all(|entry| !normalized(&entry.path).ends_with("outside-file.md")),
+            "an external file link must not be listed: {:?}",
+            files
+                .iter()
+                .map(|entry| normalized(&entry.path))
+                .collect::<Vec<_>>()
+        );
+    }
+    for file in files {
+        let target = fs::canonicalize(&file.path).expect("supporting file target");
+        assert!(
+            target.starts_with(&skill_root),
+            "supporting file escapes the skill root: {} -> {}",
+            normalized(&file.path),
+            normalized(&target)
+        );
+        assert!(
+            !normalized(&target).ends_with("/secret.md"),
+            "outside secret leaked into the inventory: {}",
+            normalized(&target)
+        );
+    }
 }
 
 #[test]

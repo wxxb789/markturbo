@@ -109,7 +109,7 @@ pub(super) fn stage(
         .overflow_hidden()
         .bg(move || tokens::palette().column_ground)
         .opacity(move || {
-            if layout.get().field_overlays() && overlay_open.get() {
+            if !fullscreen.get() && layout.get().field_overlays() && overlay_open.get() {
                 Layout::DIMMED
             } else {
                 1.0
@@ -656,32 +656,75 @@ fn field_surface(
     let fullscreen_state = state.clone();
     let reading_opacity = animated_value(1.0);
     let reading_rise = animated_value(0.0);
-    let reading_before = Cell::new(false);
+    let reading_before = Cell::new(None::<(bool, bool)>);
     effect(move || {
         let fullscreen = fullscreen_state.fullscreen_reading.get();
-        if reading_before.replace(fullscreen) == fullscreen {
+        let reduced = motion::reduced_motion();
+        let previous = reading_before.replace(Some((fullscreen, reduced)));
+        if previous == Some((fullscreen, reduced)) {
             return;
         }
+        let entered = fullscreen && previous.is_none_or(|(was, _)| !was);
         if fullscreen {
-            let reduced = motion::reduced_motion();
-            let ms = if reduced {
-                motion::REDUCED_CROSSFADE_MS
-            } else {
-                motion::ENTER_MS
-            };
-            reading_opacity.set(0.0);
-            if reduced {
-                reading_rise.set(0.0);
-            } else {
-                reading_rise.set(motion::READING_RISE_PX);
-                reading_rise.timing(0.0, ms, motion::EASE_OUT);
+            reading_rise.set(0.0);
+            if entered {
+                let ms = if reduced {
+                    motion::REDUCED_CROSSFADE_MS
+                } else {
+                    motion::ENTER_MS
+                };
+                reading_opacity.set(0.0);
+                if !reduced {
+                    reading_rise.set(motion::READING_RISE_PX);
+                    reading_rise.timing(0.0, ms, motion::EASE_OUT);
+                }
+                reading_opacity.timing(1.0, ms, motion::EASE_OUT);
+            } else if reduced {
+                reading_opacity.set(1.0);
             }
-            reading_opacity.timing(1.0, ms, motion::EASE_OUT);
         } else {
             reading_opacity.set(1.0);
             reading_rise.set(0.0);
         }
     });
+    let normal_state = state.clone();
+    let reduced_state = state;
+    when(
+        move || !motion::reduced_motion(),
+        move || {
+            field_body(
+                normal_state.clone(),
+                language,
+                layout,
+                status,
+                dock_chrome,
+                reading_opacity,
+                Some(reading_rise),
+            )
+        },
+    )
+    .otherwise(move || {
+        field_body(
+            reduced_state.clone(),
+            language,
+            layout,
+            status,
+            dock_chrome,
+            reading_opacity,
+            None,
+        )
+    })
+}
+
+fn field_body(
+    state: AppState,
+    language: Memo<Language>,
+    layout: Memo<Layout>,
+    status: notices::StatusPresence,
+    dock_chrome: Memo<bool>,
+    reading_opacity: AnimatedValue,
+    reading_rise: Option<AnimatedValue>,
+) -> AnyElement {
     let notice = state.clone();
     let condition = state.clone();
     let mut field = view()
@@ -744,10 +787,10 @@ fn field_surface(
             },
         ))
         .bind_opacity(&reading_opacity);
-    if motion::reduced_motion() {
-        field
+    if let Some(reading_rise) = reading_rise {
+        field.bind_translate_y(&reading_rise).into_element()
     } else {
-        field.bind_translate_y(&reading_rise)
+        field.into_element()
     }
 }
 

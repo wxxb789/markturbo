@@ -5,13 +5,15 @@
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use nsh_core::{MountItem, animation::AnimationProp};
 use nsh_testing::Headless;
 
 use super::*;
+
+type BindingLog = Arc<Mutex<Vec<(nsh_core::NodeId, Vec<AnimationProp>)>>>;
 
 fn fullscreen_path() -> PathBuf {
     probe_file("shell-fullscreen", "reading.md", || {
@@ -30,6 +32,7 @@ fn FullscreenProbe() -> impl IntoElement {
     state.open_file(fullscreen_path());
     let presence = notices::StatusPresence::new(state.clone());
     let trace_state = state.clone();
+    let overlay_state = state.clone();
     view()
         .w_full()
         .h(relative(1.0))
@@ -74,15 +77,23 @@ fn FullscreenProbe() -> impl IntoElement {
             })
             .test_id("fs-trace"),
         )
+        .child(
+            text(move || format!("overlay:{}", overlay_state.sidebar_overlay.get()))
+                .test_id("fs-overlay"),
+        )
         .child(shell_root(state.clone(), presence))
 }
 
 fn fullscreen_app() -> Headless {
+    fullscreen_app_at(1440.0, 900.0)
+}
+
+fn fullscreen_app_at(width: f32, height: f32) -> Headless {
     let mut config =
         EngineConfig::new(nsh_testing::windowed_root::<FullscreenProbe>().tokens(tokens::theme()));
     config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
     let mut app = Headless::start(config).expect("start the fullscreen probe");
-    app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
+    app.set_viewport(nsh_core::Size::new(Points(width), Points(height)))
         .expect("the fullscreen viewport");
     app.wait_for("label:Markdown source")
         .expect("the source editor");
@@ -144,6 +155,49 @@ fn assert_fullscreen_surface(app: &Headless) {
 
 fn sidebar_width(app: &Headless) -> f32 {
     node(app, "sidebar").bounds.size.width.0
+}
+
+fn stage_opacity(app: &Headless) -> f32 {
+    app.screen()
+        .view_style("id:stage")
+        .expect("stage selector")
+        .expect("the stage is mounted")
+        .opacity
+}
+
+fn wait_for_field_bindings(
+    app: &mut Headless,
+    bindings: &BindingLog,
+    want_transform: bool,
+) -> Vec<AnimationProp> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        app.catch_up();
+        let field = node(app, "field").id;
+        let recorded: Vec<AnimationProp> = bindings
+            .lock()
+            .expect("lock")
+            .iter()
+            .rev()
+            .find(|(id, _)| *id == field)
+            .map(|(_, properties)| properties.clone())
+            .unwrap_or_default();
+        let has_opacity = recorded
+            .iter()
+            .any(|property| matches!(property, AnimationProp::Opacity));
+        let has_transform = recorded
+            .iter()
+            .any(|property| matches!(property, AnimationProp::Transform(_)));
+        if has_opacity && has_transform == want_transform {
+            return recorded;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "field bindings did not reach transform={want_transform}: {recorded:?}"
+        );
+        app.next_change(Duration::from_millis(25))
+            .expect("pump the environment change");
+    }
 }
 
 fn top_numbered_row(app: &Headless) -> (String, f32) {
@@ -432,9 +486,7 @@ fn reduced_motion_fullscreen_entry_has_no_spatial_translation() {
         .expect("the viewport");
     app.wait_for("label:Markdown source")
         .expect("the source editor");
-    let bindings = Arc::new(Mutex::new(
-        Vec::<(nsh_core::NodeId, Vec<AnimationProp>)>::new(),
-    ));
+    let bindings: BindingLog = Arc::new(Mutex::new(Vec::new()));
     app.observe({
         let bindings = bindings.clone();
         move |_, batch| {
@@ -483,6 +535,107 @@ fn reduced_motion_fullscreen_entry_has_no_spatial_translation() {
         "reduced motion must not add a spatial translation binding: {field_bindings:?}"
     );
     drop(recorded);
+
+    app.press_key("shift+mod+r")
+        .expect("leave full-screen reading");
+    app.settle();
+    wait_trace(&mut app, "mode:false view:Edit sidebar:true");
+}
+
+#[test]
+fn narrow_sidebar_overlay_does_not_dim_fullscreen_stage_and_returns_on_exit() {
+    let mut app = fullscreen_app_at(900.0, 900.0);
+    assert!(
+        (stage_opacity(&app) - 1.0).abs() <= 0.001,
+        "the narrow stage starts undimmed"
+    );
+    app.press_key("mod+b")
+        .expect("open the narrow sidebar overlay");
+    app.settle();
+    wait_trace(&mut app, "overlay:true");
+    assert!(
+        (stage_opacity(&app) - tokens::Layout::DIMMED).abs() <= 0.001,
+        "the open sidebar overlay dims the stage"
+    );
+
+    app.press_key("shift+mod+r")
+        .expect("enter full-screen reading over the open overlay");
+    app.settle();
+    wait_trace(&mut app, "mode:true view:Preview sidebar:true");
+    app.wait_for("id:preview-column")
+        .expect("the rendered preview");
+    assert!(
+        (stage_opacity(&app) - 1.0).abs() <= 0.001,
+        "full-screen reading is not dimmed by the hidden sidebar overlay"
+    );
+    wait_trace(&mut app, "overlay:true");
+
+    app.press_key("shift+mod+r")
+        .expect("leave full-screen reading");
+    app.settle();
+    wait_trace(&mut app, "mode:false view:Edit sidebar:true");
+    wait_trace(&mut app, "overlay:true");
+    assert!(
+        (stage_opacity(&app) - tokens::Layout::DIMMED).abs() <= 0.001,
+        "the prior overlay state returns after leaving full-screen reading"
+    );
+    assert!(
+        !hidden_from_layout(&app, "sidebar-panel-clip"),
+        "the narrow sidebar panel returns with the prior overlay state"
+    );
+}
+
+#[test]
+fn reduced_motion_environment_toggle_updates_reading_bindings_reactively() {
+    let mut app = fullscreen_app();
+    let bindings: BindingLog = Arc::new(Mutex::new(Vec::new()));
+    app.observe({
+        let bindings = bindings.clone();
+        move |_, batch| {
+            for item in &batch.items {
+                if let MountItem::AnimationBindings { id, bindings: list } = item {
+                    bindings
+                        .lock()
+                        .expect("lock")
+                        .push((*id, list.iter().map(|(property, _)| *property).collect()));
+                }
+            }
+        }
+    });
+
+    app.press_key("shift+mod+r")
+        .expect("enter full-screen reading");
+    app.settle();
+    wait_trace(&mut app, "mode:true view:Preview sidebar:true");
+    app.wait_for("id:preview-column")
+        .expect("the rendered preview");
+    let normal = wait_for_field_bindings(&mut app, &bindings, true);
+    assert!(
+        normal
+            .iter()
+            .any(|property| matches!(property, AnimationProp::Transform(_))),
+        "the normal reading surface binds its entry translation"
+    );
+
+    app.set_environment("reduced motion", |env| env.reduce_motion = true)
+        .expect("switch to reduced motion while full screen");
+    let reduced = wait_for_field_bindings(&mut app, &bindings, false);
+    assert!(
+        reduced
+            .iter()
+            .all(|property| !matches!(property, AnimationProp::Transform(_))),
+        "the live reduced-motion switch drops the spatial binding"
+    );
+
+    app.set_environment("motion enabled", |env| env.reduce_motion = false)
+        .expect("switch back to normal motion while full screen");
+    let restored = wait_for_field_bindings(&mut app, &bindings, true);
+    assert!(
+        restored
+            .iter()
+            .any(|property| matches!(property, AnimationProp::Transform(_))),
+        "disabling reduced motion restores the spatial binding"
+    );
 
     app.press_key("shift+mod+r")
         .expect("leave full-screen reading");

@@ -20,7 +20,7 @@ pub(super) fn s(key: S, language: Language) -> &'static str {
     }
 }
 
-pub(super) fn origin_label(origin: Origin, language: Language) -> &'static str {
+pub(crate) fn origin_label(origin: Origin, language: Language) -> &'static str {
     match (origin, language) {
         (Origin::Workspace, Language::English) => "Project",
         (Origin::Workspace, Language::Chinese) => "项目",

@@ -98,7 +98,7 @@ pub(super) fn rail(
             travel.get()
         }
     });
-    bind_keys(&state, palette, open, narrow);
+    bind_keys(&state, palette, open, narrow, language);
     let strip_state = state.clone();
     let panel_state = state.clone();
     let collapsed = signal(HashSet::<PathBuf>::new());
@@ -159,7 +159,13 @@ pub(super) fn rail(
         }))
 }
 
-fn bind_keys(state: &AppState, palette: Palette, open: Signal<bool>, narrow: bool) {
+fn bind_keys(
+    state: &AppState,
+    palette: Palette,
+    open: Signal<bool>,
+    narrow: bool,
+    language: Language,
+) {
     // Every Escape binding runs the same fixed-order decision, so the
     // palette cannot be closed out of turn while a guard or menu is up.
     effect({
@@ -193,7 +199,7 @@ fn bind_keys(state: &AppState, palette: Palette, open: Signal<bool>, narrow: boo
         },
         move |_: &str| {
             if palette.open.get() {
-                palette.step(&down_state, 1);
+                palette.step(&down_state, language, 1);
             }
         },
     );
@@ -207,7 +213,7 @@ fn bind_keys(state: &AppState, palette: Palette, open: Signal<bool>, narrow: boo
         },
         move |_: &str| {
             if palette.open.get() {
-                palette.step(&up_state, -1);
+                palette.step(&up_state, language, -1);
             }
         },
     );

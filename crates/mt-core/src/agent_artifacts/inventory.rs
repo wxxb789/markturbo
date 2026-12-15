@@ -6,7 +6,7 @@
 //! home directory by accident.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -36,6 +36,8 @@ pub enum ArtifactKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Artifact {
     pub path: PathBuf,
+    /// Canonical identity used for deduplication; falls back to `path`.
+    pub canonical_path: PathBuf,
     /// Discovery root the entry was found under.
     pub root: PathBuf,
     /// Harness attribution for display (for example `claude-code` or `cursor`).
@@ -200,6 +202,7 @@ pub fn discover_with_cache(
 fn instruction_artifact(instruction: Instruction) -> Artifact {
     let label = instruction.label();
     Artifact {
+        canonical_path: canonical_path(&instruction.path),
         path: instruction.path,
         root: instruction.root,
         harness: instruction.harness,
@@ -222,7 +225,9 @@ fn insert_skill(found: &mut Found, skill: &Skill, spec: Option<&RootSpec>) {
     let harness_dir = spec
         .map(|spec| spec.harness_dir.clone())
         .unwrap_or_default();
+    let entry_canonical = canonical_path(&skill.entry);
     found.insert(Artifact {
+        canonical_path: entry_canonical,
         path: skill.entry.clone(),
         root: skill.root.clone(),
         harness: harness.clone(),
@@ -237,13 +242,30 @@ fn insert_skill(found: &mut Found, skill: &Skill, spec: Option<&RootSpec>) {
         skill_dir: Some(skill.dir.clone()),
     });
 
+    let Ok(skill_root) = std::fs::canonicalize(&skill.dir) else {
+        return;
+    };
     let mut files = Vec::new();
     let mut visited = HashSet::new();
     for dir in &skill.support_dirs {
-        collect_support_files(dir, 0, &mut visited, &mut files);
+        collect_support_files(dir, &skill_root, 0, &mut visited, &mut files);
     }
     files.sort();
+    let mut files_by_canonical: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     for path in files {
+        let Ok(canonical_path) = std::fs::canonicalize(&path) else {
+            continue;
+        };
+        if !canonical_path.starts_with(&skill_root) {
+            continue;
+        }
+        files_by_canonical
+            .entry(canonical_path)
+            .or_default()
+            .push(path);
+    }
+    for (canonical_path, mut paths) in files_by_canonical {
+        let path = paths.remove(0);
         let relative = path
             .strip_prefix(&skill.dir)
             .ok()
@@ -254,16 +276,16 @@ fn insert_skill(found: &mut Found, skill: &Skill, spec: Option<&RootSpec>) {
                     .unwrap_or_default()
                     .to_owned()
             });
-        let mut aliases: Vec<PathBuf> = skill
-            .aliases
-            .iter()
-            .map(|alias| alias.join(&relative))
+        let mut aliases: Vec<PathBuf> = paths
+            .into_iter()
+            .chain(skill.aliases.iter().map(|alias| alias.join(&relative)))
             .filter(|alias| *alias != path)
             .collect();
         aliases.sort();
         aliases.dedup();
         let doc_type = DocType::of(&path);
         found.insert(Artifact {
+            canonical_path,
             path,
             root: skill.root.clone(),
             harness: harness.clone(),
@@ -280,12 +302,17 @@ fn insert_skill(found: &mut Found, skill: &Skill, spec: Option<&RootSpec>) {
     }
 }
 
+fn canonical_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 fn display_relative(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
 fn collect_support_files(
     dir: &Path,
+    skill_root: &Path,
     depth: usize,
     visited: &mut HashSet<PathBuf>,
     out: &mut Vec<PathBuf>,
@@ -296,7 +323,7 @@ fn collect_support_files(
     let Ok(canonical) = std::fs::canonicalize(dir) else {
         return;
     };
-    if !visited.insert(canonical) {
+    if !canonical.starts_with(skill_root) || !visited.insert(canonical) {
         return;
     }
     let Ok(mut entries) = walk::entries(dir) else {
@@ -304,11 +331,17 @@ fn collect_support_files(
     };
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     for entry in entries {
-        let Ok(metadata) = std::fs::metadata(&entry.path) else {
+        let Ok(canonical_entry) = std::fs::canonicalize(&entry.path) else {
+            continue;
+        };
+        if !canonical_entry.starts_with(skill_root) {
+            continue;
+        }
+        let Ok(metadata) = std::fs::metadata(&canonical_entry) else {
             continue;
         };
         if metadata.is_dir() {
-            collect_support_files(&entry.path, depth + 1, visited, out);
+            collect_support_files(&entry.path, skill_root, depth + 1, visited, out);
         } else if metadata.is_file() && admitted(&entry.path) {
             out.push(entry.path);
         }
@@ -329,7 +362,7 @@ struct Found {
 
 impl Found {
     fn insert(&mut self, artifact: Artifact) {
-        let key = std::fs::canonicalize(&artifact.path).unwrap_or_else(|_| artifact.path.clone());
+        let key = artifact.canonical_path.clone();
         if let Some(&index) = self.indices.get(&key) {
             let existing = &mut self.entries[index];
             if existing.path != artifact.path {
