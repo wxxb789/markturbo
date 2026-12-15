@@ -49,6 +49,9 @@ pub const HOVER_MS: f32 = 100.0;
 /// The WebView's "Preparing preview…" delay: a navigation that finishes
 /// sooner never says it loaded, so a fast keystroke repaint says nothing.
 pub const LOAD_LABEL_DELAY_MS: u64 = 100;
+/// The preview rebuild waiting for a typing burst to end: edits inside this
+/// window coalesce into one parse, keeping the keystroke path free.
+pub const PREVIEW_REBUILD_MS: u64 = 80;
 /// How often the CJK companion font's download line reports its progress.
 pub const PROGRESS_TICK_MS: u64 = 150;
 const EASE_OUT_POINTS: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);

@@ -41,7 +41,7 @@ Goal 23 organized the app by feature slice. Each slice keeps its state, UI, copy
 | Instructions and skills | `state/artifacts.rs` | `ui/artifacts/` | Workspace and user-level instruction/skill discovery, the sidebar artifact section and the file switcher's artifact rows |
 | Notices | `state/notices.rs`, `copy.rs`, `flow_copy.rs` | `ui/notices.rs`, `notices_status.rs`, `notices_conflict.rs` | Status line, Undo holds, usage notices, the recovery banner and the external-change conflict; one classifier for every model-call failure |
 | Close and save guard | `state/guard.rs`, `guard_types.rs` | the guard card in `ui/notices.rs` | Conflict checks, reload, overwrite, Save As and quit |
-| Tabs | `state/tabs.rs` | `ui/rail.rs` (open tabs), `ui/shell.rs` | The tab list and the one per-tab session record the slices share |
+| Tabs | `state/tabs.rs` | `ui/rail.rs` (open tabs), `ui/shell.rs` | The tab list and the one per-tab session record the slices share: Review, Revision, and the tab's own undo/redo history |
 | Workspace | `state/workspace.rs`, `drop.rs` | `ui/rail.rs`, `welcome.rs`, `drop_screen.rs` | Opening folders and files, the tree, recents, search, and drops |
 | Live disk | `state/disk.rs` | — | The `notify` watcher, the event drain, and external changes to a tab or the tree |
 | Recovery | `state/recovery.rs` | the recovery banner in `ui/notices.rs` | Each tab's next checkpoint, restoring and discarding records |
@@ -106,9 +106,24 @@ without changing the remembered preference and captures the prior pane and OS
 window mode; exiting restores the exact prior pane, the remembered sidebar
 state and the prior window mode when it was not already full screen. The
 source editor stays mounted across the round trip, so caret, selection, scroll
-position and undo history survive. The reading surface enters with motion
-tokens (`ENTER_MS`, `READING_RISE_PX`) and under reduced motion binds opacity
-only, crossfading over `REDUCED_CROSSFADE_MS`.
+position and undo history survive. The reading chrome also offers `Edit
+this document` (`reading-edit`), which closes reading, shows Split, levels the
+source editor at the source line its reading scroll fraction names
+(`reading_progress`, the nearest estimate) and focuses it; `Mod+E` takes the
+same path from reading. The reading surface enters with motion tokens (`ENTER_MS`, `READING_RISE_PX`) and under reduced
+motion binds opacity only, crossfading over `REDUCED_CROSSFADE_MS`.
+
+Undo, redo and preview rebuilding are owned per tab, not by the mounted
+surfaces (`state/undo.rs`, `ui/preview/schedule.rs`). `Mod+Z`,
+`Shift+Mod+Z` and `Mod+Y` are bound only while the source editor has the
+keyboard and come after the focused component's own bindings, so they walk
+the tab's bounded diff history (`mt_core::editing::EditHistory`) instead of
+the editor's private stack; a save marks the clean position (undoing back to it
+clears `tab.dirty`), and adopting a disk version resets the history. A live
+Revision's decision stack takes `Mod+Z` first and hands it to the tab when the
+ledger refuses a touched hunk. The preview parses once on mount, debounces
+later edits for `PREVIEW_REBUILD_MS`, and drops a parse whose `TicketSlot`
+ticket a newer request superseded; `tab.preview_rebuilds` is the test counter.
 
 ### Launch and file types
 

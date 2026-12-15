@@ -313,6 +313,54 @@ fn copy_never_dirties_or_mutates_the_source() {
     assert!(!tab.dirty.get(), "copy dirtied the source");
 }
 
+fn manual_edits_mark_only_touched_bilingual_blocks_stale() {
+    let (state, store, tab, _dir) = setup(true);
+    seed(&state, SOURCE, |index| format!("缓存块 {index}\n\n"));
+    state.translate_active();
+    let before = state.bilingual.get().expect("the cache-hit view");
+    let untouched = before
+        .blocks
+        .iter()
+        .find(|block| block.translatable && !block.source.contains("A final paragraph"))
+        .expect("a second translatable block");
+    let untouched_source = untouched.source.clone();
+    let untouched_translation = untouched.translated.clone();
+    let untouched_range = untouched.range.clone();
+
+    let changed = SOURCE.replace("A final paragraph.", "A final paragraph, edited.");
+    state.write_model_text(&tab, changed.clone());
+    let after = state.bilingual.get().expect("the edited view");
+    let stale = after
+        .blocks
+        .iter()
+        .filter(|block| block.stale)
+        .collect::<Vec<_>>();
+    assert_eq!(stale.len(), 1, "only the edited block is stale");
+    assert!(
+        stale[0].source.contains("A final paragraph"),
+        "a block the edit did not touch was marked stale"
+    );
+    let kept = after
+        .blocks
+        .iter()
+        .find(|block| block.source == untouched_source)
+        .expect("the untouched block");
+    assert!(!kept.stale, "the untouched block went stale");
+    assert_eq!(
+        kept.translated, untouched_translation,
+        "the untouched block lost its translation"
+    );
+    assert_eq!(
+        kept.range, untouched_range,
+        "an edit after a block moved it"
+    );
+    assert_eq!(store.reads(), 0, "marking stale read a credential");
+    assert!(
+        !state.translation_request.in_flight(),
+        "marking stale started a request"
+    );
+}
+
 fn disabling_and_clearing_the_cache_leave_the_pane_alone() {
     let (state, _store, tab, _dir) = setup(true);
     seed(&state, SOURCE, |index| format!("块 {index}\n\n"));
@@ -337,6 +385,7 @@ fn BilingualStateProbe() -> impl IntoElement {
     a_model_or_endpoint_switch_misses_the_old_cache();
     editing_one_paragraph_discloses_only_that_block();
     copy_never_dirties_or_mutates_the_source();
+    manual_edits_mark_only_touched_bilingual_blocks_stale();
     disabling_and_clearing_the_cache_leave_the_pane_alone();
     view()
 }

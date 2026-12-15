@@ -34,6 +34,7 @@ use mt_core::{
     document::io::{
         self, FileStamp, LoadedFile, Newline, SaveAuthorization, SaveError, SourceIdentity,
     },
+    editing::EditHistory,
     model::{
         ConsentCapability, ConsentDecision, ModelCallError, ModelCallFailure, ModelFailureKind,
         ModelRequestDisclosure, OutboundScope, OutboundScopeKind,
@@ -101,6 +102,7 @@ mod settings;
 mod tabs;
 mod translation;
 mod types;
+mod undo;
 mod view;
 mod workspace;
 
@@ -244,6 +246,9 @@ pub struct AppState {
     /// surface wants levelled with it. Set it with
     /// [`AppState::focus_document_line`].
     pub document_focus: Signal<DocumentFocus>,
+    /// How far down the rendered Preview the reader is, from 0 (its top) to
+    /// 1 (its end). The hand-off into editing maps it to a source line.
+    pub(crate) reading_progress: Signal<f32>,
     /// Why the last Review attempt could not be prepared, when it could not:
     /// the field explains it and offers Settings. `None` normally.
     pub review_unavailable: Signal<Option<ReviewUnavailable>>,
@@ -502,6 +507,7 @@ impl AppState {
             review_request: RequestSlot::new(),
             review_wait_notice: Rc::new(Cell::new(false)),
             document_focus: signal(DocumentFocus::default()),
+            reading_progress: signal(0.0),
             review_unavailable: signal(None),
             translation_request: RequestSlot::new(),
             source_editor_focused: signal(false),
@@ -592,6 +598,8 @@ impl AppState {
             self.clear_pending_editor_focus();
             self.reset_context();
             self.abandon_bilingual_for(id);
+            // A new tab starts at the top of its preview.
+            self.reading_progress.set(0.0);
         }
         if changed && let Some(previous) = previous {
             // A tab still open keeps its session; one that is gone already

@@ -104,6 +104,20 @@ pub struct Tab {
     pub dirty: Signal<bool>,
     pub revision: Signal<u64>,
     pub pane: Signal<Pane>,
+    /// The preprocessed Markdown the native preview renders. A scheduled
+    /// rebuild writes it; the render only reads it.
+    pub preview: Signal<SharedString>,
+    /// The text and UI language `preview` was built from: `None` until the
+    /// first rebuild.
+    pub(crate) preview_source: Signal<Option<(SharedString, Language)>>,
+    /// Committed preview rebuilds, so tests can prove keystroke bursts
+    /// coalesce into one.
+    pub preview_rebuilds: Signal<u64>,
+    /// The newest rebuild requested: an older parse that finishes late never
+    /// writes the preview.
+    pub(crate) preview_generation: TicketSlot,
+    /// The debounce timer in flight, replaced by every new edit.
+    pub(crate) preview_timer: Rc<RefCell<Option<Spawned<()>>>>,
     // Edit has no compatibility variant in the stored pane enum.
     pub(super) web_preference: Signal<bool>,
     pub conflict: Signal<bool>,
@@ -141,6 +155,13 @@ impl Tab {
         } else {
             pane.web()
         }
+    }
+
+    /// The newest preview rebuild ticket. The coalescing tests use it to
+    /// hand [`commit`] an older generation than the one already on screen.
+    #[cfg(test)]
+    pub(crate) fn preview_ticket(&self) -> Ticket {
+        self.preview_generation.latest()
     }
 
     // The exact spelling only: `Plan.md` and `plan.md` are two documents,
@@ -278,6 +299,9 @@ pub struct DocumentFocus {
     /// Bumped by every request, so asking again for the same line levels it
     /// again.
     pub request: u64,
+    /// The request came from the reading surface hand-off: it levels the
+    /// source even when no docked surface is open.
+    pub from_reading: bool,
 }
 
 pub(crate) fn model_base_url_valid(settings: &SettingsData) -> bool {

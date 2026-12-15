@@ -68,7 +68,7 @@ pub(super) fn decisions(
                     move || {
                         let state = undo_state.clone();
                         prims::quiet_action("revision-undo", S::Undo.text(language), move || {
-                            state.revision_undo()
+                            let _ = state.revision_undo();
                         })
                     },
                 ))

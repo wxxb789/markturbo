@@ -60,6 +60,7 @@ pub(super) fn pane(
             }
         });
     provide_context(preview::preview_parts());
+    let bilingual = state.bilingual;
     for block in &model.blocks {
         let index = block.index;
         let anchor_state = state.clone();
@@ -73,28 +74,47 @@ pub(super) fn pane(
         } else {
             block.source.clone()
         };
-        scroll_view = scroll_view.child(
-            view()
-                .test_id(&format!("bilingual-{id}-block-{index}"))
-                .flex_col()
-                .pb(px(SPACE_3))
-                .on_layout(move |frame: &Bounds<Points>| {
-                    let start = frame.origin.y.0 - anchor_top.get() + anchor_offset.get();
-                    anchor_state.record_bilingual_anchor(side, index, start, frame.size.height.0);
+        let mut block_view = view()
+            .test_id(&format!("bilingual-{id}-block-{index}"))
+            .flex_col()
+            .pb(px(SPACE_3))
+            .on_layout(move |frame: &Bounds<Points>| {
+                let start = frame.origin.y.0 - anchor_top.get() + anchor_offset.get();
+                anchor_state.record_bilingual_anchor(side, index, start, frame.size.height.0);
+            })
+            .child(
+                text_view()
+                    .markdown(move || Some(markdown.clone()))
+                    .selectable(true)
+                    .render_math(move |math: &TextViewMath| {
+                        preview::render_diagram("math", "Math", math.tex.as_ref(), language)
+                    })
+                    .font_family(FONT_UI)
+                    .text_size(px(TYPE_PREVIEW))
+                    .line_height(px(TYPE_PREVIEW_LINE))
+                    .text_color(move || tokens::palette().ink),
+            );
+        // The badge reads the live view, not the snapshot this row was
+        // built from: an edit flips the block's stale flag without changing
+        // the row's key, and only this conditional re-renders.
+        block_view = block_view.child(when(
+            move || {
+                bilingual.with(|slot| {
+                    slot.as_ref()
+                        .and_then(|view| view.blocks.get(index))
+                        .is_some_and(|block| block.stale)
                 })
-                .child(
-                    text_view()
-                        .markdown(move || Some(markdown.clone()))
-                        .selectable(true)
-                        .render_math(move |math: &TextViewMath| {
-                            preview::render_diagram("math", "Math", math.tex.as_ref(), language)
-                        })
-                        .font_family(FONT_UI)
-                        .text_size(px(TYPE_PREVIEW))
-                        .line_height(px(TYPE_PREVIEW_LINE))
-                        .text_color(move || tokens::palette().ink),
-                ),
-        );
+            },
+            move || {
+                view()
+                    .test_id(&format!("bilingual-{id}-stale-{index}"))
+                    .child(prims::faint(SharedString::from(i18n::t(
+                        language,
+                        Key::BilingualStale,
+                    ))))
+            },
+        ));
+        scroll_view = scroll_view.child(block_view);
     }
     let label = match side {
         BilingualSide::Left => i18n::t(language, Key::BilingualSource),

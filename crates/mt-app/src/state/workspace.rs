@@ -427,8 +427,8 @@ impl AppState {
         let recovery_key = RecoveryKey::new_memory();
         let text = signal(SharedString::from(text));
         let watch = WatchIdentity::of(&path, None);
-        let (tickets_owner, (reload, disk_generation)) =
-            create_root(|| (TicketSlot::new(), TicketSlot::new()));
+        let (tickets_owner, (reload, disk_generation, preview_generation)) =
+            create_root(|| (TicketSlot::new(), TicketSlot::new(), TicketSlot::new()));
         self.push_tab(Tab {
             id,
             path,
@@ -437,6 +437,11 @@ impl AppState {
             dirty: signal(dirty),
             revision: signal(0),
             pane: signal(self.chosen_pane()),
+            preview: signal(SharedString::default()),
+            preview_source: signal(None),
+            preview_rebuilds: signal(0),
+            preview_generation,
+            preview_timer: Rc::new(RefCell::new(None)),
             web_preference: signal(self.chosen_web()),
             conflict: signal(false),
             disk_missing: signal(false),
@@ -450,6 +455,7 @@ impl AppState {
             detected_target: Rc::new(RefCell::new(None)),
         });
         if dirty {
+            self.reset_history(id, false);
             self.note_edit(id);
         }
         self.set_active(id);
@@ -486,8 +492,8 @@ impl AppState {
         if dirty {
             self.note_edit(id);
         }
-        let (tickets_owner, (reload, disk_generation)) =
-            create_root(|| (TicketSlot::new(), TicketSlot::new()));
+        let (tickets_owner, (reload, disk_generation, preview_generation)) =
+            create_root(|| (TicketSlot::new(), TicketSlot::new(), TicketSlot::new()));
         self.push_tab(Tab {
             id,
             path,
@@ -496,6 +502,11 @@ impl AppState {
             dirty: signal(dirty),
             revision: signal(0),
             pane: signal(self.chosen_pane()),
+            preview: signal(SharedString::default()),
+            preview_source: signal(None),
+            preview_rebuilds: signal(0),
+            preview_generation,
+            preview_timer: Rc::new(RefCell::new(None)),
             web_preference: signal(self.chosen_web()),
             conflict: signal(false),
             disk_missing: signal(false),
@@ -508,6 +519,9 @@ impl AppState {
             tickets_owner: Rc::new(tickets_owner),
             detected_target: Rc::new(RefCell::new(None)),
         });
+        if dirty {
+            self.reset_history(id, false);
+        }
         self.set_active(id);
         self.sync_document_watches();
         id

@@ -90,6 +90,44 @@ impl AppState {
         self.set_pane_silent(id, Pane::from_view(View::Preview, web));
     }
 
+    /// Leave reading for editing in one step: full-screen reading closes,
+    /// the pane shows Split (the text beside its live preview), the editor is
+    /// levelled at the source line the reading scroll places the reader, and the
+    /// keyboard lands there.
+    pub fn edit_from_reading(&self) {
+        let Some(id) = self.active_id_untracked() else {
+            return;
+        };
+        if self.fullscreen_reading_untracked() {
+            self.exit_fullscreen_reading();
+        }
+        let Some(tab) = self.tab_untracked(id) else {
+            return;
+        };
+        let web = tab.web_compat();
+        self.set_pane(id, Pane::from_view(View::Split, web));
+        self.hand_off_reading_line(id);
+        self.focus_editor();
+    }
+
+    /// Level tab `id`'s source editor at the source line its reading scroll
+    /// fraction names. The rendered page and the source do not share a line map,
+    /// so this is the nearest estimate; no-op when the reader never scrolled.
+    pub(crate) fn hand_off_reading_line(&self, id: u64) {
+        let progress = self.reading_progress.get_untracked().clamp(0.0, 1.0);
+        if progress <= 0.0 {
+            return;
+        }
+        let Some(tab) = self.tab_untracked(id) else {
+            return;
+        };
+        let text = tab.text.get_untracked();
+        let lines = text.lines().count().max(1);
+        let last = (lines - 1) as f32;
+        let line = (progress * last).round() as u32;
+        self.handoff_document_line(id, line);
+    }
+
     pub fn exit_fullscreen_reading(&self) {
         if !self.fullscreen_reading_untracked() {
             return;

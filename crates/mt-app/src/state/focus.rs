@@ -6,22 +6,30 @@ impl AppState {
     /// Ask the column to align `line` in `tab_id` with its reading position.
     /// Use [`Self::focus_document_line_instant`] for frequent or keyboard navigation.
     pub fn focus_document_line(&self, tab_id: u64, line: u32) {
-        self.request_document_line(tab_id, line, true);
+        self.request_document_line(tab_id, line, true, false);
     }
 
     /// Ask the source column to level `line` (from 0) of tab `tab_id` at once.
     /// Use for frequent or keyboard-driven navigation.
     pub fn focus_document_line_instant(&self, tab_id: u64, line: u32) {
-        self.request_document_line(tab_id, line, false);
+        self.request_document_line(tab_id, line, false, false);
     }
 
-    fn request_document_line(&self, tab_id: u64, line: u32, animated: bool) {
-        let request = self.document_focus.get().request.wrapping_add(1);
+    /// Level the source editor at the line the reading surface was showing,
+    /// as the hand-off into editing asks: unlike a docked surface's request,
+    /// this one levels the column with no Review, Revision or comparison open.
+    pub(super) fn handoff_document_line(&self, tab_id: u64, line: u32) {
+        self.request_document_line(tab_id, line, false, true);
+    }
+
+    fn request_document_line(&self, tab_id: u64, line: u32, animated: bool, from_reading: bool) {
+        let request = self.document_focus.get_untracked().request.wrapping_add(1);
         self.document_focus.set(DocumentFocus {
             tab: tab_id,
             line,
             animated,
             request,
+            from_reading,
         });
     }
 

@@ -107,7 +107,7 @@ fn revision_keys_wait_for_a_consent_card_and_come_back() {
         app.shows("1 of 2 decided"),
         "A under the card decided the second hunk"
     );
-    app.press_key("ctrl+z").expect("Undo under the card");
+    app.press_key("mod+z").expect("Undo under the card");
     advance_frames(&mut app, 200);
     assert!(
         app.shows("1 of 2 decided"),
@@ -119,7 +119,7 @@ fn revision_keys_wait_for_a_consent_card_and_come_back() {
     app.press_key("a").expect("accept with the card gone");
     app.wait_for("text:2 of 2 decided")
         .expect("the keys came back");
-    app.press_key("ctrl+z").expect("undo with the card gone");
+    app.press_key("mod+z").expect("undo with the card gone");
     app.wait_for("text:1 of 2 decided").expect("Undo came back");
 }
 
@@ -246,7 +246,7 @@ fn the_keys_decide_the_docked_hunk_and_advance() {
         "Done is the primary action once every hunk is decided"
     );
 
-    app.press_key("ctrl+z").expect("undo");
+    app.press_key("mod+z").expect("undo");
     app.wait_for("text:1 of 2 decided")
         .expect("the decision is back");
     assert!(
@@ -385,10 +385,10 @@ fn the_column_strikes_the_undecided_hunks_old_words_cold() {
     app.wait_for("text:marks: none")
         .expect("a rejected hunk loses its marks");
 
-    app.press_key("ctrl+z").expect("undo the rejection");
+    app.press_key("mod+z").expect("undo the rejection");
     app.wait_for("text:marks: 0:14-0:22")
         .expect("the undecided hunk is struck again");
-    app.press_key("ctrl+z").expect("undo the accept");
+    app.press_key("mod+z").expect("undo the accept");
     app.wait_for("text:marks: 0:0-0:12 0:13-0:21")
         .expect("the reviewed words are back, and struck");
 

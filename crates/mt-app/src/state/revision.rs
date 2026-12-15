@@ -302,7 +302,7 @@ impl AppState {
             hunk.accepted.set(applied);
         }
         if let Some(text) = written {
-            self.write_model_text(&tab, text);
+            self.write_revision_text(&tab, text, change_id, applied);
         }
         self.set_revision_status(
             flow_copy::S::RevisionReady.text(self.settings.get().language),
@@ -462,16 +462,29 @@ impl AppState {
     /// unless an earlier decision accepted it). When the state refuses — the
     /// accepted text was edited since — the decision stays and the status
     /// line says why.
-    pub(crate) fn revision_undo(&self) {
+    pub(crate) fn revision_undo(&self) -> bool {
         let hunks = self.revision_hunks.get();
         let mut taken_back = self.revision_decisions.with(|now| now.synced(&hunks));
         let Some(change_id) = taken_back.undo() else {
-            return;
+            return false;
         };
         let applied = taken_back.decision(change_id) == Some(true);
         if self.set_revision_change_applied(change_id, applied) {
             self.revision_decisions.set(taken_back);
+            return true;
         }
+        false
+    }
+
+    /// Whether `Mod+Z` belongs to the Revision ledger right now: a proposal
+    /// is visible and a decision has been recorded. Until a decision exists
+    /// there is nothing for the ledger to take back, so the tab's own history
+    /// keeps the key.
+    pub(crate) fn revision_undo_owns_key(&self) -> bool {
+        !self.revision_hunks.with(Vec::is_empty)
+            && self
+                .revision_decisions
+                .with(|decisions| decisions.has_decisions())
     }
 
     /// Move the reading position by `step` hunks (`J` / `K`).

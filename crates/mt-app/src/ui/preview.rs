@@ -16,6 +16,7 @@
 //! family, and 727 for DengXian.
 
 mod preprocess;
+mod schedule;
 mod web_pane;
 
 #[cfg(test)]
@@ -39,7 +40,7 @@ use crate::{
     },
 };
 
-use self::preprocess::{preprocess_markdown, renderer};
+use self::preprocess::renderer;
 pub use self::web_pane::web;
 
 /// The preview's first heading: 20/28, two steps under the model's 22/30.
@@ -169,7 +170,9 @@ fn rendered(state: AppState, language: Language) -> impl IntoElement {
         |tab: &Tab| tab.id,
         move |tab: ReadSignal<Tab>, _| {
             let tab = tab.get();
-            let preview = preview_of(&tab, language);
+            schedule::attach(&state, &tab, language);
+            let progress_state = state.clone();
+            let preview = tab.preview;
             let text = tab.text;
             provide_context(preview_parts());
             view()
@@ -186,10 +189,19 @@ fn rendered(state: AppState, language: Language) -> impl IntoElement {
                         scroll()
                             .test_id("preview-text")
                             .label(SharedString::from(i18n::t(language, Key::ModeNative)))
+                            .on_scroll(move |event: &ScrollEvent| {
+                                // How far down the rendered document the reader is:
+                                // the hand-off into editing maps it to a source line.
+                                let room =
+                                    (event.content_size.height.0 - event.size.height.0).max(1.0);
+                                progress_state
+                                    .reading_progress
+                                    .set((event.offset.y.0 / room).clamp(0.0, 1.0));
+                            })
                             .flex_1()
                             .child(
                                 text_view()
-                                    .markdown(move || Some(SharedString::from(preview.get())))
+                                    .markdown(move || Some(preview.get()))
                                     .selectable(true)
                                     .render_math(move |math: &TextViewMath| {
                                         render_diagram("math", "Math", math.tex.as_ref(), language)
@@ -256,10 +268,22 @@ pub(super) fn preview_parts() -> TextViewParts {
         })
 }
 
-fn preview_of(tab: &Tab, language: Language) -> Memo<String> {
-    let text = tab.text;
-    let path = tab.path.clone();
-    computed(move || preprocess_markdown(&text.get(), &path, language))
+/// Hand a finished parse to the preview with `ticket`, as the scheduler does when
+/// it lands: the coalescing tests drive an older generation here to prove a
+/// late answer never overwrites the newer preview.
+#[cfg(test)]
+pub(crate) fn commit_preview_for_test(
+    tab: &Tab,
+    ticket: crate::state::Ticket,
+    source: &str,
+) -> bool {
+    schedule::commit(
+        tab,
+        ticket,
+        &SharedString::from(source.to_owned()),
+        Language::English,
+        String::from("<stale>"),
+    )
 }
 
 pub(super) fn render_diagram(

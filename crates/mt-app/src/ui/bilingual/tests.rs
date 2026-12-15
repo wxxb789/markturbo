@@ -24,6 +24,7 @@ use crate::ui::tokens;
 use super::*;
 
 mod bloom;
+mod stale;
 
 use self::bloom::bloom_opacity;
 

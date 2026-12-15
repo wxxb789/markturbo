@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use mt_core::editing::changed_span;
 use mt_core::translate::{
     bilingual::{BilingualBlock, BilingualDocument},
     cache::TranslationCache,
@@ -25,9 +26,14 @@ pub struct BilingualBlockView {
     pub index: usize,
     /// Source line (from 0) where this block starts, for editor alignment.
     pub line: u32,
+    /// The block's byte range in [`BilingualView::source`] as last seen.
+    pub range: std::ops::Range<usize>,
     pub source: SharedString,
     pub translated: Option<SharedString>,
     pub translatable: bool,
+    /// A manual edit changed this block's source bytes: its translation no
+    /// longer describes the buffer, until the pane is rebuilt.
+    pub stale: bool,
 }
 
 /// What the bilingual surface shows. Bound to the origin tab and the source
@@ -37,6 +43,9 @@ pub struct BilingualView {
     pub tab_id: u64,
     pub revision: u64,
     pub target: String,
+    /// The source the blocks were placed in, as last observed: the range
+    /// every edit is diffed against.
+    pub source: SharedString,
     pub blocks: Vec<BilingualBlockView>,
     /// The full translated Markdown, verbatim blocks preserved.
     pub translated_markdown: SharedString,
@@ -73,6 +82,33 @@ impl BilingualView {
         next.cache_hits = translated_block_count(&blocks);
         next.blocks = blocks;
         next
+    }
+
+    /// Follow a manual edit: the blocks the changed bytes touch go stale,
+    /// the blocks after it move with the text, and untouched blocks keep
+    /// their translation. Pure byte work: no request, no parse, no render.
+    fn observe_source(&mut self, current: &SharedString) {
+        if self.source.as_str() == current.as_str() {
+            return;
+        }
+        let Some((start, old_end, new_end)) = changed_span(&self.source, current) else {
+            return;
+        };
+        let old_len = self.source.len();
+        for block in &mut self.blocks {
+            let end = block.range.end;
+            let touched = if old_end > start {
+                block.range.start < old_end && end > start
+            } else {
+                (block.range.start <= start && start < end) || (start == old_len && end == old_len)
+            };
+            if touched {
+                block.stale = true;
+            } else if block.range.start >= old_end {
+                block.range = (block.range.start - old_end + new_end)..(end - old_end + new_end);
+            }
+        }
+        self.source = current.clone();
     }
 }
 
@@ -161,6 +197,31 @@ impl AppState {
         self.bilingual_right_offset.set(0.0);
         self.bilingual_right_view.set(None);
         self.bilingual_editor_echo.set(false);
+    }
+
+    /// Mark the open bilingual view's blocks whose source bytes a manual
+    /// edit changed stale. Only the view's own tab is followed; the work is
+    /// one byte diff, so keystrokes never wait on a request or a parse.
+    pub(super) fn mark_bilingual_stale(&self, tab_id: u64) {
+        let Some(tab) = self.tab_untracked(tab_id) else {
+            return;
+        };
+        let text = tab.text.get_untracked();
+        let follows = self.bilingual.with_untracked(|slot| {
+            slot.as_ref()
+                .is_some_and(|view| view.tab_id == tab_id && view.source.as_str() != text.as_str())
+        });
+        if !follows {
+            return;
+        }
+        self.bilingual.update(|slot| {
+            let Some(view) = slot.as_mut() else {
+                return;
+            };
+            if view.tab_id == tab_id {
+                view.observe_source(&text);
+            }
+        });
     }
 
     fn abandon_translation(&self) {
@@ -381,6 +442,7 @@ fn build_view(
         tab_id: facts.tab_id,
         revision: facts.revision,
         target: facts.target.to_owned(),
+        source: SharedString::from(document.source().to_owned()),
         blocks,
         translated_markdown: SharedString::from(document.assemble(translated)),
         awaiting: facts.awaiting,
@@ -430,9 +492,11 @@ fn pane_block(
     BilingualBlockView {
         index: block.index,
         line,
+        range: block.range.clone(),
         source: SharedString::from(block.source.clone()),
         translated: translated.map(SharedString::from),
         translatable: block.translatable,
+        stale: false,
     }
 }
 

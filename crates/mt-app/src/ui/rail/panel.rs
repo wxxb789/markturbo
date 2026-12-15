@@ -438,6 +438,12 @@ fn file_line(
     let open = ctx.open;
     let active = state.active;
     let selected = move || tab().is_some_and(|id| active.get() == Some(id));
+    let tabs = state.tabs;
+    let dirty = move || {
+        tab().is_some_and(|id| {
+            tabs.with(|tabs| tabs.iter().any(|tab| tab.id == id && tab.dirty.get()))
+        })
+    };
     let duration = prims::hover_duration(selected);
     let min_height = if folder.is_some() {
         SIDEBAR_ROW_H + TYPE_UI_LINE
@@ -497,6 +503,17 @@ fn file_line(
                         })),
                 ),
         )
+        .child(when(dirty, move || {
+            // The same ink dot the collapsed rail shows: the expanded
+            // panel must mark an unsaved tab too.
+            view()
+                .test_id("rail-dirty")
+                .w(px(RAIL_DOT))
+                .h(px(RAIL_DOT))
+                .mr(px(SPACE_2))
+                .rounded(px(RAIL_DOT / 2.0))
+                .bg(move || tokens::palette().ink)
+        }))
         .child(when(
             move || tab().is_some(),
             move || {

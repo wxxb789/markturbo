@@ -433,12 +433,14 @@ impl AppState {
         Self::advance_disk_baseline(&tab);
         let text = tab.text.get().to_string();
         let loaded = tab.loaded.borrow().clone();
+        let saved_revision = tab.revision.get_untracked();
+        let saved_position = self.snapshot_history_position(tab.id);
         let state = self.clone();
         self.spawn_task(async move {
             match io::save_with(&loaded, &text, &authorization) {
                 Ok(outcome) => {
                     Self::apply_save_outcome(&tab, &outcome);
-                    tab.dirty.set(false);
+                    state.settle_saved_history(&tab, saved_revision, saved_position);
                     tab.conflict.set(false);
                     tab.disk_missing.set(false);
                     state.retire_tab_recovery(&tab);
@@ -481,6 +483,9 @@ impl AppState {
         // The tab is out of the graph: its ticket signals go with it, so
         // opening and closing tabs does not accumulate nodes.
         if let Some(tab) = closed {
+            if let Some(timer) = tab.preview_timer.borrow_mut().take() {
+                timer.cancel();
+            }
             tab.tickets_owner.dispose();
         }
         // The closed tab's directories lose their watches when no other tab
@@ -554,6 +559,9 @@ impl AppState {
         // The adopted identity is authoritative: a target an earlier read saw
         // while this tab was dirty is superseded by it.
         *tab.detected_target.borrow_mut() = None;
+        // Undo cannot cross a reload: the adopted version is the tab's
+        // history floor, so an old step can never write over its bytes.
+        self.reset_history(tab.id, true);
         // The retiring comparison must not diff the reloaded buffer.
         batch(|| {
             tab.text.set(SharedString::from(text));
@@ -593,11 +601,59 @@ impl AppState {
         EditorAnchor::capture(editor)
     }
 
-    pub(super) fn write_model_text(&self, tab: &Tab, text: String) {
+    /// A programmatic manual edit, for tests and probes that need the app's
+    /// own record-edit/note-edit path without the mounted editor.
+    #[cfg(test)]
+    pub(crate) fn write_model_text(&self, tab: &Tab, text: String) {
+        let before = tab.text.get_untracked();
+        if before.as_str() != text.as_str() {
+            self.record_edit(tab.id, &before, &text);
+        }
         tab.text.set(SharedString::from(text));
         tab.dirty.set(true);
         tab.revision.update(|revision| *revision += 1);
         self.note_edit(tab.id);
+    }
+
+    /// The buffer write of a Revision decision: an accept records its own
+    /// tagged step; a revert drops that step and rebases what was typed
+    /// since, so `Mod+Z` after the ledger takes its decision back can never
+    /// replay the reverted change.
+    pub(crate) fn write_revision_text(
+        &self,
+        tab: &Tab,
+        text: String,
+        change_id: u32,
+        applied: bool,
+    ) {
+        let before = tab.text.get_untracked();
+        if before.as_str() != text.as_str() {
+            if applied {
+                self.record_revision_edit(tab.id, change_id, &before, &text);
+            } else {
+                self.revert_revision_edit(tab.id, change_id, &before, &text);
+            }
+        }
+        tab.text.set(SharedString::from(text));
+        // A revert that lands back on the saved snapshot is not a dirty
+        // buffer; the history owns that answer for both directions.
+        tab.dirty.set(!self.history_is_clean(tab.id));
+        tab.revision.update(|revision| *revision += 1);
+        self.note_edit(tab.id);
+    }
+
+    /// A verified asynchronous save finished. The text it wrote is clean
+    /// only when no edit moved the tab past the snapshot; newer text stays
+    /// dirty, and the save's own position is the clean mark so undoing back
+    /// to it clears the mark again.
+    pub(crate) fn settle_saved_history(&self, tab: &Tab, saved_revision: u64, saved_position: u64) {
+        if tab.revision.get_untracked() == saved_revision {
+            self.mark_history_clean(tab.id);
+            tab.dirty.set(false);
+        } else {
+            self.mark_history_clean_at(tab.id, saved_position);
+            tab.dirty.set(!self.history_is_clean(tab.id));
+        }
     }
 
     pub fn overwrite_active(&self) {
@@ -659,12 +715,14 @@ impl AppState {
         Self::advance_disk_baseline(&tab);
         let text = tab.text.get().to_string();
         let loaded = tab.loaded.borrow().clone();
+        let saved_revision = tab.revision.get_untracked();
+        let saved_position = self.snapshot_history_position(tab.id);
         let state = self.clone();
         self.spawn_task(async move {
             match io::save_with(&loaded, &text, &authorization) {
                 Ok(outcome) => {
                     Self::apply_save_outcome(&tab, &outcome);
-                    tab.dirty.set(false);
+                    state.settle_saved_history(&tab, saved_revision, saved_position);
                     tab.conflict.set(false);
                     tab.disk_missing.set(false);
                     state.retire_tab_recovery(&tab);
@@ -825,6 +883,7 @@ impl AppState {
         match saved {
             Ok(outcome) => {
                 Self::apply_save_outcome(&tab, &outcome);
+                self.mark_history_clean(tab.id);
                 tab.dirty.set(false);
                 tab.conflict.set(false);
                 Self::advance_disk_baseline(&tab);

@@ -120,6 +120,7 @@ fn shell_for(
     });
     let palette = rail::Palette::new(&state);
     room::bind_room_keys(&state, room::RoomKeys::new(palette, layout));
+    room::bind_editor_history(&state);
     let body_state = state.clone();
     let capture_state = state.clone();
     let drag_state = state.clone();

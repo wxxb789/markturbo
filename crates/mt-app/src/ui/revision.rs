@@ -3,7 +3,7 @@
 //! The field during an approved revision: the proposed hunks (one docked in
 //! the reading position with old text struck cold and new text a hot proposal,
 //! the others as single ember lines) and the decision row (`Accept` / `Reject`
-//! on `A` / `R`, one pip per hunk, `Undo` on `Ctrl+Z`, `Copy`, and `Done` on
+//! on `A` / `R`, one pip per hunk, `Undo` on `Mod+Z`, `Copy`, and `Done` on
 //! `Ctrl+Enter`).
 //!
 //! Contract: [`AppState::revision_field_open`] says the field belongs to the
@@ -231,8 +231,8 @@ fn outcome(state: AppState, language: Language) -> impl IntoElement {
         ))
 }
 
-/// Bind `A`/`R`/`J`/`K`/`Ctrl+Z` while a proposal is visible and no consent
-/// card is modal. Input-focused text editors still win `Ctrl+Z`.
+/// Bind `A`/`R`/`J`/`K`/`Mod+Z` while a proposal is visible and no consent
+/// card is modal. Input-focused text editors still win `Mod+Z`.
 fn bind_keys(state: &AppState, heat: Heat) {
     let state = state.clone();
     effect(move || {
@@ -250,7 +250,9 @@ fn bind_keys(state: &AppState, heat: Heat) {
         let keys = state.clone();
         on_key("k", move |_| keys.revision_move_by(-1));
         let keys = state.clone();
-        on_key("ctrl+z", move |_| keys.revision_undo());
+        on_key("mod+z", move |_| {
+            keys.revision_undo();
+        });
     });
 }
 

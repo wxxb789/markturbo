@@ -304,7 +304,7 @@ fn partial_accept_records_the_final_split_once() {
 
 /// Accept writes its hunk into the buffer at once, and only that hunk; a
 /// later hunk lands on its own bytes after an earlier one changed length;
-/// Reject writes nothing; `Ctrl+Z` takes each decision back with exactly
+/// Reject writes nothing; `Mod+Z` takes each decision back with exactly
 /// its text; `Done` keeps what was accepted, discards the undecided hunk
 /// unwritten, and nothing reaches the disk.
 #[test]
@@ -330,8 +330,8 @@ fn decisions_write_at_once_and_undo_restores_the_exact_text() {
         .expect("the later hunk follows the earlier length change");
     app.wait_for("text:2 of 2 decided").expect("both decided");
 
-    // Ctrl+Z takes the last decision back together with its text.
-    app.press_key("ctrl+z").expect("undo the second accept");
+    // Mod+Z takes the last decision back together with its text.
+    app.press_key("mod+z").expect("undo the second accept");
     app.wait_for("text:1 of 2 decided")
         .expect("the decision is back");
     app.wait_for("text:Buffer: Revised\nUnchanged\n")
@@ -345,7 +345,7 @@ fn decisions_write_at_once_and_undo_restores_the_exact_text() {
         "a rejection leaves the text: {:?}",
         app.screen().texts()
     );
-    app.press_key("ctrl+z").expect("undo the rejection");
+    app.press_key("mod+z").expect("undo the rejection");
     app.wait_for("text:1 of 2 decided")
         .expect("the rejection is taken back");
     assert!(
@@ -354,8 +354,8 @@ fn decisions_write_at_once_and_undo_restores_the_exact_text() {
         app.screen().texts()
     );
 
-    // Repeated Ctrl+Z walks further back, to the reviewed bytes exactly.
-    app.press_key("ctrl+z").expect("undo the first accept");
+    // Repeated Mod+Z walks further back, to the reviewed bytes exactly.
+    app.press_key("mod+z").expect("undo the first accept");
     app.wait_for("text:0 of 2 decided")
         .expect("no decision is left");
     app.wait_for(&format!("text:Buffer: {source}"))
@@ -484,14 +484,14 @@ fn an_edit_between_decisions_refuses_the_undo_it_would_corrupt() {
     app.wait_for("text:2 of 2 decided").expect("both decided");
 
     // Undo the second accept: its part is intact, so its bytes come back.
-    app.press_key("ctrl+z").expect("undo the second accept");
+    app.press_key("mod+z").expect("undo the second accept");
     app.wait_for("text:Buffer: Re-vised\nUnchanged\n")
         .expect("the second hunk's reviewed bytes are back");
     app.wait_for("text:1 of 2 decided").expect("one decided");
 
     // Undo the first: the user edited it since, so the undo is refused with
     // a message and nothing is written over the edit.
-    app.press_key("ctrl+z").expect("undo the edited accept");
+    app.press_key("mod+z").expect("undo the edited accept");
     app.wait_for("text:Can't undo — this section was edited after the change was accepted.")
         .expect("the refusal says why");
     assert!(

@@ -242,10 +242,20 @@ fn file_name(state: AppState, language: Language) -> impl IntoElement {
 }
 
 fn cycle_view(state: &AppState) {
-    if !consent::is_open(state) && !state.fullscreen_reading.get_untracked() {
-        state.cycle_view();
-        state.focus_editor();
+    if consent::is_open(state) {
+        return;
     }
+    if state.fullscreen_reading.get_untracked() {
+        // One step out of reading and into the text, with the live preview.
+        state.edit_from_reading();
+        return;
+    }
+    let from_preview = state.active_view() == DocumentView::Preview;
+    state.cycle_view();
+    if from_preview && let Some(tab) = state.active_tab() {
+        state.hand_off_reading_line(tab.id);
+    }
+    state.focus_editor();
 }
 
 fn view_button(state: AppState, language: Language) -> View {
