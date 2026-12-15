@@ -18,7 +18,6 @@ fn translation_never_overwrites_the_document_and_reruns_from_cache() {
 
     let dir = tempfile::tempdir().expect("temp dir");
     let document = dir.path().join("plan.md");
-    std::fs::write(&document, "# Hello\n").expect("write fixture");
     configure_translation(&fixture, &document, base_url);
 
     let mut app = fixture.start_with(support::Start::new().open(&document));

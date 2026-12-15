@@ -10,10 +10,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The database's file name inside the per-user data directory.
 pub const CACHE_FILE_NAME: &str = "translation-cache.db";
-
-/// The two files SQLite keeps beside a WAL database.
 const SIDECARS: [&str; 2] = ["-wal", "-shm"];
 
 /// Why the cache declined to use a path. Content-free: it is safe to log.
@@ -50,13 +47,11 @@ impl Refusal {
     }
 }
 
-/// The production cache path below `runtime_paths::data_dir()`.
 pub(crate) fn default_cache_path() -> Result<PathBuf, Refusal> {
     let dir = crate::runtime_paths::data_dir().ok_or(Refusal::NoDataDirectory)?;
     cache_path_in(&dir)
 }
 
-/// The cache path inside one explicit data directory, verified for use.
 pub(crate) fn cache_path_in(dir: &Path) -> Result<PathBuf, Refusal> {
     let resolved = resolve_directory(dir)?;
     refuse_git_worktree(&resolved)?;
@@ -65,8 +60,6 @@ pub(crate) fn cache_path_in(dir: &Path) -> Result<PathBuf, Refusal> {
     Ok(path)
 }
 
-/// Create the data directory (only when a write is about to happen), then
-/// verify the freshly resolved directory once more.
 pub(crate) fn prepare_directory(path: &Path) -> Result<(), Refusal> {
     let Some(parent) = path.parent() else {
         return Err(Refusal::Unavailable);
@@ -133,6 +126,7 @@ fn refuse_git_worktree(path: &Path) -> Result<(), Refusal> {
 /// Refuse a database or sidecar that is a link, a junction, or shared by more
 /// than one directory entry.
 pub(crate) fn verify_database_files(path: &Path) -> Result<(), Refusal> {
+    let parent = resolve_directory(path.parent().ok_or(Refusal::Unavailable)?)?;
     for candidate in database_files(path) {
         let metadata = match std::fs::symlink_metadata(&candidate) {
             Ok(metadata) => metadata,
@@ -149,7 +143,6 @@ pub(crate) fn verify_database_files(path: &Path) -> Result<(), Refusal> {
             return Err(Refusal::HardLink);
         }
         let resolved = std::fs::canonicalize(&candidate).map_err(|_| Refusal::Redirected)?;
-        let parent = resolve_directory(path.parent().ok_or(Refusal::Unavailable)?)?;
         if resolved.parent() != Some(parent.as_path()) {
             return Err(Refusal::Redirected);
         }
@@ -157,8 +150,6 @@ pub(crate) fn verify_database_files(path: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Delete the database and both sidecars, refusing the whole operation when any
-/// of them is redirected or hard-linked.
 pub(crate) fn remove_database_files(path: &Path) -> Result<(), Refusal> {
     verify_database_files(path)?;
     for candidate in database_files(path) {
@@ -171,17 +162,16 @@ pub(crate) fn remove_database_files(path: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn database_files(path: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::with_capacity(3);
-    files.push(path.to_owned());
+pub(crate) fn database_files(path: &Path) -> [PathBuf; 3] {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    for suffix in SIDECARS {
-        files.push(path.with_file_name(format!("{name}{suffix}")));
-    }
-    files
+    [
+        path.to_owned(),
+        path.with_file_name(format!("{name}{}", SIDECARS[0])),
+        path.with_file_name(format!("{name}{}", SIDECARS[1])),
+    ]
 }
 
 #[cfg(windows)]

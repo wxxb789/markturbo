@@ -180,7 +180,6 @@ impl ManifestSources<'_> {
     pub(crate) fn bilingual_translation_manifest(
         &self,
         bound: &PreparedTranslationRequest,
-        _path: &Path,
         blocks: &[(usize, u64)],
     ) -> OutboundConsent {
         let disclosure = bound.disclosure().clone();

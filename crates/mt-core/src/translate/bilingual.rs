@@ -17,7 +17,8 @@ use std::time::Duration;
 
 use crate::document::doc::Document;
 use crate::translate::{
-    Segment, TRANSLATION_REQUEST_TIMEOUT, TranslationService, segment_is_input, segment_range,
+    Segment, TRANSLATION_REQUEST_TIMEOUT, TranslationService, preserve_whitespace,
+    segment_is_input, segment_range,
 };
 
 /// One top-level block, or one verbatim gap between blocks, of a bilingual
@@ -50,9 +51,10 @@ impl BilingualBlock {
     /// The exact outbound prose bytes of this block, excluding verbatim
     /// Markdown, code, math, frontmatter and link targets.
     pub fn input_bytes(&self) -> usize {
-        self.input_indices()
-            .into_iter()
-            .map(|index| self.segments[index].text.len())
+        self.segments
+            .iter()
+            .filter(|segment| segment_is_input(segment))
+            .map(|segment| segment.text.len())
             .sum()
     }
 
@@ -61,19 +63,15 @@ impl BilingualBlock {
     /// `translations[i]` belongs to the block's `i`-th input segment, in
     /// [`Self::input_indices`] order.
     pub fn translated_markdown(&self, translations: &[String]) -> String {
-        let input_indices = self.input_indices();
-        let replacements = input_indices
-            .iter()
-            .copied()
-            .zip(translations.iter().cloned())
-            .collect::<HashMap<_, _>>();
+        let mut next = translations.iter();
         let mut out = String::with_capacity(self.source.len());
-        for (index, segment) in self.segments.iter().enumerate() {
-            match replacements.get(&index) {
-                Some(translated) => {
-                    out.push_str(&preserve_whitespace(&segment.text, translated));
-                }
-                None => out.push_str(&segment.text),
+        for segment in &self.segments {
+            if segment_is_input(segment)
+                && let Some(translated) = next.next()
+            {
+                out.push_str(&preserve_whitespace(&segment.text, translated));
+            } else {
+                out.push_str(&segment.text);
             }
         }
         out
@@ -160,8 +158,8 @@ pub struct BilingualRequest {
 
 struct PendingBlock {
     index: usize,
-    /// `(segment index, input ordinal)` for each outbound segment.
-    links: Vec<(usize, usize)>,
+    /// Contiguous range in `inputs` for this block's outbound segments.
+    input_range: std::ops::Range<usize>,
 }
 
 impl BilingualRequest {
@@ -176,17 +174,17 @@ impl BilingualRequest {
             let Some(block) = document.block(index) else {
                 continue;
             };
-            let links = block
-                .input_indices()
-                .into_iter()
-                .map(|segment| {
-                    let ordinal = inputs.len();
-                    inputs.push(block.segments[segment].text.clone());
-                    (segment, ordinal)
-                })
-                .collect::<Vec<_>>();
-            if !links.is_empty() {
-                pending.push(PendingBlock { index, links });
+            let start = inputs.len();
+            for segment in &block.segments {
+                if segment_is_input(segment) {
+                    inputs.push(segment.text.clone());
+                }
+            }
+            if inputs.len() > start {
+                pending.push(PendingBlock {
+                    index,
+                    input_range: start..inputs.len(),
+                });
             }
         }
         Self {
@@ -209,10 +207,6 @@ impl BilingualRequest {
         self.inputs.iter().map(String::len).sum()
     }
 
-    pub fn input_count(&self) -> usize {
-        self.inputs.len()
-    }
-
     /// The uncached blocks this request sends.
     pub fn block_indices(&self) -> Vec<usize> {
         self.pending.iter().map(|block| block.index).collect()
@@ -222,14 +216,9 @@ impl BilingualRequest {
         self.pending
             .iter()
             .map(|pending| {
-                let bytes = pending
-                    .links
+                let bytes = self.inputs[pending.input_range.clone()]
                     .iter()
-                    .map(|(segment, _)| {
-                        self.document.blocks[pending.index].segments[*segment]
-                            .text
-                            .len() as u64
-                    })
+                    .map(|input| input.len() as u64)
                     .sum();
                 (pending.index, bytes)
             })
@@ -280,13 +269,10 @@ impl BilingualRequest {
             inputs.len()
         );
 
-        let mut translated = HashMap::new();
+        let mut translated = HashMap::with_capacity(pending.len());
         for block in pending {
-            let mut replacements = vec![String::new(); block.links.len()];
-            for (slot, (_, ordinal)) in block.links.iter().enumerate() {
-                replacements[slot] = outputs[*ordinal].clone();
-            }
-            let markdown = document.blocks[block.index].translated_markdown(&replacements);
+            let markdown =
+                document.blocks[block.index].translated_markdown(&outputs[block.input_range]);
             translated.insert(block.index, markdown);
         }
         let markdown = document.assemble(&translated);
@@ -340,19 +326,6 @@ fn push_block(blocks: &mut Vec<BilingualBlock>, doc: &Document, range: std::ops:
         segments,
         translatable,
     });
-}
-
-fn preserve_whitespace(original: &str, translated: &str) -> String {
-    let lead: String = original.chars().take_while(|c| c.is_whitespace()).collect();
-    let trail: String = original
-        .chars()
-        .rev()
-        .take_while(|c| c.is_whitespace())
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    format!("{lead}{}{trail}", translated.trim())
 }
 
 #[cfg(test)]

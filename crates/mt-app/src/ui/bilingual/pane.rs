@@ -17,7 +17,7 @@ use crate::{
 pub(super) fn pane(
     state: AppState,
     language: Language,
-    model: BilingualView,
+    model: &BilingualView,
     side: BilingualSide,
     left_ref: ElementRef,
     right_ref: ElementRef,
@@ -33,7 +33,6 @@ pub(super) fn pane(
     let offset_scroll = Rc::clone(&offset);
     let offset_layout = Rc::clone(&offset);
     let scroll_state = state.clone();
-    let target_side = side;
     let own_ref = match side {
         BilingualSide::Left => left_ref,
         BilingualSide::Right => right_ref,
@@ -52,9 +51,7 @@ pub(super) fn pane(
         .on_scroll(move |event: &ScrollEvent| {
             let y = event.offset.y.0;
             offset_scroll.set(y);
-            if let Some((other, target, animated)) =
-                scroll_state.sync_bilingual_scroll(target_side, y)
-            {
+            if let Some((other, target, animated)) = scroll_state.sync_bilingual_scroll(side, y) {
                 let follower = match other {
                     BilingualSide::Left => left_ref,
                     BilingualSide::Right => right_ref,
@@ -62,15 +59,13 @@ pub(super) fn pane(
                 follower.scroll_to_offset(Points(target), animated);
             }
         });
-    let parts = preview::preview_parts();
-    provide_context(parts);
+    provide_context(preview::preview_parts());
     for block in &model.blocks {
         let index = block.index;
         let anchor_state = state.clone();
         let anchor_top = Rc::clone(&pane_top);
         let anchor_offset = Rc::clone(&offset_layout);
-        let anchor_side = side;
-        let text = if side == BilingualSide::Right {
+        let markdown = if side == BilingualSide::Right {
             block
                 .translated
                 .clone()
@@ -78,7 +73,6 @@ pub(super) fn pane(
         } else {
             block.source.clone()
         };
-        let markdown = SharedString::from(text.to_string());
         scroll_view = scroll_view.child(
             view()
                 .test_id(&format!("bilingual-{id}-block-{index}"))
@@ -86,12 +80,7 @@ pub(super) fn pane(
                 .pb(px(SPACE_3))
                 .on_layout(move |frame: &Bounds<Points>| {
                     let start = frame.origin.y.0 - anchor_top.get() + anchor_offset.get();
-                    anchor_state.record_bilingual_anchor(
-                        anchor_side,
-                        index,
-                        start,
-                        frame.size.height.0,
-                    );
+                    anchor_state.record_bilingual_anchor(side, index, start, frame.size.height.0);
                 })
                 .child(
                     text_view()

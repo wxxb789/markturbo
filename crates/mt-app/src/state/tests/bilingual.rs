@@ -22,8 +22,23 @@ fn configure_translation(state: &AppState) {
     });
 }
 
-fn state_with_store(store: Arc<FakeCredentialStore>) -> AppState {
-    AppState::with_vault(CredentialVault::with_test_store(store))
+fn setup(fail_read: bool) -> (AppState, Arc<FakeCredentialStore>, Tab) {
+    let store = Arc::new(FakeCredentialStore::new());
+    if fail_read {
+        store.set_fail_read(true);
+    } else {
+        let endpoint =
+            EndpointIdentity::parse(Provider::OpenAiChat, Some("http://127.0.0.1:8000/v1"))
+                .expect("the endpoint");
+        store.insert(endpoint.credential_target().as_str(), "placeholder");
+    }
+    let state = AppState::with_vault(CredentialVault::with_test_store(store.clone()));
+    configure_translation(&state);
+    state.new_document();
+    let tab = state.active_tab().expect("the tab");
+    tab.text.set(SharedString::from(SOURCE));
+    tab.dirty.set(false);
+    (state, store, tab)
 }
 
 fn document(text: &str) -> Document {
@@ -60,14 +75,7 @@ fn seed(
 }
 
 fn a_full_cache_hit_opens_without_consent_or_a_credential() {
-    let store = Arc::new(FakeCredentialStore::new());
-    store.set_fail_read(true);
-    let state = state_with_store(Arc::clone(&store));
-    configure_translation(&state);
-    state.new_document();
-    let tab = state.active_tab().expect("the tab");
-    tab.text.set(SharedString::from(SOURCE));
-    tab.dirty.set(false);
+    let (state, store, tab) = setup(true);
     seed(&state, SOURCE, |index| format!("缓存块 {index}\n\n"));
 
     state.translate_active();
@@ -82,16 +90,7 @@ fn a_full_cache_hit_opens_without_consent_or_a_credential() {
 }
 
 fn uncached_blocks_disclose_exactly_their_prose_bytes() {
-    let store = Arc::new(FakeCredentialStore::new());
-    let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some("http://127.0.0.1:8000/v1"))
-        .expect("the endpoint");
-    store.insert(endpoint.credential_target().as_str(), "placeholder");
-    let state = state_with_store(store);
-    configure_translation(&state);
-    state.new_document();
-    let tab = state.active_tab().expect("the tab");
-    tab.text.set(SharedString::from(SOURCE));
-    tab.dirty.set(false);
+    let (state, _store, tab) = setup(false);
 
     state.translate_active();
     assert_eq!(state.pending_consent_kind(), Some(RequestKind::Translation));
@@ -130,15 +129,7 @@ fn uncached_blocks_disclose_exactly_their_prose_bytes() {
 }
 
 fn a_model_or_endpoint_switch_misses_the_old_cache() {
-    let store = Arc::new(FakeCredentialStore::new());
-    let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some("http://127.0.0.1:8000/v1"))
-        .expect("the endpoint");
-    store.insert(endpoint.credential_target().as_str(), "placeholder");
-    let state = state_with_store(store);
-    configure_translation(&state);
-    state.new_document();
-    let tab = state.active_tab().expect("the tab");
-    tab.text.set(SharedString::from(SOURCE));
+    let (state, _store, _tab) = setup(false);
     seed(&state, SOURCE, |index| format!("旧缓存 {index}\n\n"));
 
     state.settings.update(|settings| {
@@ -156,15 +147,7 @@ fn a_model_or_endpoint_switch_misses_the_old_cache() {
 }
 
 fn editing_one_paragraph_discloses_only_that_block() {
-    let store = Arc::new(FakeCredentialStore::new());
-    let endpoint = EndpointIdentity::parse(Provider::OpenAiChat, Some("http://127.0.0.1:8000/v1"))
-        .expect("the endpoint");
-    store.insert(endpoint.credential_target().as_str(), "placeholder");
-    let state = state_with_store(store);
-    configure_translation(&state);
-    state.new_document();
-    let tab = state.active_tab().expect("the tab");
-    tab.text.set(SharedString::from(SOURCE));
+    let (state, _store, tab) = setup(false);
     let original = BilingualDocument::new(&document(SOURCE));
     let changed_source = SOURCE.replace("A final paragraph.", "A final paragraph, edited.");
     let edited = BilingualDocument::new(&document(&changed_source));
@@ -173,22 +156,16 @@ fn editing_one_paragraph_discloses_only_that_block() {
         .expect("provider")
         .cache_identity("zh");
     let cache = state.translation_cache();
-    let entries = original
+    let (unchanged, changed): (Vec<_>, Vec<_>) = original
         .translatable_blocks()
         .into_iter()
-        .filter(|index| {
-            cache_identity.block_key(original.block(*index).expect("block").source.as_bytes())
-                != cache_identity.block_key(edited.block(*index).expect("block").source.as_bytes())
-        })
-        .count();
-    assert_eq!(entries, 1, "the edit changed one block");
-    let seeded = original
-        .translatable_blocks()
-        .into_iter()
-        .filter(|index| {
+        .partition(|index| {
             cache_identity.block_key(original.block(*index).expect("block").source.as_bytes())
                 == cache_identity.block_key(edited.block(*index).expect("block").source.as_bytes())
-        })
+        });
+    assert_eq!(changed.len(), 1, "the edit changed one block");
+    let seeded = unchanged
+        .into_iter()
         .map(|index| {
             let block = original.block(index).expect("block");
             CacheEntry::new(
@@ -205,28 +182,12 @@ fn editing_one_paragraph_discloses_only_that_block() {
     assert_eq!(state.pending_consent_kind(), Some(RequestKind::Translation));
     let manifest = state.pending_consent_manifest().expect("the manifest");
     assert_eq!(manifest.items.len(), 1, "an unchanged block was resent");
-    let changed_index = edited
-        .translatable_blocks()
-        .into_iter()
-        .find(|index| {
-            cache_identity.block_key(edited.block(*index).expect("block").source.as_bytes())
-                != cache_identity
-                    .block_key(original.block(*index).expect("block").source.as_bytes())
-        })
-        .expect("the changed block");
-    let expected = edited.block(changed_index).expect("block").input_bytes() as u64;
+    let expected = edited.block(changed[0]).expect("block").input_bytes() as u64;
     assert_eq!(manifest.items[0].bytes, expected);
 }
 
 fn copy_never_dirties_or_mutates_the_source() {
-    let store = Arc::new(FakeCredentialStore::new());
-    store.set_fail_read(true);
-    let state = state_with_store(store);
-    configure_translation(&state);
-    state.new_document();
-    let tab = state.active_tab().expect("the tab");
-    tab.text.set(SharedString::from(SOURCE));
-    tab.dirty.set(false);
+    let (state, _store, tab) = setup(true);
     seed(&state, SOURCE, |index| format!("复制块 {index}\n\n"));
     state.translate_active();
     let before = state.bilingual_text().expect("the view");
@@ -241,13 +202,7 @@ fn copy_never_dirties_or_mutates_the_source() {
 }
 
 fn disabling_and_clearing_the_cache_leave_the_pane_alone() {
-    let store = Arc::new(FakeCredentialStore::new());
-    store.set_fail_read(true);
-    let state = state_with_store(store);
-    configure_translation(&state);
-    state.new_document();
-    let tab = state.active_tab().expect("the tab");
-    tab.text.set(SharedString::from(SOURCE));
+    let (state, _store, tab) = setup(true);
     seed(&state, SOURCE, |index| format!("块 {index}\n\n"));
     state.translate_active();
     let before = state.bilingual_text();

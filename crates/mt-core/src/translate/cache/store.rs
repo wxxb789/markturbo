@@ -187,12 +187,7 @@ impl TranslationCache {
 
     /// The current `db + -wal + -shm` footprint.
     pub fn footprint(&self) -> u64 {
-        self.shared
-            .path
-            .as_deref()
-            .map(sizes)
-            .map(|(db, wal, shm)| db.saturating_add(wal).saturating_add(shm))
-            .unwrap_or(0)
+        self.shared.path.as_deref().map(footprint_of).unwrap_or(0)
     }
 
     /// Read each key, treating expiry and every failure as a miss.
@@ -245,10 +240,7 @@ impl TranslationCache {
             if MIN_DB_BYTES.saturating_add(required) > self.shared.budget.cap_bytes {
                 continue;
             }
-            if !self
-                .shared
-                .ensure_headroom(&mut state, &path, required, now)
-            {
+            if !self.shared.ensure_headroom(&mut state, &path, required) {
                 continue;
             }
             #[cfg(test)]
@@ -274,7 +266,7 @@ impl TranslationCache {
                 break;
             }
             stored += 1;
-            self.shared.trim(&mut state, &path, now);
+            self.shared.trim(&mut state, &path);
         }
         stored
     }
@@ -326,7 +318,7 @@ impl TranslationCache {
         let Some(path) = self.shared.path.clone() else {
             return false;
         };
-        self.shared.evict_lru(&mut state, &path, now_seconds())
+        self.shared.evict_lru(&mut state, &path)
     }
 
     #[cfg(test)]
@@ -436,8 +428,7 @@ impl Shared {
         if keys.is_empty() {
             return Some(());
         }
-        let (db, wal, shm) = sizes(path);
-        if peak_bytes(db, wal, shm).saturating_add(TXN_OVERHEAD) > self.budget.cap_bytes {
+        if !self.has_headroom(path, TXN_OVERHEAD) {
             return None;
         }
         let connection = self.connection(state, path, true)?;
@@ -451,8 +442,7 @@ impl Shared {
     }
 
     fn prune_expired(&self, state: &mut State, path: &Path, now: i64) {
-        let (db, wal, shm) = sizes(path);
-        if peak_bytes(db, wal, shm).saturating_add(TXN_OVERHEAD) > self.budget.cap_bytes {
+        if !self.has_headroom(path, TXN_OVERHEAD) {
             return;
         }
         let Some(connection) = self.connection(state, path, true) else {
@@ -465,7 +455,7 @@ impl Shared {
         );
     }
 
-    fn ensure_headroom(&self, state: &mut State, path: &Path, required: u64, now: i64) -> bool {
+    fn ensure_headroom(&self, state: &mut State, path: &Path, required: u64) -> bool {
         for _ in 0..8 {
             let (db, wal, shm) = sizes(path);
             if peak_bytes(db, wal, shm).saturating_add(required) <= self.budget.cap_bytes {
@@ -474,36 +464,32 @@ impl Shared {
             if wal > 0 && self.checkpoint(state, path) {
                 continue;
             }
-            if !self.evict_lru(state, path, now) {
+            if !self.evict_lru(state, path) {
                 return false;
             }
         }
         false
     }
 
-    fn trim(&self, state: &mut State, path: &Path, now: i64) {
+    fn trim(&self, state: &mut State, path: &Path) {
         for _ in 0..8 {
             let (db, wal, shm) = sizes(path);
-            if db.saturating_add(wal).saturating_add(shm) <= self.budget.cap_bytes
-                && wal <= self.budget.wal_cap()
-            {
+            let total = db.saturating_add(wal).saturating_add(shm);
+            if total <= self.budget.cap_bytes && wal <= self.budget.wal_cap() {
                 return;
             }
-            if db.saturating_add(wal).saturating_add(shm) <= self.budget.cap_bytes
-                && peak_bytes(db, wal, shm) <= self.budget.cap_bytes
-            {
+            if total <= self.budget.cap_bytes && peak_bytes(db, wal, shm) <= self.budget.cap_bytes {
                 self.checkpoint(state, path);
                 return;
             }
-            if !self.checkpoint(state, path) && !self.evict_lru(state, path, now) {
+            if !self.checkpoint(state, path) && !self.evict_lru(state, path) {
                 return;
             }
         }
     }
 
     fn checkpoint(&self, state: &mut State, path: &Path) -> bool {
-        let (db, wal, shm) = sizes(path);
-        if peak_bytes(db, wal, shm) > self.budget.cap_bytes {
+        if !self.has_headroom(path, 0) {
             return false;
         }
         let Some(connection) = self.connection(state, path, true) else {
@@ -515,7 +501,7 @@ impl Shared {
         {
             return false;
         }
-        let observed = self.footprint_of(path);
+        let observed = footprint_of(path);
         #[cfg(test)]
         if let Some(observer) = self.pre_truncate.lock().expect("the observer").clone() {
             observer(observed);
@@ -535,9 +521,8 @@ impl Shared {
         true
     }
 
-    fn evict_lru(&self, state: &mut State, path: &Path, _now: i64) -> bool {
-        let (db, wal, shm) = sizes(path);
-        if peak_bytes(db, wal, shm).saturating_add(TXN_OVERHEAD) > self.budget.cap_bytes {
+    fn evict_lru(&self, state: &mut State, path: &Path) -> bool {
+        if !self.has_headroom(path, TXN_OVERHEAD) {
             return false;
         }
         let Some(connection) = self.connection(state, path, true) else {
@@ -559,9 +544,9 @@ impl Shared {
         true
     }
 
-    fn footprint_of(&self, path: &Path) -> u64 {
+    fn has_headroom(&self, path: &Path, extra: u64) -> bool {
         let (db, wal, shm) = sizes(path);
-        db.saturating_add(wal).saturating_add(shm)
+        peak_bytes(db, wal, shm).saturating_add(extra) <= self.budget.cap_bytes
     }
 }
 
@@ -677,15 +662,14 @@ fn peak_bytes(db: u64, wal: u64, shm: u64) -> u64 {
     db.saturating_add(wal.saturating_mul(2)).saturating_add(shm)
 }
 
+fn footprint_of(path: &Path) -> u64 {
+    let (db, wal, shm) = sizes(path);
+    db.saturating_add(wal).saturating_add(shm)
+}
+
 fn sizes(path: &Path) -> (u64, u64, u64) {
-    let db = file_len(path);
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
-    let wal = file_len(&path.with_file_name(format!("{name}-wal")));
-    let shm = file_len(&path.with_file_name(format!("{name}-shm")));
-    (db, wal, shm)
+    let [db, wal, shm] = paths::database_files(path);
+    (file_len(&db), file_len(&wal), file_len(&shm))
 }
 
 fn file_len(path: &Path) -> u64 {

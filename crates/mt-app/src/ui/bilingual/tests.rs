@@ -300,6 +300,83 @@ fn cache_file() -> std::path::PathBuf {
         .join("translation-cache.db")
 }
 
+fn open_menu_item(app: &mut Headless, item_id: &str) {
+    app.press("id:title-settings").expect("open the menu");
+    app.press(item_id).expect("menu item");
+}
+
+fn open_settings(app: &mut Headless) {
+    open_menu_item(app, "id:title-menu-settings");
+    app.wait_for("id:settings-page").expect("the page");
+}
+
+fn close_settings(app: &mut Headless) {
+    app.press("id:settings-close").expect("close Settings");
+    app.wait_for_gone("id:settings-page", Duration::from_secs(2))
+        .expect("Settings closed");
+}
+
+fn settle(app: &mut Headless, frames: usize) {
+    for _ in 0..frames {
+        app.next_frame(Duration::from_millis(16)).expect("settle");
+    }
+}
+
+fn start_gated() -> (Headless, Sender<()>) {
+    fresh_cache();
+    let (started, started_rx) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let service = Arc::new(Gated::new(started, release_rx));
+    set_scenario(Scenario {
+        translate: true,
+        service: Some(service),
+        ..Scenario::default()
+    });
+    let mut app = start();
+    app.wait_for("id:consent-card").expect("the disclosure");
+    hold_send(&mut app);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while started_rx.try_recv().is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the request never started: {:?}",
+            app.screen().texts()
+        );
+        app.next_frame(Duration::from_millis(16)).expect("frame");
+    }
+    (app, release)
+}
+
+fn right_block_y(app: &Headless) -> f32 {
+    app.screen()
+        .layout("id:bilingual-right-block-2")
+        .expect("layout")
+        .expect("block")
+        .bounds
+        .origin
+        .y
+        .0
+}
+
+fn start_long_preview(reduce_motion: bool) -> Headless {
+    fresh_cache();
+    set_scenario(Scenario {
+        source: long_source(),
+        cache: true,
+        translate: true,
+        fail_read: true,
+        ..Scenario::default()
+    });
+    let mut app = start_with(reduce_motion);
+    app.wait_for("id:bilingual-right-block-2 >> text:/缓存块/")
+        .expect("the cache-hit pane");
+    app.press_key("mod+e").expect("split");
+    to_preview(&mut app);
+    app.wait_for("id:bilingual-left-scroll")
+        .expect("the left pane");
+    app
+}
+
 #[test]
 fn a_cache_hit_renders_the_right_pane_without_consent_or_heat() {
     let _guard = lock();
@@ -365,17 +442,13 @@ fn uncached_consent_discloses_blocks_and_cancel_sends_nothing() {
         app.shows("Content total"),
         "the card totals the prose bytes"
     );
-    let expected =
-        BilingualDocument::new(&Document::new(Some("plan.md".into()), SOURCE.to_owned()))
-            .translatable_blocks()
-            .into_iter()
-            .map(|index| {
-                BilingualDocument::new(&Document::new(Some("plan.md".into()), SOURCE.to_owned()))
-                    .block(index)
-                    .expect("block")
-                    .input_bytes()
-            })
-            .sum::<usize>();
+    let bilingual =
+        BilingualDocument::new(&Document::new(Some("plan.md".into()), SOURCE.to_owned()));
+    let expected: usize = bilingual
+        .translatable_blocks()
+        .into_iter()
+        .map(|index| bilingual.block(index).expect("block").input_bytes())
+        .sum();
     assert!(
         app.shows(&format!("{expected} B")),
         "the card did not disclose the exact {expected} prose bytes: {:?}",
@@ -438,9 +511,7 @@ fn approving_consent_populates_copies_and_reruns_from_cache() {
 
     let calls = service.call_count();
     let reads = store_reads();
-    app.press("id:title-settings").expect("open the menu");
-    app.press("id:title-menu-translate")
-        .expect("start the cached translation");
+    open_menu_item(&mut app, "id:title-menu-translate");
     app.wait_for("id:bilingual-status >> text:Served from the local cache.")
         .expect("the cache-hit status");
     assert!(
@@ -473,9 +544,7 @@ fn editing_one_paragraph_sends_only_that_block() {
     app.type_text("label:Markdown source", " Edited.")
         .expect("edit the final paragraph");
     app.wait_for("id:title-dirty").expect("the edit is dirty");
-    app.press("id:title-settings").expect("open the menu");
-    app.press("id:title-menu-translate")
-        .expect("translate the edited document");
+    open_menu_item(&mut app, "id:title-menu-translate");
     app.wait_for("id:consent-card")
         .expect("the second disclosure");
     assert_eq!(
@@ -515,17 +584,11 @@ fn switching_the_model_isolates_the_cache() {
     hold_send(&mut app);
     app.wait_for("id:bilingual-right-block-2 >> text:/译/")
         .expect("the first translation");
-    app.press("id:title-settings").expect("open the menu");
-    app.press("id:title-menu-settings").expect("open Settings");
-    app.wait_for("id:settings-page").expect("the page");
+    open_settings(&mut app);
     app.type_text("id:settings-model", "-other")
         .expect("change the model");
-    app.press("id:settings-close").expect("close Settings");
-    app.wait_for_gone("id:settings-page", Duration::from_secs(2))
-        .expect("Settings closed");
-    app.press("id:title-settings").expect("open the menu");
-    app.press("id:title-menu-translate")
-        .expect("translate under the new model");
+    close_settings(&mut app);
+    open_menu_item(&mut app, "id:title-menu-translate");
     app.wait_for("id:consent-card")
         .expect("the new model missed the old cache");
     assert!(
@@ -565,9 +628,7 @@ fn the_left_pane_follows_the_view_mode_and_keeps_the_editor_mounted() {
         .expect("the rendered source pane");
     app.wait_for("id:bilingual-left-block-0 >> text:Deployment")
         .expect("rendered source Markdown");
-    app.press("id:title-settings").expect("open the menu");
-    app.press("id:title-menu-fullscreen")
-        .expect("full-screen reading");
+    open_menu_item(&mut app, "id:title-menu-fullscreen");
     app.wait_for("id:reading-exit").expect("the reading chrome");
     app.wait_for("id:bilingual-left-scroll")
         .expect("rendered source in full-screen reading");
@@ -597,30 +658,8 @@ fn the_left_pane_follows_the_view_mode_and_keeps_the_editor_mounted() {
 #[test]
 fn block_anchor_scroll_sync_moves_the_other_pane_once() {
     let _guard = lock();
-    fresh_cache();
-    set_scenario(Scenario {
-        source: long_source(),
-        cache: true,
-        translate: true,
-        fail_read: true,
-        ..Scenario::default()
-    });
-    let mut app = start();
-    app.wait_for("id:bilingual-right-block-2 >> text:/缓存块/")
-        .expect("the cache-hit pane");
-    app.press_key("mod+e").expect("split");
-    to_preview(&mut app);
-    app.wait_for("id:bilingual-left-scroll")
-        .expect("the left pane");
-    let before = app
-        .screen()
-        .layout("id:bilingual-right-block-2")
-        .expect("the right block layout")
-        .expect("the right block")
-        .bounds
-        .origin
-        .y
-        .0;
+    let mut app = start_long_preview(false);
+    let before = right_block_y(&app);
     app.scroll("id:bilingual-left-scroll", nsh_core::Points(240.0))
         .expect("scroll the source pane");
     app.wait_until(
@@ -635,27 +674,9 @@ fn block_anchor_scroll_sync_moves_the_other_pane_once() {
         },
     )
     .expect("the right pane did not follow the left");
-    let settled = app
-        .screen()
-        .layout("id:bilingual-right-block-2")
-        .expect("layout")
-        .expect("block")
-        .bounds
-        .origin
-        .y
-        .0;
-    for _ in 0..6 {
-        app.next_frame(Duration::from_millis(16)).expect("settle");
-    }
-    let again = app
-        .screen()
-        .layout("id:bilingual-right-block-2")
-        .expect("layout")
-        .expect("block")
-        .bounds
-        .origin
-        .y
-        .0;
+    let settled = right_block_y(&app);
+    settle(&mut app, 6);
+    let again = right_block_y(&app);
     assert!(
         (again - settled).abs() < 1.0,
         "the panes oscillated: {settled} then {again}"
@@ -665,42 +686,12 @@ fn block_anchor_scroll_sync_moves_the_other_pane_once() {
 #[test]
 fn reduced_motion_snaps_the_follower() {
     let _guard = lock();
-    fresh_cache();
-    set_scenario(Scenario {
-        source: long_source(),
-        cache: true,
-        translate: true,
-        fail_read: true,
-        ..Scenario::default()
-    });
-    let mut app = start_with(true);
-    app.wait_for("id:bilingual-right-block-2 >> text:/缓存块/")
-        .expect("the cache-hit pane");
-    app.press_key("mod+e").expect("split");
-    to_preview(&mut app);
-    app.wait_for("id:bilingual-left-scroll")
-        .expect("the left pane");
-    let before = app
-        .screen()
-        .layout("id:bilingual-right-block-2")
-        .expect("layout")
-        .expect("block")
-        .bounds
-        .origin
-        .y
-        .0;
+    let mut app = start_long_preview(true);
+    let before = right_block_y(&app);
     app.scroll("id:bilingual-left-scroll", nsh_core::Points(240.0))
         .expect("scroll");
     app.next_frame(Duration::from_millis(16)).expect("a frame");
-    let after = app
-        .screen()
-        .layout("id:bilingual-right-block-2")
-        .expect("layout")
-        .expect("block")
-        .bounds
-        .origin
-        .y
-        .0;
+    let after = right_block_y(&app);
     assert!(
         after < before - 20.0,
         "reduced motion did not snap: {after}"
@@ -710,37 +701,12 @@ fn reduced_motion_snaps_the_follower() {
 #[test]
 fn escape_cancels_a_cancelled_translation_and_keeps_the_source() {
     let _guard = lock();
-    fresh_cache();
-    let (started, started_rx) = mpsc::channel();
-    let (release, release_rx) = mpsc::channel();
-    let service = Arc::new(Gated::new(started, release_rx));
-    set_scenario(Scenario {
-        translate: true,
-        service: Some(service.clone()),
-        ..Scenario::default()
-    });
-    let mut app = start();
-    app.wait_for("id:consent-card").expect("the disclosure");
-    hold_send(&mut app);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if started_rx.try_recv().is_ok() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the request never started: {:?}",
-            app.screen().texts()
-        );
-        app.next_frame(Duration::from_millis(16)).expect("frame");
-    }
+    let (mut app, release) = start_gated();
     app.press_key("escape").expect("cancel");
     app.wait_for("text:Cancelled — nothing will be applied.")
         .expect("the cancellation notice");
     release.send(()).expect("release the answer");
-    for _ in 0..8 {
-        app.next_frame(Duration::from_millis(16)).expect("settle");
-    }
+    settle(&mut app, 8);
     assert!(
         !app.screen()
             .matches("id:bilingual-surface")
@@ -759,37 +725,11 @@ fn escape_cancels_a_cancelled_translation_and_keeps_the_source() {
 #[test]
 fn a_tab_switch_discards_the_superseded_answer() {
     let _guard = lock();
-    fresh_cache();
-    let (started, started_rx) = mpsc::channel();
-    let (release, release_rx) = mpsc::channel();
-    let service = Arc::new(Gated::new(started, release_rx));
-    set_scenario(Scenario {
-        translate: true,
-        service: Some(service.clone()),
-        ..Scenario::default()
-    });
-    let mut app = start();
-    app.wait_for("id:consent-card").expect("the disclosure");
-    hold_send(&mut app);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if started_rx.try_recv().is_ok() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the request never started"
-        );
-        app.next_frame(Duration::from_millis(16)).expect("frame");
-    }
-    app.press("id:title-settings").expect("open the menu");
-    app.press("id:title-menu-new-file")
-        .expect("open another document");
+    let (mut app, release) = start_gated();
+    open_menu_item(&mut app, "id:title-menu-new-file");
     app.wait_for("text:Untitled 2").expect("the second tab");
     release.send(()).expect("release the answer");
-    for _ in 0..8 {
-        app.next_frame(Duration::from_millis(16)).expect("settle");
-    }
+    settle(&mut app, 8);
     assert!(
         !app.screen()
             .matches("id:bilingual-surface")
@@ -813,9 +753,7 @@ fn settings_cache_controls_clear_and_disable() {
     app.wait_for("id:bilingual-surface")
         .expect("the cache-hit view");
     assert!(cache_file().is_file(), "the cache did not open");
-    app.press("id:title-settings").expect("open the menu");
-    app.press("id:title-menu-settings").expect("open Settings");
-    app.wait_for("id:settings-page").expect("the page");
+    open_settings(&mut app);
     app.press("id:settings-translation-cache-clear")
         .expect("clear the cache");
     app.wait_for("text:Translation cache cleared.")
@@ -841,45 +779,17 @@ fn settings_cache_controls_clear_and_disable() {
 #[test]
 fn clearing_during_a_backfill_blocks_the_write() {
     let _guard = lock();
-    fresh_cache();
-    let (started, started_rx) = mpsc::channel();
-    let (release, release_rx) = mpsc::channel();
-    let service = Arc::new(Gated::new(started, release_rx));
-    set_scenario(Scenario {
-        translate: true,
-        service: Some(service.clone()),
-        ..Scenario::default()
-    });
-    let mut app = start();
-    app.wait_for("id:consent-card").expect("the disclosure");
-    hold_send(&mut app);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if started_rx.try_recv().is_ok() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the request never started"
-        );
-        app.next_frame(Duration::from_millis(16)).expect("frame");
-    }
-    app.press("id:title-settings").expect("open the menu");
-    app.press("id:title-menu-settings").expect("open Settings");
-    app.wait_for("id:settings-page").expect("the page");
+    let (mut app, release) = start_gated();
+    open_settings(&mut app);
     app.press("id:settings-translation-cache-clear")
         .expect("clear during the request");
     app.wait_for("text:Translation cache cleared.")
         .expect("the clear notice");
-    app.press("id:settings-close").expect("close Settings");
-    app.wait_for_gone("id:settings-page", Duration::from_secs(2))
-        .expect("Settings closed");
+    close_settings(&mut app);
     release.send(()).expect("release the answer");
     app.wait_for("id:bilingual-right-block-2 >> text:/译/")
         .expect("the answer still populates the in-memory pane");
-    for _ in 0..4 {
-        app.next_frame(Duration::from_millis(16)).expect("settle");
-    }
+    settle(&mut app, 4);
     assert!(
         !cache_file().exists(),
         "a post-Clear backfill recreated the database"
@@ -889,29 +799,7 @@ fn clearing_during_a_backfill_blocks_the_write() {
 #[test]
 fn a_modified_document_discards_the_late_answer() {
     let _guard = lock();
-    fresh_cache();
-    let (started, started_rx) = mpsc::channel();
-    let (release, release_rx) = mpsc::channel();
-    let service = Arc::new(Gated::new(started, release_rx));
-    set_scenario(Scenario {
-        translate: true,
-        service: Some(service.clone()),
-        ..Scenario::default()
-    });
-    let mut app = start();
-    app.wait_for("id:consent-card").expect("the disclosure");
-    hold_send(&mut app);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if started_rx.try_recv().is_ok() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the request never started"
-        );
-        app.next_frame(Duration::from_millis(16)).expect("frame");
-    }
+    let (mut app, release) = start_gated();
     app.type_text("label:Markdown source", " Edited.")
         .expect("edit while the request is out");
     app.wait_for("id:title-dirty").expect("the edit is dirty");
@@ -920,9 +808,7 @@ fn a_modified_document_discards_the_late_answer() {
         "text:The document changed while approval was pending. Review the updated scope and try again.",
     )
     .expect("the stale answer is refused");
-    for _ in 0..4 {
-        app.next_frame(Duration::from_millis(16)).expect("settle");
-    }
+    settle(&mut app, 4);
     assert!(
         !app.screen()
             .matches("id:bilingual-surface")

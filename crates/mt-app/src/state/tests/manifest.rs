@@ -129,8 +129,7 @@ fn ManifestProbe() -> impl IntoElement {
         &Scope::Document,
     );
     let translation = translation.bind_request(request);
-    let translation_manifest =
-        sources.bilingual_translation_manifest(&translation, &path, &[(0, 42)]);
+    let translation_manifest = sources.bilingual_translation_manifest(&translation, &[(0, 42)]);
     out.push(translation_manifest.items.first().is_some_and(|item| {
         item.origin == OutboundOrigin::TranslationBlock && item.bytes == 42 && item.path.is_none()
     }));

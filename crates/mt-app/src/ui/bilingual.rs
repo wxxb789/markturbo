@@ -138,56 +138,35 @@ fn surface_body(state: AppState, language: Language, model: BilingualView) -> An
     let rendered_state = state.clone();
     let left_ref = element_ref();
     let right_ref = element_ref();
-    let left_state = state.clone();
-    let right_state = state.clone();
-    let left_model = model.clone();
-    let right_model = model.clone();
     body.child(
-        when(
-            move || rendered_state.bilingual_rendered_source(),
-            move || {
-                view()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .w_full()
-                    .flex_row()
-                    .gap(px(SPACE_4))
-                    .child(pane(
-                        left_state.clone(),
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .flex_row()
+            .gap(px(SPACE_4))
+            .child(when(move || rendered_state.bilingual_rendered_source(), {
+                let state = state.clone();
+                let model = model.clone();
+                move || {
+                    pane(
+                        state.clone(),
                         language,
-                        left_model.clone(),
+                        &model,
                         BilingualSide::Left,
                         left_ref,
                         right_ref,
-                    ))
-                    .child(pane(
-                        left_state.clone(),
-                        language,
-                        left_model.clone(),
-                        BilingualSide::Right,
-                        left_ref,
-                        right_ref,
-                    ))
-                    .into_element()
-            },
-        )
-        .otherwise(move || {
-            view()
-                .flex_1()
-                .min_h(px(0.0))
-                .w_full()
-                .flex_row()
-                .gap(px(SPACE_4))
-                .child(pane(
-                    right_state.clone(),
-                    language,
-                    right_model.clone(),
-                    BilingualSide::Right,
-                    left_ref,
-                    right_ref,
-                ))
-                .into_element()
-        }),
+                    )
+                }
+            }))
+            .child(pane(
+                state,
+                language,
+                &model,
+                BilingualSide::Right,
+                left_ref,
+                right_ref,
+            )),
     )
     .into_element()
 }

@@ -49,19 +49,11 @@ pub struct BilingualView {
 }
 
 impl BilingualView {
-    pub fn translated_count(&self) -> usize {
-        self.blocks
-            .iter()
-            .filter(|block| block.translated.is_some())
-            .count()
-    }
-
     pub fn has_translation(&self) -> bool {
         self.blocks.iter().any(|block| block.translated.is_some())
     }
 
-    /// This view with a completed model answer merged into its blocks.
-    pub(crate) fn with_output(
+    fn with_output(
         &self,
         blocks: Vec<BilingualBlockView>,
         markdown: String,
@@ -70,16 +62,12 @@ impl BilingualView {
         arrival: u64,
     ) -> Self {
         let mut next = self.clone();
-        next.blocks = blocks;
         next.translated_markdown = SharedString::from(markdown);
         next.awaiting = awaiting;
         next.model_output = model_output;
         next.arrival = arrival;
-        next.cache_hits = next
-            .blocks
-            .iter()
-            .filter(|block| block.translatable && block.translated.is_some())
-            .count();
+        next.cache_hits = translated_block_count(&blocks);
+        next.blocks = blocks;
         next
     }
 }
@@ -130,8 +118,7 @@ impl AppState {
         if self.translation_request.in_flight() {
             self.abandon_translation();
         }
-        self.bilingual.set(None);
-        self.bilingual_scroll.reset();
+        self.clear_bilingual_surface();
         self.focus_editor();
     }
 
@@ -141,8 +128,7 @@ impl AppState {
             .bilingual
             .with_untracked(|view| view.as_ref().is_some_and(|view| view.tab_id == tab_id));
         if belongs {
-            self.bilingual.set(None);
-            self.bilingual_scroll.reset();
+            self.clear_bilingual_surface();
             if self.translation_request.in_flight() {
                 self.abandon_translation();
             }
@@ -156,13 +142,17 @@ impl AppState {
             .bilingual
             .with_untracked(|view| view.as_ref().is_some_and(|view| view.tab_id != tab_id));
         if belongs_to_other {
-            self.bilingual.set(None);
-            self.bilingual_scroll.reset();
+            self.clear_bilingual_surface();
             self.abandon_translation();
             if self.pending_consent_kind_untracked() == Some(RequestKind::Translation) {
                 self.take_pending_consent();
             }
         }
+    }
+
+    pub(super) fn clear_bilingual_surface(&self) {
+        self.bilingual.set(None);
+        self.bilingual_scroll.reset();
     }
 
     fn abandon_translation(&self) {
@@ -234,10 +224,6 @@ impl AppState {
             .record_anchor(side, index, start, height);
     }
 
-    pub(crate) fn reset_bilingual_anchors(&self) {
-        self.bilingual_scroll.reset();
-    }
-
     pub(super) fn present_bilingual(
         &self,
         facts: BilingualFacts<'_>,
@@ -252,7 +238,7 @@ impl AppState {
             build_view(facts, document, translated, arrival)
         });
         self.bilingual.set(Some(view));
-        self.reset_bilingual_anchors();
+        self.bilingual_scroll.reset();
     }
 
     /// Merge a completed model answer into the open view when it is still the
@@ -263,7 +249,6 @@ impl AppState {
         revision: u64,
         translated: &HashMap<usize, String>,
         document: &BilingualDocument,
-        segment_count: usize,
     ) -> bool {
         let Some(current) = self.bilingual.get_untracked() else {
             return false;
@@ -276,7 +261,6 @@ impl AppState {
         let arrival = current.arrival.wrapping_add(1);
         let next = current.with_output(blocks, markdown, false, true, arrival);
         self.bilingual.set(Some(next));
-        let _ = segment_count;
         true
     }
 }
@@ -298,10 +282,7 @@ fn build_view(
     arrival: u64,
 ) -> BilingualView {
     let blocks = pane_blocks(document, translated);
-    let cache_hits = blocks
-        .iter()
-        .filter(|block| block.translatable && block.translated.is_some())
-        .count();
+    let cache_hits = translated_block_count(&blocks);
     BilingualView {
         tab_id: facts.tab_id,
         revision: facts.revision,
@@ -314,6 +295,13 @@ fn build_view(
         uncached_blocks: facts.uncached_blocks,
         cache_hits,
     }
+}
+
+fn translated_block_count(blocks: &[BilingualBlockView]) -> usize {
+    blocks
+        .iter()
+        .filter(|block| block.translatable && block.translated.is_some())
+        .count()
 }
 
 fn pane_blocks(

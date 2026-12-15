@@ -130,21 +130,12 @@ impl TranslationRequest {
     /// reassembles the document itself, so it needs the consent-bound
     /// disclosure without a second segmentation pass.
     pub fn from_inputs(inputs: Vec<String>, scope_kind: TranslationScopeKind) -> Self {
-        let segments = inputs
-            .iter()
-            .map(|text| Segment {
-                range: 0..0,
-                text: text.clone(),
-                translatable: true,
-            })
-            .collect::<Vec<_>>();
-        let input_indices = (0..segments.len()).collect();
         Self {
             source: String::new(),
             range: 0..0,
             scope_kind,
-            segments,
-            input_indices,
+            segments: Vec::new(),
+            input_indices: Vec::new(),
             inputs,
         }
     }
@@ -193,19 +184,7 @@ impl TranslationRequest {
                 self.inputs.len()
             );
             for (&ix, out) in self.input_indices.iter().zip(outputs) {
-                // Preserve the segment's leading/trailing whitespace: it
-                // carries Markdown structure that the provider never owns.
-                let original = &self.segments[ix].text;
-                let lead: String = original.chars().take_while(|c| c.is_whitespace()).collect();
-                let trail: String = original
-                    .chars()
-                    .rev()
-                    .take_while(|c| c.is_whitespace())
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                self.segments[ix].text = format!("{lead}{}{trail}", out.trim());
+                self.segments[ix].text = preserve_whitespace(&self.segments[ix].text, &out);
             }
         }
 
@@ -296,6 +275,21 @@ pub fn segment_range(doc: &Document, range: Range<usize>) -> Vec<Segment> {
 /// bilingual block counts as its outbound payload.
 pub fn segment_is_input(segment: &Segment) -> bool {
     segment.translatable && segment.text.chars().any(char::is_alphanumeric)
+}
+
+/// Preserve a segment's leading and trailing whitespace around `translated`:
+/// whitespace carries Markdown structure that the provider never owns.
+pub(crate) fn preserve_whitespace(original: &str, translated: &str) -> String {
+    let trimmed_start = original.trim_start();
+    let lead = &original[..original.len() - trimmed_start.len()];
+    let trimmed_end = original.trim_end();
+    let trail = &original[trimmed_end.len()..];
+    let trimmed = translated.trim();
+    let mut out = String::with_capacity(lead.len() + trimmed.len() + trail.len());
+    out.push_str(lead);
+    out.push_str(trimmed);
+    out.push_str(trail);
+    out
 }
 
 /// Split one block. Whole-block verbatim for code/math/diagrams/MDX/HTML;

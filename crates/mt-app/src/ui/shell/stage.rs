@@ -560,7 +560,7 @@ fn dock(
     });
     let content_state = state.clone();
     let visible_state = state.clone();
-    let left: Rc<dyn Fn() -> f32> = Rc::new({
+    let left = computed({
         let state = state.clone();
         move || {
             if fullscreen.get() {
@@ -578,7 +578,6 @@ fn dock(
             }
         }
     });
-    let left_for_visible = Rc::clone(&left);
     let visible = computed(move || {
         if fullscreen.get() || visible_state.bilingual_open() {
             return true;
@@ -587,7 +586,7 @@ fn dock(
         if layout.field_overlays() {
             visible_state.surface() != FieldSurface::None
         } else {
-            left_for_visible() < stage_width()
+            left.get() < stage_width()
                 && (visible_state.surface() != FieldSurface::None
                     || preview_track(&visible_state, layout))
         }
@@ -598,21 +597,15 @@ fn dock(
         .absolute()
         .top(px(0.0))
         .bottom(px(0.0))
-        .left({
-            let left = Rc::clone(&left);
-            move || px(left())
-        })
-        .w({
-            let left = Rc::clone(&left);
-            move || {
-                px(if fullscreen.get() {
-                    stage_width()
-                } else if column_preview() {
-                    stage_width().min(layout.get().measure() + 2.0 * tokens::COLUMN_GAP)
-                } else {
-                    (stage_width() - left()).max(0.0)
-                })
-            }
+        .left(move || px(left.get()))
+        .w(move || {
+            px(if fullscreen.get() {
+                stage_width()
+            } else if column_preview() {
+                stage_width().min(layout.get().measure() + 2.0 * tokens::COLUMN_GAP)
+            } else {
+                (stage_width() - left.get()).max(0.0)
+            })
         })
         .pointer_events(move || surface_pointer(visible.get()))
         .overflow_hidden()

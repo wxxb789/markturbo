@@ -36,7 +36,6 @@ pub(crate) fn note_superseded_translation() {
 pub(crate) struct PendingTranslation {
     prepared: PreparedTranslationRequest,
     request: BilingualRequest,
-    document: BilingualDocument,
     cached: HashMap<usize, String>,
     cache_keys: Vec<(usize, [u8; 32], u64)>,
     cache: TranslationCache,
@@ -48,7 +47,6 @@ pub(crate) struct PendingTranslation {
 
 struct PreparedBilingual {
     request: BilingualRequest,
-    document: BilingualDocument,
     cached: HashMap<usize, String>,
     cache_keys: Vec<(usize, [u8; 32], u64)>,
     cache: TranslationCache,
@@ -115,7 +113,7 @@ impl AppState {
                     model_output: false,
                     uncached_blocks: 0,
                 },
-                &prepared.document,
+                prepared.request.document(),
                 &prepared.cached,
             );
             self.notify(flow_copy::translation_from_cache(
@@ -142,7 +140,7 @@ impl AppState {
         );
         let block_bytes = prepared.request.block_input_bytes();
         let manifest = self.manifest_sources(|sources| {
-            sources.bilingual_translation_manifest(&bound, &tab.path, &block_bytes)
+            sources.bilingual_translation_manifest(&bound, &block_bytes)
         });
         let disclosure = SharedString::from(crate::i18n::model_request_disclosure(
             language,
@@ -152,7 +150,6 @@ impl AppState {
             PendingTranslation {
                 prepared: bound,
                 request: prepared.request,
-                document: prepared.document,
                 cached: prepared.cached,
                 cache_keys: prepared.cache_keys,
                 cache: prepared.cache,
@@ -200,10 +197,9 @@ impl AppState {
             .copied()
             .filter(|index| !cached.contains_key(index))
             .collect::<Vec<_>>();
-        let request = BilingualRequest::prepare(document.clone(), &pending_blocks);
+        let request = BilingualRequest::prepare(document, &pending_blocks);
         PreparedBilingual {
             request,
-            document,
             cached,
             cache_keys,
             cache,
@@ -233,7 +229,6 @@ impl AppState {
         let PendingTranslation {
             prepared,
             request,
-            document,
             cached,
             cache_keys,
             cache,
@@ -328,7 +323,6 @@ impl AppState {
                         origin.snapshot.revision,
                         &translated,
                         &output.document,
-                        segment_count,
                     ) {
                         state.present_bilingual(
                             BilingualFacts {
@@ -339,7 +333,7 @@ impl AppState {
                                 model_output: true,
                                 uncached_blocks,
                             },
-                            &document,
+                            &output.document,
                             &translated,
                         );
                     }
@@ -384,8 +378,7 @@ impl AppState {
             .bilingual
             .with_untracked(|view| view.as_ref().is_some_and(|view| view.awaiting))
         {
-            self.bilingual.set(None);
-            self.bilingual_scroll.reset();
+            self.clear_bilingual_surface();
         }
         self.notify_at(
             StatusSurface::Editor,

@@ -33,12 +33,11 @@ pub struct Anchor {
     pub height: f32,
 }
 
-/// The two panes' anchors, their current offsets, and the one-shot suppression
-/// that keeps a programmatic scroll from echoing back.
+/// The two panes' anchors and the one-shot suppression that keeps a
+/// programmatic scroll from echoing back.
 #[derive(Clone)]
 pub struct BilingualScroll {
     anchors: Rc<RefCell<[Vec<Anchor>; 2]>>,
-    offsets: Rc<RefCell<[f32; 2]>>,
     suppress: Rc<Cell<[bool; 2]>>,
     syncs: Rc<Cell<u64>>,
     feedback: Rc<Cell<u64>>,
@@ -48,7 +47,6 @@ impl Default for BilingualScroll {
     fn default() -> Self {
         Self {
             anchors: Rc::new(RefCell::new([Vec::new(), Vec::new()])),
-            offsets: Rc::new(RefCell::new([0.0; 2])),
             suppress: Rc::new(Cell::new([false; 2])),
             syncs: Rc::new(Cell::new(0)),
             feedback: Rc::new(Cell::new(0)),
@@ -59,7 +57,6 @@ impl Default for BilingualScroll {
 impl BilingualScroll {
     pub fn reset(&self) {
         self.anchors.borrow_mut().iter_mut().for_each(Vec::clear);
-        *self.offsets.borrow_mut() = [0.0; 2];
         self.suppress.set([false; 2]);
         self.syncs.set(0);
         self.feedback.set(0);
@@ -107,10 +104,8 @@ impl BilingualScroll {
             suppress[index] = false;
             self.suppress.set(suppress);
             self.feedback.set(self.feedback.get().saturating_add(1));
-            self.offsets.borrow_mut()[index] = offset.max(0.0);
             return None;
         }
-        self.offsets.borrow_mut()[index] = offset.max(0.0);
         let target_side = side.other();
         let anchors = self.anchors.borrow();
         let target = map_offset(

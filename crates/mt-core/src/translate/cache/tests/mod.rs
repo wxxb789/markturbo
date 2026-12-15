@@ -105,7 +105,3 @@ pub(super) fn file_redirect(link: &Path, target: &Path) -> bool {
         false
     }
 }
-
-pub(super) fn refusal_of(cache: &TranslationCache) -> Option<Refusal> {
-    cache.refusal()
-}

@@ -32,7 +32,7 @@ fn a_data_directory_inside_a_git_worktree_creates_no_database() {
     let repo = git_worktree();
     let data = repo.path().join("data");
     let cache = with_data_dir(&data, || TranslationCache::open(true));
-    assert_eq!(refusal_of(&cache), Some(Refusal::GitWorktree));
+    assert_eq!(cache.refusal(), Some(Refusal::GitWorktree));
     assert_eq!(cache.lookup(&[key(1)]), vec![None]);
     assert_eq!(cache.store(0, &[entry(key(1), "value")]), 0);
     assert!(!data.join(FILE).exists(), "a DB was created in the repo");
@@ -46,7 +46,7 @@ fn a_directory_redirect_into_a_git_worktree_is_refused() {
     let link = root.path().join("redirected-data");
     assert!(redirect(&link, repo.path()), "the host needs a redirect");
     let cache = cache(&link, 256 * 1024, true);
-    assert_eq!(refusal_of(&cache), Some(Refusal::GitWorktree));
+    assert_eq!(cache.refusal(), Some(Refusal::GitWorktree));
     assert_eq!(cache.store(0, &[entry(key(2), "value")]), 0);
     assert!(!repo.path().join(FILE).exists(), "the target was written");
     assert!(!repo.path().join(format!("{FILE}-wal")).exists());
@@ -67,7 +67,7 @@ fn a_file_redirect_at_the_database_or_a_sidecar_is_refused() {
     }
     let before = bytes(&target);
     let cache = cache(&data, 256 * 1024, true);
-    assert!(refusal_of(&cache).is_some(), "the redirect was accepted");
+    assert!(cache.refusal().is_some(), "the redirect was accepted");
     assert_eq!(cache.store(0, &[entry(key(3), "value")]), 0);
     assert_eq!(cache.lookup(&[key(3)]), vec![None]);
     assert!(!cache.clear(), "Clear followed the redirect");
@@ -92,7 +92,7 @@ fn a_hard_link_at_the_database_is_refused_without_deleting_it() {
     let before = bytes(&target);
 
     let cache = cache(&data, 256 * 1024, true);
-    assert_eq!(refusal_of(&cache), Some(Refusal::HardLink));
+    assert_eq!(cache.refusal(), Some(Refusal::HardLink));
     assert_eq!(cache.store(0, &[entry(key(4), "value")]), 0);
     assert_eq!(cache.lookup(&[key(4)]), vec![None]);
     assert!(!cache.clear(), "Clear deleted the hard-linked database");
@@ -145,7 +145,7 @@ fn a_file_redirect_at_a_sidecar_is_refused() {
         }
         let before = bytes(&target);
         let reopened = cache(&data, 256 * 1024, true);
-        assert!(refusal_of(&reopened).is_some(), "{suffix} was accepted");
+        assert!(reopened.refusal().is_some(), "{suffix} was accepted");
         assert_eq!(
             reopened.store(reopened.epoch(), &[entry(key(10), "late")]),
             0
