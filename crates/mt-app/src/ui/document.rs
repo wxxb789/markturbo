@@ -19,7 +19,7 @@ mod tests;
 
 use std::cell::Cell;
 
-use nsh_base::editor::{Editor, EditorScrollBeyond, editor};
+use nsh_base::editor::{Editor, EditorApi, EditorEvent, EditorScrollBeyond, editor};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -87,6 +87,7 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
     let punctuation_tab = tab.clone();
     let numbers_state = state.clone();
     let read_only_state = state.clone();
+    let scroll_state = state.clone();
     let editor_ref = component_ref::<Editor>();
     state.attach_source_editor(tab.id, editor_ref);
 
@@ -179,6 +180,16 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
                         .indent_guides(false)
                         .folding(false)
                         .scroll_beyond_last_line(EditorScrollBeyond::Screen)
+                        .on_scroll(move |event: &EditorEvent| {
+                            if !matches!(event, EditorEvent::Scroll(..)) {
+                                return;
+                            }
+                            let Some(api) = editor_ref.api::<EditorApi>() else {
+                                return;
+                            };
+                            scroll_state
+                                .sync_bilingual_editor_scroll(api.visible_range().start.line);
+                        })
                         .styles(styles)
                         .decorations(move || {
                             let mut decorations = punctuation.get();

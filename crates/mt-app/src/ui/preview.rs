@@ -220,7 +220,7 @@ fn rendered(state: AppState, language: Language) -> impl IntoElement {
 ///   (theme.json), the source's Martian Mono;
 /// * a task's box is a 12px square, radius 0 like every corner here, centred
 ///   on the body's first line.
-fn preview_parts() -> TextViewParts {
+pub(super) fn preview_parts() -> TextViewParts {
     let medium = |style: StyleRefinement| {
         style
             .font_family(tokens::FONT_MEDIUM)
@@ -262,7 +262,12 @@ fn preview_of(tab: &Tab, language: Language) -> Memo<String> {
     computed(move || preprocess_markdown(&text.get(), &path, language))
 }
 
-fn render_diagram(kind: &str, label: &str, source: &str, language: Language) -> AnyElement {
+pub(super) fn render_diagram(
+    kind: &str,
+    label: &str,
+    source: &str,
+    language: Language,
+) -> AnyElement {
     match renderer().render(kind, source) {
         RenderOutcome::Svg(markup) => svg(ImageSrc::svg_markup(&markup)).into_element(),
         RenderOutcome::Failed(_) => view()

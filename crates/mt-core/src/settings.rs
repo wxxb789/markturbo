@@ -291,6 +291,12 @@ pub struct SettingsData {
     /// Explicit consent to local, content-free usage counters. Never enables
     /// an upload; export remains a separate deliberate user action.
     pub usage_metrics_enabled: bool,
+    /// Keep translated blocks in the local content-addressed cache.
+    ///
+    /// On by default: it only avoids repeated model calls and stores plaintext
+    /// translations in the per-user data directory. Turning it off performs no
+    /// cache reads or writes and fences any backfill already in flight.
+    pub translation_cache_enabled: bool,
     /// Most-recently used paths shown by the welcome state.
     ///
     /// This must remain last so TOML writes all scalar fields before its array
@@ -322,6 +328,7 @@ impl Default for SettingsData {
             document_pane: DocumentPane::default(),
             sidebar_expanded: true,
             usage_metrics_enabled: false,
+            translation_cache_enabled: true,
             recent_targets: Vec::new(),
         }
     }

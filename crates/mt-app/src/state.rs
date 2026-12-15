@@ -55,8 +55,11 @@ use mt_core::{
     },
     settings::{Language, RecentTarget, RecentTargetKind, SettingsData, ThemePreference},
     translate::{
-        Scope, TRANSLATION_REQUEST_TIMEOUT, TranslationRequest,
-        provider::{PreparedTranslation, PreparedTranslationRequest, TranslationError},
+        TRANSLATION_REQUEST_TIMEOUT,
+        cache::TranslationCache,
+        provider::{
+            PreparedTranslation, PreparedTranslationRequest, TranslationError, TranslationIdentity,
+        },
     },
     usage::{ReviewDurationBucket, UsageAggregate, UsageEvent, UsageEventKind, UsageStore},
     workspace::{
@@ -75,6 +78,7 @@ use nsh_core::{
 use crate::{companion::Companion, ui::motion};
 
 mod artifacts;
+mod bilingual;
 mod context;
 mod copy;
 pub(crate) mod disk;
@@ -100,6 +104,10 @@ mod types;
 mod view;
 mod workspace;
 
+#[cfg(test)]
+pub(crate) use bilingual::set_translation_service_for_test;
+pub use bilingual::{BilingualBlockView, BilingualView};
+pub(crate) use bilingual::{BilingualFacts, BilingualScroll, BilingualSide};
 use editor_bridge::{EditorAnchor, SourceSelection};
 pub(crate) use guard_types::SaveAsOutcome;
 pub use guard_types::{GuardChoice, GuardKind, GuardRequest};
@@ -196,6 +204,15 @@ pub struct AppState {
     pub usage_inspection_open: Signal<bool>,
     pub recovery_records: Signal<Vec<RecoveredRecord>>,
     pub context_open: Signal<bool>,
+    /// The non-destructive bilingual reading surface; `None` when it is closed.
+    pub bilingual: Signal<Option<BilingualView>>,
+    pub(crate) bilingual_scroll: BilingualScroll,
+    /// Opened lazily so a launch that never translates creates no cache file.
+    translation_cache: Rc<RefCell<Option<TranslationCache>>>,
+    /// A deterministic translation service installed by a headless test.
+    #[cfg(test)]
+    pub(crate) translation_fake:
+        Rc<RefCell<Option<Arc<dyn mt_core::translate::TranslationService>>>>,
     pub context_resolved: Signal<Option<ResolvedContext>>,
     pub context_selected: Signal<Vec<usize>>,
     pub context_error: Signal<Option<SharedString>>,
@@ -236,6 +253,10 @@ pub struct AppState {
     /// Whether the mounted source editor holds the keyboard focus: background
     /// results must not steal it ([`ReviewView`] arrival).
     pub source_editor_focused: Signal<bool>,
+    /// The last source line the Split editor reported, for the headless scroll
+    /// probe only.
+    #[cfg(test)]
+    pub bilingual_editor_line: Signal<u32>,
     pub revision_questions: Signal<Vec<RevisionQuestionView>>,
     pub revision_hunks: Signal<Vec<RevisionHunkView>>,
     pub revision_status: Signal<Option<SharedString>>,
@@ -302,6 +323,16 @@ pub struct AppState {
     /// waits for the tab it was asked to focus, never the ref it replaced.
     document_view: Rc<Cell<Option<(u64, ElementRef)>>>,
     reading_view: Rc<Cell<Option<(u64, ElementRef)>>>,
+    /// The translated pane mounted in the bilingual surface, so the editor's
+    /// scroll can drive it in Split without a second scroll bridge.
+    pub(crate) bilingual_right_view: Rc<Cell<Option<ElementRef>>>,
+    /// One editor scroll report came from the app's own Split alignment.
+    pub(crate) bilingual_editor_echo: Rc<Cell<bool>>,
+    /// The translated pane's last reported offset and where a Split
+    /// alignment is taking it, so its animated echoes cannot drive the
+    /// editor back.
+    pub(crate) bilingual_right_offset: Rc<Cell<f32>>,
+    pub(crate) bilingual_right_target: Rc<Cell<Option<f32>>>,
     /// The active tab awaiting keyboard focus, even if its view mounts
     /// after the frame retries finish.
     pending_editor_focus: Rc<Cell<Option<u64>>>,
@@ -444,6 +475,11 @@ impl AppState {
             usage_inspection_open: signal(false),
             recovery_records: signal(records),
             context_open: signal(false),
+            bilingual: signal(None),
+            bilingual_scroll: BilingualScroll::default(),
+            translation_cache: Rc::new(RefCell::new(None)),
+            #[cfg(test)]
+            translation_fake: Rc::new(RefCell::new(None)),
             context_resolved: signal(None),
             context_selected: signal(Vec::new()),
             context_error: signal(None),
@@ -469,6 +505,8 @@ impl AppState {
             review_unavailable: signal(None),
             translation_request: RequestSlot::new(),
             source_editor_focused: signal(false),
+            #[cfg(test)]
+            bilingual_editor_line: signal(0),
             revision_questions: signal(Vec::new()),
             revision_hunks: signal(Vec::new()),
             revision_status: signal(None),
@@ -487,6 +525,10 @@ impl AppState {
             source_editor: Rc::new(Cell::new(None)),
             document_view: Rc::new(Cell::new(None)),
             reading_view: Rc::new(Cell::new(None)),
+            bilingual_right_view: Rc::new(Cell::new(None)),
+            bilingual_editor_echo: Rc::new(Cell::new(false)),
+            bilingual_right_offset: Rc::new(Cell::new(0.0)),
+            bilingual_right_target: Rc::new(Cell::new(None)),
             pending_editor_focus: Rc::new(Cell::new(None)),
             review_binding: Rc::new(RefCell::new(None)),
             tab_sessions: Rc::new(RefCell::new(HashMap::new())),
@@ -549,6 +591,7 @@ impl AppState {
         if changed {
             self.clear_pending_editor_focus();
             self.reset_context();
+            self.abandon_bilingual_for(id);
         }
         if changed && let Some(previous) = previous {
             // A tab still open keeps its session; one that is gone already

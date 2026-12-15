@@ -24,6 +24,7 @@ use crate::model::{
     ModelRequestDisclosure, OutboundScope, Provider, RequestAuthorization,
 };
 use crate::settings::SettingsData;
+use crate::translate::cache::CacheIdentity;
 use crate::translate::{
     TRANSLATION_REQUEST_TIMEOUT, Translation, TranslationRequest, TranslationScopeKind,
     TranslationService,
@@ -44,6 +45,16 @@ pub const TRANSLATION_MAX_DECODED_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub struct PreparedTranslation {
     config: ModelConfig,
     credential: ResolvedCredential,
+}
+
+/// The non-secret half of a Translation binding: provider, endpoint and model.
+///
+/// A local cache lookup needs this identity and nothing from the credential
+/// store, so a fully cached bilingual pass resolves no credential at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranslationIdentity {
+    config: ModelConfig,
+    environment_allowed: bool,
 }
 
 /// One immutable Translation payload coupled to the disclosure shown for it.
@@ -81,13 +92,17 @@ impl PreparedTranslation {
     ) -> Result<Self, TranslationError> {
         let configured = settings.model_provider.trim();
         if !configured.is_empty() {
-            let provider = Provider::from_key(configured)
-                .ok_or(TranslationError::UnsupportedConfiguredProvider)?;
-            return Self::for_provider(settings, vault, provider, &mut environment);
+            let identity =
+                TranslationIdentity::from_settings_using_environment(settings, &mut environment)?
+                    .ok_or(TranslationError::UnsupportedConfiguredProvider)?;
+            return Self::from_identity_using_environment(identity, vault, environment);
         }
 
         for provider in Provider::ALL {
-            match Self::for_provider(settings, vault, provider, &mut environment) {
+            let identity = TranslationIdentity::for_provider(settings, provider, &mut environment);
+            match identity.and_then(|identity| {
+                Self::from_identity_using_environment(identity, vault, &mut environment)
+            }) {
                 Ok(prepared) => return Ok(prepared),
                 Err(TranslationError::MissingCredential { .. }) => {}
                 Err(error) => return Err(error),
@@ -96,35 +111,34 @@ impl PreparedTranslation {
         Err(TranslationError::NoAvailableCredential)
     }
 
-    fn for_provider(
-        settings: &SettingsData,
+    /// Resolve the credential for an identity fixed before any cache or
+    /// consent work.
+    pub fn from_identity(
+        identity: TranslationIdentity,
         vault: &CredentialVault,
-        provider: Provider,
-        environment: &mut impl FnMut(&str) -> Option<String>,
     ) -> Result<Self, TranslationError> {
-        // Endpoint validation must precede any credential lookup or socket.
-        let configured_model = settings.model_name.trim();
-        let model = if configured_model.is_empty() {
-            environment("MARKTURBO_MODEL")
-                .filter(|value| !value.trim().is_empty())
-                .or_else(|| {
-                    environment("MARKTURBO_TRANSLATE_MODEL")
-                        .filter(|value| !value.trim().is_empty())
-                })
-        } else {
-            Some(configured_model.to_owned())
-        };
-        let config = ModelConfig::new(provider, model.as_deref(), Some(&settings.model_base_url))
-            .map_err(|reason| TranslationError::InvalidEndpoint { provider, reason })?;
+        Self::from_identity_using_environment(identity, vault, |name| std::env::var(name).ok())
+    }
+
+    fn from_identity_using_environment(
+        identity: TranslationIdentity,
+        vault: &CredentialVault,
+        mut environment: impl FnMut(&str) -> Option<String>,
+    ) -> Result<Self, TranslationError> {
+        let config = identity.config;
+        let provider = config.provider();
         let endpoint = config.endpoint();
         let target = endpoint.credential_target();
-        let environment_allowed = endpoint.is_vendor_default()
-            || settings.model_environment_key_identity == target.as_str();
-        let environment_value = environment_allowed
+        let environment_value = identity
+            .environment_allowed
             .then(|| environment(provider.credential_environment_variable()))
             .flatten();
         let credential = vault
-            .resolve(target.as_str(), environment_value, environment_allowed)
+            .resolve(
+                target.as_str(),
+                environment_value,
+                identity.environment_allowed,
+            )
             .map_err(|reason| TranslationError::CredentialAccess {
                 provider,
                 endpoint: endpoint.clone(),
@@ -133,7 +147,7 @@ impl PreparedTranslation {
             .ok_or_else(|| TranslationError::MissingCredential {
                 provider,
                 endpoint: endpoint.clone(),
-                environment_allowed,
+                environment_allowed: identity.environment_allowed,
             })?;
 
         Ok(Self { config, credential })
@@ -155,6 +169,15 @@ impl PreparedTranslation {
         self.credential.source()
     }
 
+    /// Bind an outbound payload that was already segmented by the caller.
+    pub fn bind_inputs(
+        self,
+        inputs: Vec<String>,
+        scope_kind: TranslationScopeKind,
+    ) -> PreparedTranslationRequest {
+        self.bind_request(TranslationRequest::from_inputs(inputs, scope_kind))
+    }
+
     pub fn bind_request(self, request: TranslationRequest) -> PreparedTranslationRequest {
         let byte_size = request.input_bytes() as u64;
         let scope = match request.scope_kind() {
@@ -170,7 +193,7 @@ impl PreparedTranslation {
         }
     }
 
-    /// Bind the displayed scope to this prepared Translation endpoint.
+    /// The displayed scope bound to this prepared Translation endpoint.
     fn disclosure(&self, scope: OutboundScope) -> ModelRequestDisclosure {
         ModelRequestDisclosure::new(
             ModelOperation::Translation,
@@ -194,7 +217,6 @@ impl PreparedTranslation {
             })
     }
 
-    /// Build the transport after the caller has obtained outbound consent.
     fn into_service(
         self,
         disclosure: &ModelRequestDisclosure,
@@ -258,7 +280,88 @@ impl PreparedTranslation {
     }
 }
 
+impl TranslationIdentity {
+    /// The configured identity, or `None` when the provider is left to
+    /// discovery: a cache key must never guess which endpoint a credential
+    /// will select.
+    pub fn from_settings(settings: &SettingsData) -> Result<Option<Self>, TranslationError> {
+        Self::from_settings_using_environment(settings, |name| std::env::var(name).ok())
+    }
+
+    fn from_settings_using_environment(
+        settings: &SettingsData,
+        environment: impl FnMut(&str) -> Option<String>,
+    ) -> Result<Option<Self>, TranslationError> {
+        let configured = settings.model_provider.trim();
+        if configured.is_empty() {
+            return Ok(None);
+        }
+        let provider = Provider::from_key(configured)
+            .ok_or(TranslationError::UnsupportedConfiguredProvider)?;
+        Self::for_provider(settings, provider, environment).map(Some)
+    }
+
+    fn for_provider(
+        settings: &SettingsData,
+        provider: Provider,
+        mut environment: impl FnMut(&str) -> Option<String>,
+    ) -> Result<Self, TranslationError> {
+        // Endpoint validation must precede any credential lookup or socket.
+        let configured_model = settings.model_name.trim();
+        let model = if configured_model.is_empty() {
+            environment("MARKTURBO_MODEL")
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| {
+                    environment("MARKTURBO_TRANSLATE_MODEL")
+                        .filter(|value| !value.trim().is_empty())
+                })
+        } else {
+            Some(configured_model.to_owned())
+        };
+        let config = ModelConfig::new(provider, model.as_deref(), Some(&settings.model_base_url))
+            .map_err(|reason| TranslationError::InvalidEndpoint { provider, reason })?;
+        let endpoint = config.endpoint();
+        let target = endpoint.credential_target();
+        let environment_allowed = endpoint.is_vendor_default()
+            || settings.model_environment_key_identity == target.as_str();
+        Ok(Self {
+            config,
+            environment_allowed,
+        })
+    }
+
+    pub fn model_config(&self) -> &ModelConfig {
+        &self.config
+    }
+
+    pub const fn provider(&self) -> Provider {
+        self.config.provider()
+    }
+
+    pub fn endpoint(&self) -> &EndpointIdentity {
+        self.config.endpoint()
+    }
+
+    /// The content address of one block's translation for this identity.
+    pub fn cache_identity(&self, target_language: &str) -> CacheIdentity {
+        CacheIdentity::new(&self.config, target_language)
+    }
+}
+
 impl PreparedTranslationRequest {
+    /// Build the transport after the caller has obtained outbound consent.
+    ///
+    /// Bilingual translation owns its own reassembly, so it consumes only the
+    /// authorized service and never the request payload bound for consent.
+    pub fn authorize_service(
+        self,
+        authorization: RequestAuthorization,
+    ) -> Result<Arc<dyn TranslationService>, TranslationError> {
+        let disclosure = self.disclosure;
+        let prepared = self.prepared;
+        prepared.into_service(&disclosure, authorization)
+    }
+
     pub const fn provider(&self) -> Provider {
         self.prepared.provider()
     }

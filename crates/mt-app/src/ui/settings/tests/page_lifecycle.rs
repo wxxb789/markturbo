@@ -178,7 +178,7 @@ fn the_page_follows_the_endpoint_and_manages_the_keys() {
     app.type_text("id:settings-target-language", "ja")
         .expect("type a target language");
     app.wait_for("text:ja").expect("the target language landed");
-    app.press("text:On").expect("enable the local counters");
+    app.press("id:usage-on").expect("enable the local counters");
     app.wait_for("text:Usage-counter preference saved.")
         .expect("the counters were saved");
     assert_eq!(

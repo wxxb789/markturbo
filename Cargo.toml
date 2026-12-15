@@ -56,6 +56,11 @@ rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# The local translation block cache. `bundled` compiles SQLite from the crate
+# so no system library, package manager or PATH entry is assumed, and WAL mode
+# keeps the 64 MiB footprint budgetable. One file in the per-user app-data
+# directory; it never stores paths or credentials.
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde_yaml = "0.9"
 # The settings format. TOML rather than JSON because a settings file is meant to
 # be hand-edited: it takes comments, which JSON cannot, and it does not punish a

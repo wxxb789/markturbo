@@ -465,6 +465,7 @@ impl AppState {
         // app-wide Review and Revision slots for the remaining tabs.
         self.cancel_review_owned_by(id);
         self.cancel_revision_owned_by(id);
+        self.close_bilingual_for_tab(id);
         self.remove_tab_session(id);
         let closed = self.tab(id);
         if let Some(tab) = &closed {

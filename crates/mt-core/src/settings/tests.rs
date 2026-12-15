@@ -419,6 +419,7 @@ fn save_then_load_preserves_every_field() {
         document_pane: DocumentPane::Split,
         sidebar_expanded: false,
         usage_metrics_enabled: true,
+        translation_cache_enabled: false,
         recent_targets: vec![RecentTarget::new(
             PathBuf::from("C:/work/notes.md"),
             RecentTargetKind::File,

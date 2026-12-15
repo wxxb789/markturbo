@@ -7,6 +7,8 @@
 //! reassembles by span. The provider never sees the document as one string;
 //! its preparation and transport live in [`provider`].
 
+pub mod bilingual;
+pub mod cache;
 pub mod provider;
 
 use std::ops::Range;
@@ -104,9 +106,7 @@ impl TranslationRequest {
         let input_indices = segments
             .iter()
             .enumerate()
-            .filter(|(_, segment)| {
-                segment.translatable && segment.text.chars().any(char::is_alphanumeric)
-            })
+            .filter(|(_, segment)| segment_is_input(segment))
             .map(|(ix, _)| ix)
             .collect::<Vec<_>>();
         let inputs = input_indices
@@ -120,6 +120,22 @@ impl TranslationRequest {
             scope_kind,
             segments,
             input_indices,
+            inputs,
+        }
+    }
+
+    /// Freeze a request whose outbound payload is already segmented elsewhere.
+    ///
+    /// Bilingual translation builds its inputs from per-block segments and
+    /// reassembles the document itself, so it needs the consent-bound
+    /// disclosure without a second segmentation pass.
+    pub fn from_inputs(inputs: Vec<String>, scope_kind: TranslationScopeKind) -> Self {
+        Self {
+            source: String::new(),
+            range: 0..0,
+            scope_kind,
+            segments: Vec::new(),
+            input_indices: Vec::new(),
             inputs,
         }
     }
@@ -168,19 +184,7 @@ impl TranslationRequest {
                 self.inputs.len()
             );
             for (&ix, out) in self.input_indices.iter().zip(outputs) {
-                // Preserve the segment's leading/trailing whitespace: it
-                // carries Markdown structure that the provider never owns.
-                let original = &self.segments[ix].text;
-                let lead: String = original.chars().take_while(|c| c.is_whitespace()).collect();
-                let trail: String = original
-                    .chars()
-                    .rev()
-                    .take_while(|c| c.is_whitespace())
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                self.segments[ix].text = format!("{lead}{}{trail}", out.trim());
+                self.segments[ix].text = preserve_whitespace(&self.segments[ix].text, &out);
             }
         }
 
@@ -230,7 +234,11 @@ pub fn segment(doc: &Document, scope: &Scope) -> Vec<Segment> {
     segment_range(doc, range)
 }
 
-fn segment_range(doc: &Document, range: Range<usize>) -> Vec<Segment> {
+/// Split an arbitrary document range into translatable and verbatim segments.
+///
+/// The returned segments tile `range` exactly; concatenating their `text` in
+/// order reproduces the source slice byte-for-byte.
+pub fn segment_range(doc: &Document, range: Range<usize>) -> Vec<Segment> {
     let source = doc.source();
     let mut segments = Vec::new();
 
@@ -258,6 +266,30 @@ fn segment_range(doc: &Document, range: Range<usize>) -> Vec<Segment> {
 
     segments.retain(|s| !s.text.is_empty());
     segments
+}
+
+/// Whether a segment is a translation input: prose that carries at least one
+/// alphanumeric character.
+///
+/// The same rule decides what enters [`TranslationRequest`] and what a
+/// bilingual block counts as its outbound payload.
+pub fn segment_is_input(segment: &Segment) -> bool {
+    segment.translatable && segment.text.chars().any(char::is_alphanumeric)
+}
+
+/// Preserve a segment's leading and trailing whitespace around `translated`:
+/// whitespace carries Markdown structure that the provider never owns.
+pub(crate) fn preserve_whitespace(original: &str, translated: &str) -> String {
+    let trimmed_start = original.trim_start();
+    let lead = &original[..original.len() - trimmed_start.len()];
+    let trimmed_end = original.trim_end();
+    let trail = &original[trimmed_end.len()..];
+    let trimmed = translated.trim();
+    let mut out = String::with_capacity(lead.len() + trimmed.len() + trail.len());
+    out.push_str(lead);
+    out.push_str(trimmed);
+    out.push_str(trail);
+    out
 }
 
 /// Split one block. Whole-block verbatim for code/math/diagrams/MDX/HTML;

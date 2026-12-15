@@ -51,6 +51,7 @@ fn configure_endpoint(state: &AppState) {
     });
 }
 
+mod bilingual;
 mod copy;
 mod focus;
 mod guard;

@@ -25,6 +25,8 @@ pub enum OutboundOrigin {
     ReviewContext,
     /// The clarification answers a Revision request carries.
     Answers,
+    /// One uncached top-level translation block.
+    TranslationBlock,
 }
 
 /// One item of a consent's outbound manifest: what leaves the device, why, and
@@ -173,21 +175,25 @@ impl ManifestSources<'_> {
         self.with_revision_transport_items(items, &disclosure)
     }
 
-    /// What one bound Translation discloses: the document it reads.
-    pub(crate) fn translation_manifest(
+    /// What one bound bilingual Translation discloses: one row per uncached
+    /// top-level block, with that block's exact prose bytes.
+    pub(crate) fn bilingual_translation_manifest(
         &self,
         bound: &PreparedTranslationRequest,
-        path: &Path,
+        blocks: &[(usize, u64)],
     ) -> OutboundConsent {
         let disclosure = bound.disclosure().clone();
         OutboundConsent {
-            items: vec![OutboundItem {
-                origin: OutboundOrigin::Document,
-                path: Some(self.display_path(path)),
-                reason: None,
-                bytes: disclosure.scope().primary_content_byte_size(),
-                content_leaves: true,
-            }],
+            items: blocks
+                .iter()
+                .map(|(_, bytes)| OutboundItem {
+                    origin: OutboundOrigin::TranslationBlock,
+                    path: None,
+                    reason: None,
+                    bytes: *bytes,
+                    content_leaves: true,
+                })
+                .collect(),
             stays: Vec::new(),
             disclosure,
         }

@@ -36,6 +36,7 @@ pub enum ClosedLayer {
     ReviewWait,
     RevisionRun,
     TranslationWait,
+    Bilingual,
     Compare,
     Context,
     Review,
@@ -44,7 +45,7 @@ pub enum ClosedLayer {
 /// The layers, top first. Every Escape binding calls
 /// [`AppState::escape_top_layer`], so which layer closes never depends on
 /// which binding the keymap offered the key to.
-const LAYERS: [Layer; 15] = [
+const LAYERS: [Layer; 16] = [
     Layer {
         up: |state| state.title_menu_is_open(),
         escape: |state| {
@@ -144,6 +145,14 @@ const LAYERS: [Layer; 15] = [
                 .then_some(ClosedLayer::TranslationWait)
         },
         focus: LayerFocus::Own,
+    },
+    Layer {
+        up: |state| state.bilingual_open(),
+        escape: |state| {
+            state.close_bilingual();
+            Some(ClosedLayer::Bilingual)
+        },
+        focus: LayerFocus::Editor,
     },
     Layer {
         up: |state| state.compare_is_open(),

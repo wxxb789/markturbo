@@ -1,5 +1,6 @@
 use super::*;
 use crate::state::manifest::ManifestSources;
+use mt_core::translate::{Scope, TranslationRequest};
 
 /// A bound document Review over `text`, as the prepare path builds it.
 fn document_request(state: &AppState, path: &Path, text: &str) -> PreparedDocumentReviewRequest {
@@ -128,9 +129,9 @@ fn ManifestProbe() -> impl IntoElement {
         &Scope::Document,
     );
     let translation = translation.bind_request(request);
-    let translation_manifest = sources.translation_manifest(&translation, &path);
+    let translation_manifest = sources.bilingual_translation_manifest(&translation, &[(0, 42)]);
     out.push(translation_manifest.items.first().is_some_and(|item| {
-        item.origin == OutboundOrigin::Document && item.path.as_deref() == Some("plan.md")
+        item.origin == OutboundOrigin::TranslationBlock && item.bytes == 42 && item.path.is_none()
     }));
     out.push(translation_manifest.stays.is_empty());
 
