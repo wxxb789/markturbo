@@ -160,19 +160,14 @@ pub(super) fn bind_editor_history(state: &AppState) {
                 undo_state.undo_active();
             }
         });
-        let redo_state = state.clone();
-        on_key_with("shift+mod+z", editor_history_key(), move |_| {
-            if !redo_state.consent_open() && !redo_state.settings_open.get_untracked() {
-                redo_state.redo_active();
-            }
-        });
-        let alternative_state = state.clone();
-        on_key_with("mod+y", editor_history_key(), move |_| {
-            if !alternative_state.consent_open() && !alternative_state.settings_open.get_untracked()
-            {
-                alternative_state.redo_active();
-            }
-        });
+        for key in ["shift+mod+z", "mod+y"] {
+            let redo_state = state.clone();
+            on_key_with(key, editor_history_key(), move |_| {
+                if !redo_state.consent_open() && !redo_state.settings_open.get_untracked() {
+                    redo_state.redo_active();
+                }
+            });
+        }
     });
 }
 
@@ -181,7 +176,7 @@ pub(super) fn bind_editor_history(state: &AppState) {
 fn editor_history_key() -> KeyOptions {
     KeyOptions {
         when: When::Always,
-        over_focused: OverFocused::Always.into(),
+        over_focused: OverFocused::Always,
         ..KeyOptions::default()
     }
 }

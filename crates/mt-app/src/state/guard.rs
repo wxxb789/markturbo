@@ -601,8 +601,8 @@ impl AppState {
     }
 
     pub(crate) fn write_model_text(&self, tab: &Tab, text: String) {
-        let before = tab.text.get_untracked().to_string();
-        if before != text {
+        let before = tab.text.get_untracked();
+        if before.as_str() != text.as_str() {
             self.record_edit(tab.id, &before, &text);
         }
         tab.text.set(SharedString::from(text));

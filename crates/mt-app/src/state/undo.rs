@@ -55,7 +55,7 @@ impl AppState {
         let Some(tab) = self.active_tab() else {
             return false;
         };
-        let current = tab.text.get_untracked().to_string();
+        let current = tab.text.get_untracked();
         let (edit, clean) = self.update_tab_session(tab.id, |session| {
             let mut history = session.undo.borrow_mut();
             let edit = if undo {
@@ -68,16 +68,14 @@ impl AppState {
         let Some(edit) = edit else {
             return false;
         };
-        // The editor takes the value as an edit; the dirty flag follows the
-        // save mark, so undoing back to the saved text clears it and undoing
-        // past the save keeps it up.
+        let next_text = SharedString::from(edit.text);
         batch(|| {
-            tab.text.set(SharedString::from(edit.text.clone()));
+            tab.text.set(next_text.clone());
             tab.dirty.set(!clean);
         });
         tab.revision.update(|revision| *revision += 1);
         self.note_edit(tab.id);
-        self.restore_caret_after_undo(&tab, &edit.text, edit.caret);
+        self.restore_caret_after_undo(&tab, &next_text, edit.caret);
         true
     }
 
@@ -102,14 +100,14 @@ impl AppState {
             let Some(api) = editor.api::<EditorApi>() else {
                 return;
             };
-            api.set_selections(vec![EditorSelection::new(position, position)]);
+            api.set_selections(vec![EditorSelection::caret(position)]);
         });
     }
 }
 
 /// Where byte `offset` of `text` sits as an editor line and UTF-16 column.
 fn position_at_byte(text: &str, offset: usize) -> EditorPosition {
-    let offset = offset.min(text.len());
+    let offset = text.floor_char_boundary(offset.min(text.len()));
     let before = &text[..offset];
     let line = before.matches('\n').count() as u32;
     let line_start = before.rfind('\n').map_or(0, |at| at + 1);

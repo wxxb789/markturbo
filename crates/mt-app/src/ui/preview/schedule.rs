@@ -60,8 +60,8 @@ fn schedule(state: &AppState, tab: &Tab, text: SharedString, language: Language)
         tab.preview_generation.supersede();
         return;
     }
-    let ticket = tab.preview_generation.begin();
     cancel(tab);
+    let ticket = tab.preview_generation.begin();
     let state = state.clone();
     let timer_tab = tab.clone();
     let timer = set_timeout(

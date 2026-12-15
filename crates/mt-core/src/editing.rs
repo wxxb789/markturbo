@@ -1,24 +1,10 @@
 //! One document's undo and redo history, as data.
 //!
 //! The native editor keeps an undo stack of its own inside its mounted
-//! component, and that stack goes away whenever the component is replaced.
-//! A tab that an app keeps open across switches therefore needs its own
-//! history: a bounded list of the single-span edits that were made to the
-//! tab's text, applied to the text by [`EditHistory::undo`] and
-//! [`EditHistory::redo`].
-//!
-//! Steps are diffs, not snapshots: a step is one replaced span — the bytes
-//! that left and the bytes that arrived — so a small edit to a large
-//! document costs a small entry. Runs of one-character insertions at one
-//! caret coalesce, so a typed word takes one undo. The list is bounded both
-//! by step count and by stored bytes, and the oldest steps are dropped first;
-//! the newest edit is always kept.
-//!
-//! A clean mark names the history position a save left the file at, so
-//! undoing back to it clears the dirty mark and undoing past it into
-//! pre-save history keeps the buffer distinct from disk. [`EditHistory::reset`]
-//! clears the whole list when a tab adopts a disk version, so an undo can
-//! never resurrect bytes a reload replaced.
+//! component, which is lost when the component is replaced on a tab switch.
+//! [`EditHistory`] stores bounded single-span diffs with typing coalescing,
+//! a clean-save mark, and reload reset so per-tab undo/redo survives
+//! remounts.
 
 use std::collections::VecDeque;
 
@@ -26,7 +12,7 @@ use std::collections::VecDeque;
 pub const DEFAULT_MAX_STEPS: usize = 200;
 /// The bytes a fresh history stores; older steps are dropped first.
 pub const DEFAULT_MAX_BYTES: usize = 4 * 1024 * 1024;
-/// How many characters one coalesced typing run keeps in one step.
+/// Maximum bytes one coalesced typing run keeps in one step.
 const COALESCE_LIMIT: usize = 80;
 
 /// One replaced span of a document: `removed` left at `start`, `inserted`
@@ -91,35 +77,33 @@ impl EditHistory {
         }
     }
 
-    /// Note the edit that turned `before` into `after`. An identical text and
-    /// an edit whose only change is a coalesced continuation record nothing.
+    /// Record the edit that turned `before` into `after`; returns `false`
+    /// when the texts are identical.
     pub fn record(&mut self, before: &str, after: &str) -> bool {
         if before == after {
             return false;
         }
         self.redo.clear();
-        let (start, removed, inserted) = EditSpan::between(before, after);
-        let step = Step {
-            serial: 0,
-            start,
-            removed,
-            inserted,
-        };
-        if self.coalesce(&step) {
+        let (start, removed, inserted) = diff_span(before, after);
+        if self.coalesce(start, removed, inserted) {
             return true;
         }
         let serial = self.next_serial + 1;
         self.next_serial = serial;
+        let step = Step {
+            serial,
+            start,
+            removed: removed.to_owned(),
+            inserted: inserted.to_owned(),
+        };
         self.bytes += step.stored_bytes();
-        self.steps.push_back(Step { serial, ..step });
+        self.steps.push_back(step);
         self.evict();
         true
     }
 
-    /// Whether a typed character continues the newest step: a one-character
-    /// insertion right where that step's insertion ends.
-    fn coalesce(&mut self, step: &Step) -> bool {
-        if !step.removed.is_empty() || step.inserted.is_empty() {
+    fn coalesce(&mut self, start: usize, removed: &str, inserted: &str) -> bool {
+        if !removed.is_empty() || inserted.is_empty() {
             return false;
         }
         let Some(last) = self.steps.back_mut() else {
@@ -130,21 +114,20 @@ impl EditHistory {
         // keystroke, and undo could no longer land on the clean state.
         if self.clean == Some(last.serial)
             || !last.removed.is_empty()
-            || last.start + last.inserted.len() != step.start
-            || last.inserted.len() + step.inserted.len() > COALESCE_LIMIT
-            || step.inserted.contains('\n')
-            || step.inserted.chars().count() != 1
+            || last.start + last.inserted.len() != start
+            || last.inserted.len() + inserted.len() > COALESCE_LIMIT
+            || inserted == "\n"
+            || inserted.chars().count() != 1
             || last.inserted.ends_with('\n')
         {
             return false;
         }
-        last.inserted.push_str(&step.inserted);
-        self.bytes += step.inserted.len();
+        last.inserted.push_str(inserted);
+        self.bytes += inserted.len();
+        self.evict();
         true
     }
 
-    /// Drop the oldest steps while both limits allow it; the newest step is
-    /// never dropped.
     fn evict(&mut self) {
         while self.steps.len() > 1
             && (self.steps.len() > self.max_steps || self.bytes > self.max_bytes)
@@ -157,8 +140,6 @@ impl EditHistory {
         }
     }
 
-    /// The position the buffer is at: the newest applied step's serial, or
-    /// the state the oldest kept step started from.
     fn position_serial(&self) -> u64 {
         self.steps
             .back()
@@ -235,14 +216,12 @@ impl EditHistory {
         Some(HistoryEdit { text, caret })
     }
 
-    /// `current` with `expected` at `start` swapped for `replacement`; `None`
-    /// when the bytes there are not `expected`.
     fn replace(current: &str, start: usize, expected: &str, replacement: &str) -> Option<String> {
         let end = start.checked_add(expected.len())?;
         if current.get(start..end)? != expected {
             return None;
         }
-        let mut text = String::with_capacity(current.len() + replacement.len());
+        let mut text = String::with_capacity(current.len() - expected.len() + replacement.len());
         text.push_str(&current[..start]);
         text.push_str(replacement);
         text.push_str(&current[end..]);
@@ -258,50 +237,31 @@ pub struct HistoryEdit {
     pub caret: usize,
 }
 
-/// The one span an edit replaced: `old[start..old_end]` became
-/// `new[start..new_end]`, the bytes around it common to both.
-struct EditSpan;
-
-impl EditSpan {
-    /// The narrowest span explaining `old` → `new`: the longest common
-    /// prefix, then the longest common suffix of what is left, both on
-    /// character boundaries.
-    fn between(old: &str, new: &str) -> (usize, String, String) {
-        let mut start = old
-            .bytes()
-            .zip(new.bytes())
-            .take_while(|(left, right)| left == right)
-            .count();
-        while !old.is_char_boundary(start) {
-            start -= 1;
-        }
-        let limit = old.len().min(new.len()) - start;
-        let mut suffix = old
-            .bytes()
-            .rev()
-            .zip(new.bytes().rev())
-            .take(limit)
-            .take_while(|(left, right)| left == right)
-            .count();
-        while old
-            .len()
-            .checked_sub(suffix)
-            .is_some_and(|at| !old.is_char_boundary(at))
-            || new
-                .len()
-                .checked_sub(suffix)
-                .is_some_and(|at| !new.is_char_boundary(at))
-        {
-            suffix -= 1;
-        }
-        let old_end = old.len() - suffix;
-        let new_end = new.len() - suffix;
-        (
-            start,
-            old[start..old_end].to_owned(),
-            new[start..new_end].to_owned(),
-        )
+/// Narrowest single replaced span explaining `old` -> `new` on UTF-8 char
+/// boundaries: `(start, removed, inserted)`.
+fn diff_span<'a>(old: &'a str, new: &'a str) -> (usize, &'a str, &'a str) {
+    let mut start = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(left, right)| left == right)
+        .count();
+    while !old.is_char_boundary(start) {
+        start -= 1;
     }
+    let limit = old.len().min(new.len()) - start;
+    let mut suffix = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(limit)
+        .take_while(|(left, right)| left == right)
+        .count();
+    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
+        suffix -= 1;
+    }
+    let old_end = old.len() - suffix;
+    let new_end = new.len() - suffix;
+    (start, &old[start..old_end], &new[start..new_end])
 }
 
 #[cfg(test)]
@@ -478,12 +438,26 @@ mod tests {
     fn multi_character_edits_record_one_span_each() {
         let mut history = EditHistory::new();
         history.record("alpha beta\n", "alpha BETA!\n");
-        let one = format!("alpha BETA!\ngamma");
-        history.record("alpha BETA!\n", &one);
+        let one = "alpha BETA!\ngamma";
+        history.record("alpha BETA!\n", one);
         assert_eq!(history.undo_len(), 2);
-        let back = history.undo(&one).expect("undo the insertion").text;
+        let back = history.undo(one).expect("undo the insertion").text;
         assert_eq!(back, "alpha BETA!\n");
         let back = history.undo(&back).expect("undo the replacement").text;
         assert_eq!(back, "alpha beta\n");
+    }
+
+    #[test]
+    fn coalesced_growth_evicts_older_steps_past_the_byte_limit() {
+        let mut history = EditHistory::with_limits(10, 6);
+        history.record("", "aa");
+        history.record("aa", "aabb");
+        let text = typed(&mut history, "aabb", &["c", "d", "e"]);
+        assert_eq!(text, "aabbcde");
+        assert_eq!(
+            history.undo_len(),
+            1,
+            "coalesced growth past max_bytes evicts older steps"
+        );
     }
 }

@@ -222,10 +222,10 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
                         })
                         .on_change(move |value: &SharedString| {
                             // nsh reports the bound value once on mount.
-                            if edit_tab.text.get().as_str() == value.as_str() {
+                            let before = edit_tab.text.get_untracked();
+                            if before.as_str() == value.as_str() {
                                 return;
                             }
-                            let before = edit_tab.text.get_untracked();
                             change_state.record_edit(edit_tab.id, &before, value);
                             glide.stop();
                             edit_tab.text.set(value.clone());

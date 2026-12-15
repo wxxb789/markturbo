@@ -53,7 +53,6 @@ fn EditingProbe() -> impl IntoElement {
     state.open_file(fixture.alpha.clone());
     state.open_file(fixture.bravo.clone());
     let fixture = std::rc::Rc::new(fixture);
-    let hold = fixture.clone();
     let alpha = fixture.clone();
     let bravo = fixture.clone();
     let large = fixture.clone();
@@ -117,10 +116,6 @@ fn EditingProbe() -> impl IntoElement {
         .child(
             view()
                 .flex_row()
-                .child(control("probe-hold", &state, move |_| {
-                    let _ =
-                        std::fs::metadata(hold.directory.path()).expect("the fixture stays alive");
-                }))
                 .child(control("probe-tab-alpha", &state, {
                     let alpha = alpha.clone();
                     move |state| {
@@ -178,8 +173,7 @@ fn EditingProbe() -> impl IntoElement {
                     };
                     let landed = crate::ui::preview::commit_preview_for_test(&tab, ticket, "<old");
                     stale.set(SharedString::from(format!("stale {landed}")));
-                }))
-                .child(control("probe-keep", &state, |_| {})),
+                })),
         )
         .child({
             let presence = notices::StatusPresence::new(state.clone());
@@ -188,8 +182,16 @@ fn EditingProbe() -> impl IntoElement {
 }
 
 fn editing_app() -> Headless {
-    let mut config =
-        EngineConfig::new(nsh_testing::windowed_root::<EditingProbe>().tokens(tokens::theme()));
+    let mut app = start_editing_probe::<EditingProbe>();
+    press(&mut app, "probe-tab-alpha");
+    app
+}
+
+fn start_editing_probe<C: Component>() -> Headless
+where
+    C::Props: Default,
+{
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<C>().tokens(tokens::theme()));
     config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
     config.environment.reduce_motion = true;
     let mut app = Headless::start(config).expect("start the editing probe");
@@ -197,7 +199,6 @@ fn editing_app() -> Headless {
         .expect("the editing window");
     app.wait_for("label:Markdown source")
         .expect("the source editor");
-    press(&mut app, "probe-tab-alpha");
     app
 }
 
@@ -209,42 +210,35 @@ fn probe_text(app: &Headless, id: &str) -> String {
 
 /// Waits until the editor lays out `want` as one row's whole text.
 fn wait_for_editor(app: &mut Headless, want: &str) {
-    let shown = app.wait_until(
-        &format!("the editor to show {want:?}"),
-        Duration::from_secs(5),
-        |screen| {
-            screen.layout_nodes().iter().any(|node| {
-                node.text
-                    .as_ref()
-                    .is_some_and(|text| text.text.text == want)
-            })
-        },
-    );
-    if shown.is_err() {
-        panic!(
-            "the editor never showed {want:?}: {:?}",
-            app.screen().texts()
-        );
-    }
+    wait_for_node(app, &format!("the editor to show {want:?}"), |node| {
+        node.text
+            .as_ref()
+            .is_some_and(|text| text.text.text == want)
+    });
 }
 
 /// Waits until a probe's own text reads `want`.
 fn wait_for_probe(app: &mut Headless, id: &str, want: &str) {
-    let shown = app.wait_until(
-        &format!("`{id}` to read {want:?}"),
-        Duration::from_secs(5),
-        |screen| {
-            screen.layout_nodes().iter().any(|node| {
-                node.test_id.as_deref() == Some(id)
-                    && node
-                        .text
-                        .as_ref()
-                        .is_some_and(|text| text.text.text == want)
-            })
-        },
-    );
-    if shown.is_err() {
-        panic!("`{id}` never read {want:?}: {:?}", app.screen().texts());
+    wait_for_node(app, &format!("`{id}` to read {want:?}"), |node| {
+        node.test_id.as_deref() == Some(id)
+            && node
+                .text
+                .as_ref()
+                .is_some_and(|text| text.text.text == want)
+    });
+}
+
+fn wait_for_node(app: &mut Headless, description: &str, matches: impl Fn(&LayoutNode) -> bool) {
+    if app
+        .wait_until(description, Duration::from_secs(5), |screen| {
+            screen.layout_nodes().iter().any(&matches)
+        })
+        .is_err()
+    {
+        panic!(
+            "timed out waiting for {description}: {:?}",
+            app.screen().texts()
+        );
     }
 }
 
@@ -492,7 +486,6 @@ fn RevisionUndoProbe() -> impl IntoElement {
     .expect("a valid proposal");
     state.present_revision(proposal);
 
-    let touch_state = state.clone();
     let touch = tab.clone();
     view()
         .w_full()
@@ -503,7 +496,7 @@ fn RevisionUndoProbe() -> impl IntoElement {
                 .flex_row()
                 .child(control("probe-touch-hunk", &state, move |state| {
                     state.write_model_text(&touch, "compiles; but no check\n".to_owned());
-                    touch_state.focus_editor();
+                    state.focus_editor();
                 })),
         )
         .child({
@@ -513,17 +506,7 @@ fn RevisionUndoProbe() -> impl IntoElement {
 }
 
 fn revision_app() -> Headless {
-    let mut config = EngineConfig::new(
-        nsh_testing::windowed_root::<RevisionUndoProbe>().tokens(tokens::theme()),
-    );
-    config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
-    config.environment.reduce_motion = true;
-    let mut app = Headless::start(config).expect("start the revision probe");
-    app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
-        .expect("the revision window");
-    app.wait_for("label:Markdown source")
-        .expect("the source editor");
-    app
+    start_editing_probe::<RevisionUndoProbe>()
 }
 
 #[test]
