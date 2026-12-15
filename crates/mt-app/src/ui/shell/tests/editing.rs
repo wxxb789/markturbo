@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use mt_core::recovery::RecoveryKey;
 use nsh_core::Points;
 
 use super::*;
@@ -57,6 +58,7 @@ fn EditingProbe() -> impl IntoElement {
     let bravo = fixture.clone();
     let large = fixture.clone();
     let save_as = fixture.clone();
+    let save_as_text = fixture.clone();
     let captured: Signal<Option<Ticket>> = signal(None);
     let stale = signal(SharedString::from("stale: none"));
     let dirty_state = state.clone();
@@ -64,6 +66,14 @@ fn EditingProbe() -> impl IntoElement {
     let fullscreen_state = state.clone();
     let rebuilds_state = state.clone();
     let line_state = state.clone();
+    let disk = signal(SharedString::from("disk unread"));
+    let checkpoint = signal(SharedString::from("checkpoint unknown"));
+    let recovery = signal(SharedString::from(format!(
+        "recovery {}",
+        state.recovery_available_for_test()
+    )));
+    let captured_key: std::rc::Rc<std::cell::RefCell<Option<RecoveryKey>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
     view()
         .w_full()
         .h(relative(1.0))
@@ -100,7 +110,7 @@ fn EditingProbe() -> impl IntoElement {
         )
         .child(text(move || stale.get()).test_id("probe-stale"))
         .child(
-            text(move || SharedString::from(format!("target {}", save_as.save_as.display())))
+            text(move || SharedString::from(format!("target {}", save_as_text.save_as.display())))
                 .test_id("probe-save-as-path"),
         )
         .child(
@@ -113,6 +123,9 @@ fn EditingProbe() -> impl IntoElement {
             })
             .test_id("probe-focus-line"),
         )
+        .child(text(move || disk.get()).test_id("probe-disk"))
+        .child(text(move || checkpoint.get()).test_id("probe-checkpoint"))
+        .child(text(move || recovery.get()).test_id("probe-recovery"))
         .child(
             view()
                 .flex_row()
@@ -160,6 +173,58 @@ fn EditingProbe() -> impl IntoElement {
                 }))
                 .child(control("probe-fullscreen-enter", &state, |state| {
                     state.enter_fullscreen_reading()
+                }))
+                .child(control("probe-blur", &state, |state| {
+                    state.blur_source_editor()
+                }))
+                .child(control("probe-read-disk", &state, {
+                    let alpha = alpha.clone();
+                    move |_state| {
+                        let text = std::fs::read_to_string(&alpha.alpha).unwrap_or_default();
+                        disk.set(SharedString::from(format!(
+                            "disk {}",
+                            text.lines().next().unwrap_or_default()
+                        )));
+                    }
+                }))
+                .child(control("probe-read-save-as", &state, {
+                    let save_as = save_as.clone();
+                    move |_state| {
+                        let text = std::fs::read_to_string(&save_as.save_as).unwrap_or_default();
+                        disk.set(SharedString::from(format!(
+                            "disk {}",
+                            text.lines().next().unwrap_or_default()
+                        )));
+                    }
+                }))
+                .child(control("probe-write-disk", &state, {
+                    let alpha = alpha.clone();
+                    move |_state| {
+                        std::fs::write(&alpha.alpha, "external\n").expect("the external write");
+                    }
+                }))
+                .child(control("probe-checkpoint", &state, |state| {
+                    state.checkpoint_dirty_now_for_test()
+                }))
+                .child(control("probe-capture-checkpoint", &state, {
+                    let key = captured_key.clone();
+                    move |state| {
+                        let present = state.active_tab().is_some_and(|tab| {
+                            *key.borrow_mut() = Some(tab.recovery_key.clone());
+                            state.has_recovery_checkpoint_for_test(&tab.recovery_key)
+                        });
+                        checkpoint.set(SharedString::from(format!("checkpoint {present}")));
+                    }
+                }))
+                .child(control("probe-check-checkpoint", &state, {
+                    let key = captured_key.clone();
+                    move |state| {
+                        let present = key
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|key| state.has_recovery_checkpoint_for_test(key));
+                        checkpoint.set(SharedString::from(format!("checkpoint {present}")));
+                    }
                 }))
                 .child(control("probe-capture-ticket", &state, move |state| {
                     captured.set(state.active_tab().map(|tab| tab.preview_ticket()));
@@ -246,6 +311,146 @@ fn dirty_mark(app: &Headless) -> bool {
     app.screen()
         .matches("id:title-dirty")
         .expect("the title row is readable")
+}
+
+#[test]
+fn typing_marks_the_rail_and_a_blur_or_tab_switch_never_writes() {
+    let mut app = editing_app();
+    assert!(
+        !app.screen()
+            .matches("id:rail-dirty")
+            .expect("the rail is readable"),
+        "a clean tab marks the rail"
+    );
+    app.type_text("id:source-editor", "R")
+        .expect("type into alpha");
+    wait_for_editor(&mut app, "Ralpha line");
+    assert!(dirty_mark(&app), "the title lost the dirty mark");
+    app.wait_for("id:rail-dirty")
+        .expect("the rail lost the dirty mark");
+
+    press(&mut app, "probe-read-disk");
+    wait_for_probe(&mut app, "probe-disk", "disk alpha line");
+    press(&mut app, "probe-blur");
+    press(&mut app, "probe-tab-bravo");
+    wait_for_editor(&mut app, "bravo line");
+    press(&mut app, "probe-read-disk");
+    wait_for_probe(&mut app, "probe-disk", "disk alpha line");
+    press(&mut app, "probe-tab-alpha");
+    wait_for_editor(&mut app, "Ralpha line");
+    app.wait_for("id:rail-dirty")
+        .expect("the mark did not survive the switch");
+
+    app.press_key("mod+s").expect("Mod+S saves");
+    app.settle();
+    press(&mut app, "probe-read-disk");
+    wait_for_probe(&mut app, "probe-disk", "disk Ralpha line");
+    assert!(!dirty_mark(&app), "the save left the title dirty");
+    app.wait_for_gone("id:rail-dirty", Duration::from_secs(5))
+        .expect("the save left the rail dirty");
+}
+
+#[test]
+fn mod_s_saves_and_retires_the_recovery_checkpoint() {
+    let mut app = editing_app();
+    let recovery = probe_text(&app, "probe-recovery") == "recovery true";
+    app.type_text("id:source-editor", "S")
+        .expect("type before the save");
+    wait_for_editor(&mut app, "Salpha line");
+    press(&mut app, "probe-checkpoint");
+    press(&mut app, "probe-capture-checkpoint");
+    if recovery {
+        assert_eq!(
+            probe_text(&app, "probe-checkpoint"),
+            "checkpoint true",
+            "the dirty tab wrote no checkpoint to retire"
+        );
+    }
+
+    app.press_key("mod+s").expect("Mod+S saves");
+    app.settle();
+    press(&mut app, "probe-read-disk");
+    wait_for_probe(&mut app, "probe-disk", "disk Salpha line");
+    assert!(!dirty_mark(&app));
+    press(&mut app, "probe-check-checkpoint");
+    assert_eq!(
+        probe_text(&app, "probe-checkpoint"),
+        "checkpoint false",
+        "the save left the recovery checkpoint behind"
+    );
+}
+
+#[test]
+fn shift_mod_s_save_as_rebinds_the_path_and_retires_the_old_checkpoint() {
+    // The picker gate is a process-global the picker tests set under this
+    // lock: hold it so this Save As never waits on their gate.
+    let _serial = crate::test_env::lock();
+    let mut app = editing_app();
+    let recovery = probe_text(&app, "probe-recovery") == "recovery true";
+    let target = std::path::PathBuf::from(
+        probe_text(&app, "probe-save-as-path")
+            .strip_prefix("target ")
+            .expect("the save-as target readout")
+            .to_owned(),
+    );
+    app.type_text("id:source-editor", "W")
+        .expect("type before Save As");
+    wait_for_editor(&mut app, "Walpha line");
+    press(&mut app, "probe-checkpoint");
+    press(&mut app, "probe-capture-checkpoint");
+    if recovery {
+        assert_eq!(probe_text(&app, "probe-checkpoint"), "checkpoint true");
+    }
+
+    app.on_pick_save_path(Some(target.clone()))
+        .expect("answer the Save As picker");
+    app.press_key("shift+mod+s").expect("Shift+Mod+S saves as");
+    wait_for_probe(&mut app, "title-file-name", "saved.md");
+    let written = std::fs::read_to_string(&target).expect("the new target");
+    assert!(
+        written.starts_with("Walpha line\n") && written.ends_with("alpha row 299\n"),
+        "the new target holds the edited document"
+    );
+    assert!(!dirty_mark(&app), "Save As left the title dirty");
+    app.wait_for_gone("id:rail-dirty", Duration::from_secs(5))
+        .expect("Save As left the rail dirty");
+    press(&mut app, "probe-check-checkpoint");
+    assert_eq!(
+        probe_text(&app, "probe-checkpoint"),
+        "checkpoint false",
+        "Save As left the old recovery checkpoint behind"
+    );
+
+    // The rebound tab saves in place now: its path and stamp followed the new
+    // target instead of the old one.
+    press(&mut app, "probe-focus");
+    app.type_text("id:source-editor", "V")
+        .expect("type on the rebound tab");
+    wait_for_editor(&mut app, "VWalpha line");
+    app.press_key("mod+s").expect("save the rebound tab");
+    app.settle();
+    press(&mut app, "probe-read-save-as");
+    wait_for_probe(&mut app, "probe-disk", "disk VWalpha line");
+    assert!(!dirty_mark(&app));
+}
+
+#[test]
+fn an_external_disk_change_shows_the_conflict_banner_instead_of_overwriting() {
+    let mut app = editing_app();
+    app.type_text("id:source-editor", "C")
+        .expect("type before the external change");
+    wait_for_editor(&mut app, "Calpha line");
+    press(&mut app, "probe-write-disk");
+    app.press_key("mod+s").expect("the save is refused");
+    app.settle();
+    app.wait_for("id:conflict-banner")
+        .expect("the external change opens the conflict banner");
+    press(&mut app, "probe-read-disk");
+    wait_for_probe(&mut app, "probe-disk", "disk external");
+    assert!(
+        dirty_mark(&app),
+        "the refused save cleared the user's dirty text"
+    );
 }
 
 #[test]
@@ -487,6 +692,7 @@ fn RevisionUndoProbe() -> impl IntoElement {
     state.present_revision(proposal);
 
     let touch = tab.clone();
+    let append = tab.clone();
     view()
         .w_full()
         .h(relative(1.0))
@@ -496,6 +702,10 @@ fn RevisionUndoProbe() -> impl IntoElement {
                 .flex_row()
                 .child(control("probe-touch-hunk", &state, move |state| {
                     state.write_model_text(&touch, "compiles; but no check\n".to_owned());
+                    state.focus_editor();
+                }))
+                .child(control("probe-append", &state, move |state| {
+                    state.write_model_text(&append, "compiles, but no check\nnote\n".to_owned());
                     state.focus_editor();
                 })),
         )
@@ -516,6 +726,9 @@ fn a_live_revision_decides_mod_z_before_the_tab_history() {
     wait_for_editor(&mut app, "compiles, but no check");
     app.press_key("mod+z").expect("the ledger takes the key");
     wait_for_editor(&mut app, "compiles but no check");
+    app.press_key("mod+z")
+        .expect("a second undo has no accepted step to replay");
+    wait_for_editor(&mut app, "compiles but no check");
 
     press(&mut app, "revision-accept");
     wait_for_editor(&mut app, "compiles, but no check");
@@ -527,4 +740,34 @@ fn a_live_revision_decides_mod_z_before_the_tab_history() {
     app.press_key("mod+z")
         .expect("the ledger is placeable again and takes its decision back");
     wait_for_editor(&mut app, "compiles but no check");
+}
+
+#[test]
+fn the_ledger_revert_rebases_the_manual_edit_and_undo_stays_ordered() {
+    let mut app = revision_app();
+    press(&mut app, "revision-accept");
+    wait_for_editor(&mut app, "compiles, but no check");
+    press(&mut app, "probe-append");
+    app.wait_for("text:note")
+        .expect("the manual edit is in the buffer");
+    app.wait_for("text:compiles, but no check")
+        .expect("the accepted first line");
+    app.press_key("mod+z")
+        .expect("the ledger takes the decision back");
+    app.wait_for("text:compiles but no check")
+        .expect("the ledger reverted only the accepted bytes");
+    app.wait_for("text:note")
+        .expect("the ledger revert dropped the manual edit");
+    app.press_key("mod+z")
+        .expect("the manual edit still undoes");
+    app.wait_for_gone("text:note", Duration::from_secs(5))
+        .expect("the manual edit did not undo");
+    app.press_key("mod+z")
+        .expect("nothing replays the reverted accept");
+    app.wait_for("text:compiles but no check")
+        .expect("the reverted accept came back");
+    assert!(
+        !app.screen().shows("note"),
+        "a second undo replayed an edit"
+    );
 }

@@ -24,6 +24,64 @@ impl AppState {
         });
     }
 
+    /// Mark the history position a save snapshot captured as the file's,
+    /// even when newer edits have moved past it: undoing back to that
+    /// snapshot must clear the dirty mark again.
+    pub(crate) fn mark_history_clean_at(&self, tab_id: u64, serial: u64) {
+        self.update_tab_session(tab_id, |session| {
+            session.undo.borrow_mut().mark_clean_at(serial);
+        });
+    }
+
+    /// The tab's current history position, the snapshot an asynchronous save
+    /// captures before it spawns.
+    pub(crate) fn history_position(&self, tab_id: u64) -> u64 {
+        self.with_tab_session(tab_id, |session| {
+            session.map_or(0, |session| session.undo.borrow().serial())
+        })
+    }
+
+    /// Whether the tab's current text is the one at its clean position.
+    pub(crate) fn history_is_clean(&self, tab_id: u64) -> bool {
+        self.with_tab_session(tab_id, |session| {
+            session.is_some_and(|session| session.undo.borrow().is_clean())
+        })
+    }
+
+    /// Record a Revision accept as its own history step, tagged with the
+    /// change, so taking the decision back removes exactly it.
+    pub(crate) fn record_revision_edit(
+        &self,
+        tab_id: u64,
+        change_id: u32,
+        before: &str,
+        after: &str,
+    ) {
+        self.update_tab_session(tab_id, |session| {
+            session
+                .undo
+                .borrow_mut()
+                .record_revision(change_id, before, after);
+        });
+    }
+
+    /// Follow a Revision revert: drop the step its accept wrote and rebase
+    /// the edits made since, so undo cannot replay the reverted change.
+    pub(crate) fn revert_revision_edit(
+        &self,
+        tab_id: u64,
+        change_id: u32,
+        before: &str,
+        after: &str,
+    ) {
+        self.update_tab_session(tab_id, |session| {
+            session
+                .undo
+                .borrow_mut()
+                .revert_revision(change_id, before, after);
+        });
+    }
+
     /// Forget the tab's history. `clean` is true when the text now matches
     /// disk (an adopted version), false for a recovered buffer that never
     /// did.

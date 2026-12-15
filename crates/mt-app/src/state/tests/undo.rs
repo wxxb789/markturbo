@@ -293,3 +293,137 @@ fn the_revision_owns_undo_only_once_a_decision_exists() {
     start::<RevisionOwnsUndoProbe>();
     assert_checks(checks("revision_undo"));
 }
+
+#[component]
+fn AsyncSaveRaceProbe() -> impl IntoElement {
+    let state = state_with_test_vault();
+    let (_directory, _path, tab) = file_tab(&state, "race.md", "one\n");
+    state.write_model_text(&tab, "one\ntwo\n".to_owned());
+    let saved_revision = tab.revision.get_untracked();
+    let saved_position = state.history_position(tab.id);
+
+    // The asynchronous save already holds "one\ntwo\n"; the user types on.
+    state.write_model_text(&tab, "one\ntwo\nthree\n".to_owned());
+    state.settle_saved_history(&tab, saved_revision, saved_position);
+    let dirty_after_completion = tab.dirty.get();
+
+    let back = state.undo_active();
+    let text_after_undo = read_text(&tab);
+    publish(
+        "save_race",
+        vec![
+            (
+                "an edit after the save snapshot is dirty",
+                dirty_after_completion,
+            ),
+            ("undo back to the snapshot runs", back),
+            (
+                "undo returns to the saved text",
+                text_after_undo == "one\ntwo\n",
+            ),
+            ("undo to the saved position clears dirty", !tab.dirty.get()),
+            (
+                "the saved position is the clean mark",
+                state.history_position(tab.id) == saved_position,
+            ),
+        ],
+    );
+    view()
+}
+
+#[test]
+fn a_save_that_finishes_after_an_edit_keeps_the_newer_text_dirty() {
+    start::<AsyncSaveRaceProbe>();
+    assert_checks(checks("save_race"));
+}
+
+#[component]
+fn RevisionUndoLeavesNoStepProbe() -> impl IntoElement {
+    let state = state_with_test_vault();
+    state.new_document();
+    let tab = state.active_tab().expect("the new document");
+    tab.text.set(SharedString::from(SOURCE));
+    state.present_revision(tighten_proposal());
+
+    let accepted = state.revision_decide(true);
+    let accepted_text = read_text(&tab);
+    let ledger_undo = state.revision_undo();
+    let reverted_text = read_text(&tab);
+    let second_undo = state.undo_active();
+    publish(
+        "revision_undo_step",
+        vec![
+            ("the hunk is accepted", accepted),
+            (
+                "the accepted text enters the buffer",
+                accepted_text == "compiles, but no check\n",
+            ),
+            ("the ledger takes the decision back", ledger_undo),
+            (
+                "the ledger restores the reviewed text",
+                reverted_text == SOURCE,
+            ),
+            (
+                "taking the acceptance back restores the saved dirty state",
+                !tab.dirty.get(),
+            ),
+            (
+                "a second undo has no accept step to replay",
+                !second_undo && read_text(&tab) == SOURCE,
+            ),
+        ],
+    );
+    view()
+}
+
+#[test]
+fn a_ledger_undo_leaves_no_step_the_next_undo_could_replay() {
+    start::<RevisionUndoLeavesNoStepProbe>();
+    assert_checks(checks("revision_undo_step"));
+}
+
+#[component]
+fn RevisionUndoAfterAManualEditProbe() -> impl IntoElement {
+    let state = state_with_test_vault();
+    state.new_document();
+    let tab = state.active_tab().expect("the new document");
+    tab.text.set(SharedString::from(SOURCE));
+    state.present_revision(tighten_proposal());
+
+    let accepted = state.revision_decide(true);
+    // Text outside the hunk: the ledger can still place it, and the accept
+    // step is now below a user step.
+    state.write_model_text(&tab, "compiles, but no check\nnote\n".to_owned());
+    let ledger_undo = state.revision_undo();
+    let after_ledger = read_text(&tab);
+    let undo_note = state.undo_active();
+    let after_note = read_text(&tab);
+    let third_undo = state.undo_active();
+    publish(
+        "revision_undo_manual",
+        vec![
+            ("the hunk is accepted", accepted),
+            ("the ledger takes its decision back", ledger_undo),
+            (
+                "the revert keeps the manual edit",
+                after_ledger == "compiles but no check\nnote\n",
+            ),
+            ("the manual edit still undoes", undo_note),
+            (
+                "undoing the manual edit restores the reviewed text",
+                after_note == SOURCE,
+            ),
+            (
+                "nothing replays the reverted accept",
+                !third_undo && read_text(&tab) == SOURCE,
+            ),
+        ],
+    );
+    view()
+}
+
+#[test]
+fn a_ledger_undo_rebases_the_manual_edit_typed_after_the_accept() {
+    start::<RevisionUndoAfterAManualEditProbe>();
+    assert_checks(checks("revision_undo_manual"));
+}

@@ -110,7 +110,7 @@ fn decisions_stay_with_the_tab_that_made_them() {
     app.press("id:probe-open-a").expect("back to A");
     app.wait_for("text:1 of 2 decided")
         .expect("A's decision survived B");
-    app.press_key("ctrl+z").expect("undo on A");
+    app.press_key("mod+z").expect("undo on A");
     app.wait_for("text:0 of 2 decided")
         .expect("Undo took A's decision back");
 }

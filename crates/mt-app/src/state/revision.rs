@@ -302,7 +302,7 @@ impl AppState {
             hunk.accepted.set(applied);
         }
         if let Some(text) = written {
-            self.write_model_text(&tab, text);
+            self.write_revision_text(&tab, text, change_id, applied);
         }
         self.set_revision_status(
             flow_copy::S::RevisionReady.text(self.settings.get().language),

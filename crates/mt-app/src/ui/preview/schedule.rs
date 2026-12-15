@@ -111,6 +111,10 @@ pub(super) fn commit(
         return false;
     }
     let _ = tab.preview.try_set(SharedString::from(html));
-    tab.preview_rebuilds.update(|count| *count += 1);
+    // The tab may have closed while the parse ran: a disposed counter is
+    // skipped like the two writes above, never updated through a panic.
+    if let Some(count) = untracked(|| tab.preview_rebuilds.try_get()) {
+        let _ = tab.preview_rebuilds.try_set(count.saturating_add(1));
+    }
     true
 }
