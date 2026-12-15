@@ -72,11 +72,12 @@ After this goal ships, a developer can:
   - Do **not** accept arbitrary user-specified executables or free-form argv
     templates. Only built-in adapter profiles defined in `mt-core` are
     admissible.
-  - Ship the built-in `pi` adapter profile with **mandatory, hard-coded,
-    non-overridable read-only flags** verified against real `pi` (`>= 1.10.0`):
+  - Ship the built-in `pi` adapter profile backed by a **built-in trusted
+    release manifest** of conformance-verified `pi` release images, with
+    **mandatory, hard-coded, non-overridable read-only flags**:
     - `--print` (non-interactive print mode, process prompt and exit)
-    - `--mode json` (structured JSON event stream output — avoids `--mode text`
-      trimming stdin and appending trailing newlines per block)
+    - `--mode json` (structured JSONL event stream exposing assistant message
+      content, completion status, and stop reason)
     - `--agent-dir <isolated_empty_agent_dir>` (overrides user config dir)
     - `--no-session` (ephemeral; do not write session files)
     - `--no-tools` (disable all built-in and extension tools)
@@ -90,17 +91,25 @@ After this goal ships, a developer can:
     - Any argv construction missing the profile's mandatory read-only flag set
       is **refused before spawn** by an invariant guard.
 - **Lossless structured I/O framing (preserving leading/trailing whitespace):**
-  - Because `pi` text mode trims stdin and appends newlines per output block,
-    transmit the request over **stdin** wrapped in a structured JSON envelope
-    (encoding exact `selection` string with JSON string escaping so leading and
-    trailing spaces/tabs/newlines survive verbatim; zero source text, prompt
-    text, workspace paths, file paths, or secrets in argv).
-  - Read `--mode json` stdout events incrementally, extract the assistant's
-    structured JSON replacement payload (e.g. `{"replacement": "..."}` parsed
-    strictly with explicit schema validation), and preserve exact leading and
-    trailing whitespace inside `replacement` without trimming or newline
-    mangling. Fail closed on empty, truncated, or malformed JSON output without
-    touching the buffer.
+  - Because `pi` trims raw stdin even under `--mode json`, **JSON envelope
+    framing** (not `--mode json` alone) is what preserves internal leading and
+    trailing whitespace losslessly: transmit the request over **stdin** wrapped
+    in a structured JSON envelope (encoding the exact `selection` string with
+    JSON string escaping so leading/trailing spaces, tabs, and newlines survive
+    verbatim; zero source text, prompt text, workspace paths, file paths, or
+    secrets in argv).
+  - Read `--mode json` JSONL stdout events incrementally and strictly validate
+    the **final assistant event's status and stop reason**:
+    - Accept **only** a clean completion (`status` non-error and normal
+      end-of-turn stop reason); **refuse** any `error` event, aborted run,
+      missing terminal completion event, or truncated stop reason (`length` /
+      `max_tokens`) **even when the process exits with code 0 and a parseable
+      JSON replacement string is present**.
+    - Extract the assistant's structured JSON replacement envelope
+      (`{"replacement": "..."}` parsed strictly with explicit schema
+      validation), preserving exact leading and trailing whitespace inside
+      `replacement` without trimming or newline mangling. Fail closed on empty,
+      truncated, or malformed JSON output without touching the buffer.
 
 ### 2. Execution-Free Pre-Launch Binary Trust Verification & Subprocess Isolation (`mt-core`)
 
@@ -128,28 +137,42 @@ diagnostic if any gate fails):
      before returning, which violates both provenance authentication and
      zero-spawn-before-consent).
    - Authenticate the binary image strictly through **execution-free
-     verification**:
-     - **Pinned trusted release SHA-256 digest table** (built-in release
-       digest entries for supported `pi` versions and/or explicit user-pinned
-       digest in settings/policy; first-class for deterministic hermetic tests)
-       computed directly from the opened binary file bytes; **and/or**
-     - **OS publisher / Authenticode signature verification** (e.g. Windows
-       `WinVerifyTrust` verifying a valid, unrevoked signature chained to the
-       expected trusted publisher identity for the built-in adapter profile;
-       refuse unsigned or mismatched-publisher binaries when signature trust is
-       selected).
-   - **Consent binding & launch-time TOCTOU protection:**
+     verification against the built-in trusted release manifest**:
+     - The built-in manifest binds each **exact image SHA-256 digest** (and,
+       where signed releases exist, OS publisher / Authenticode signature
+       verification **paired with** that exact verified image digest) strictly
+       to one approved, conformance-verified `pi` profile version.
+     - Do **not** accept an arbitrary user-supplied hash as a standalone trust
+       source (which would circumvent the built-in-adapter-only policy), and do
+       **not** accept publisher-only signature matching without exact verified
+       `pi` profile version + digest binding. (Hermetic `mt-core` tests inject
+       a test-only manifest under `#[cfg(any(test, feature = "test-support"))]`
+       for deterministic compiled stubs.)
+   - **Consent binding & platform-enforced verify-to-load image binding (no
+     independent path re-hash-then-spawn):**
      - Bind the one-use `RequestAuthorization` / `ConsentCapability` grant to
        the exact verified **image identity** (canonical path + verified SHA-256
-       digest + file identity/size), the exact **full argv**, and the **frozen
-       request** (`SourceSnapshot`, `ByteRange`, disclosed bytes).
-     - Immediately at launch time (after consent approval, right before
-       process start), **re-verify the binary image identity** (using a
-       handle-pinned open or re-hashing/verifying the exact target file and
-       comparing against the consent-bound SHA-256 digest and file identity);
-       if the executable was swapped or modified between consent and launch
-       (TOCTOU), refuse launch immediately with zero execution and emit a
-       content-free diagnostic.
+       digest + OS file object identity + approved manifest profile version),
+       the exact **full argv**, and the **frozen request** (`SourceSnapshot`,
+       `ByteRange`, disclosed bytes).
+     - Enforce **platform-bound verification through OS image load** — do
+       **not** re-hash a path and then spawn by path independently after
+       closing the handle:
+       - On **Windows**: open the canonical binary with read-only access and
+         `FILE_SHARE_READ` only (disallowing write and delete sharing so no
+         concurrent process can overwrite, rename-over, or unlink the file
+         while held), verify its file object identity and SHA-256 digest (and
+         signature when required) against the consent-bound manifest entry
+         through that open handle, and **keep that read-locked handle open
+         across `CreateProcessW` image load** (releasing only after the
+         suspended process has mapped the image / launched, or failing closed
+         if the file cannot be opened without write/delete sharing or fails
+         post-open identity verification).
+       - On **Unix / other platforms**: bind via verified open descriptor /
+         non-writable root check + fd-pinned execution where supported (e.g.
+         `fexecve` / `/proc/self/fd` on Linux when verifiable) and **fail
+         closed** on any platform where safe verify-to-load binding cannot be
+         guaranteed (never silently downgrade to an unpinned path spawn).
 3. **Isolated empty working directory & isolated `pi` user-config directory:**
    - Create a fresh, empty per-invocation scratch root under OS `$TEMP`
      (`tempfile::tempdir()`), cleaned up on drop, containing:
@@ -189,14 +212,18 @@ diagnostic if any gate fails):
        `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and **without** breakaway flags
        (no `JOB_OBJECT_LIMIT_BREAKAWAY_OK` / `SILENT_BREAKAWAY_OK`).
      - Attach the child process to the Job Object **before any user-mode
-       instruction executes** — either via `CREATE_SUSPENDED` +
-       `AssignProcessToJobObject` + `ResumeThread` (terminating the suspended
-       process and failing closed if `AssignProcessToJobObject` fails) **or**
-       via `STARTUPINFOEXW` + `PROC_THREAD_ATTRIBUTE_JOB_LIST`
-       (`UpdateProcThreadAttribute`). Combine with `CREATE_NO_WINDOW`
-       (`0x0800_0000`) so no console window flashes. If Job creation or
-       attachment fails, fail closed immediately and never allow the child to
-       run uncontained.
+       instruction executes** using **stable Rust** only (do **not** rely on
+       nightly-only `CommandExt::spawn_with_attributes`):
+       - either `CREATE_SUSPENDED | CREATE_NO_WINDOW` with
+         `std::os::windows::process::ChildExt::main_thread_handle` →
+         `AssignProcessToJobObject` → `ResumeThread` (terminating the
+         suspended process and failing closed if `AssignProcessToJobObject`
+         fails), **or**
+       - direct Win32 `CreateProcessW` with `STARTUPINFOEXW` +
+         `PROC_THREAD_ATTRIBUTE_JOB_LIST` (`UpdateProcThreadAttribute`) and
+         `CREATE_NO_WINDOW` (`0x0800_0000`).
+       If Job creation or attachment fails, fail closed immediately and never
+       allow the child to run uncontained.
    - **Unix (Linux/macOS CI compatibility):**
      - Place the child in its own process group (`setsid` / `setpgid`) via
        `pre_exec` and send `SIGKILL` to `-pgid` on cancel/timeout/cap overflow.
@@ -210,16 +237,23 @@ diagnostic if any gate fails):
      file's `FileStamp` on disk (`mt-core::document::io`); if the buffer
      changed or the file was modified externally during the run, refuse
      automatic application and raise the conflict banner / stale notice.
-7. **Real-`pi` boundary verification:**
-   - In addition to deterministic stub tests in CI, define and verify the real
-     `pi` (`>= 1.10.0`) isolation and structured JSON I/O boundary (confirming
-     `--mode json` + `--agent-dir` + `PI_CODING_AGENT_DIR` + `--no-tools` +
-     `--no-extensions` + `--no-mcp` + `--no-context-files` ignores user
-     `~/.pi/agent/models.json` / `SYSTEM.md` and preserves leading/trailing
-     whitespace in the JSON envelope, using a deterministic local mock HTTP
-     endpoint or explicit real-`pi` integration test gated cleanly when `pi`
-     is present on the host, while keeping default CI 100% hermetic and
-     network-free).
+7. **Per-approved-image real-`pi` conformance verification:**
+   - Every release image digest listed in the built-in trusted release manifest
+     must have recorded **real-`pi` conformance evidence** against that exact
+     image (no open-ended unverified version range like `>= 1.10.0` and no
+     silently skipped conformance check when adding a manifest entry):
+     - run the conformance suite against that exact `pi` release image with a
+       local loopback mock LLM HTTP server, proving `--agent-dir` +
+       `PI_CODING_AGENT_DIR` + `--no-tools` + `--no-extensions` + `--no-mcp` +
+       `--no-context-files` + default-deny env ignores planted user
+       `~/.pi/agent/models.json` (including command hooks) and `SYSTEM.md`,
+       that JSON envelope framing preserves leading/trailing whitespace
+       end-to-end, and that JSONL assistant `status` / `stop_reason` parsing
+       matches that exact `pi` image's output format.
+   - Default `mt.py check ci` remains 100% hermetic and network-free via
+     deterministic compiled stub executables, while the conformance harness
+     records verified image digests in the manifest and fails closed for any
+     unlisted binary digest.
 
 ### 3. Validated Selection Diff, Consent & Inline Review UI (`mt-app`)
 
@@ -282,8 +316,9 @@ diagnostic if any gate fails):
 
 Every item below is verified headlessly during the run with zero real LLM calls
 and zero external network access, using deterministic compiled stub executables
-(plus the real-`pi` boundary verification check where `pi` is installed), and
-the final report pairs each item with its exact command and result:
+(plus per-approved-image real-`pi` conformance evidence for every digest
+shipped in the built-in trusted release manifest), and the final report pairs
+each item with its exact command and result:
 
 1. **Core adapter, execution-free binary-trust & subprocess-isolation tests pass (`mt-core`):**
    - **Positive path:** Deterministic compiled test stub (authorized via
@@ -308,12 +343,19 @@ the final report pairs each item with its exact command and result:
      - **Zero-spawn on verification refusal & consent cancel:** a stub that
        writes a sentinel file on any execution proves it is **never executed**
        during discovery/verification refusal or when consent is cancelled;
-     - **TOCTOU image swap between consent and launch:** authorize a verified
-       stub binary, replace its bytes on disk before launch execution, and
-       assert launch fails closed with zero execution of the swapped binary;
+     - **Post-verification / consent-to-launch TOCTOU image swap:**
+       1. authorize a verified stub binary, replace its bytes on disk between
+          consent and launch, and assert launch fails closed with zero
+          execution of the swapped binary;
+       2. explicitly test a mismatch/swap injected **after** the final identity
+          verification step (or verify locked-handle enforcement blocks
+          replacement until image load completes, and verify a simulated
+          post-verification identity mismatch / unsupported-binding platform
+          fails closed with zero execution);
      - refuses any invocation missing a mandatory tool-disabling flag or
        attempting an out-of-scope custom executable;
-     - refuses untrusted, tampered (SHA-256 mismatch), invalid-signature, or
+     - refuses untrusted, tampered (SHA-256 mismatch), arbitrary user-supplied
+       non-manifest hash, publisher-only unpinned binary, invalid-signature, or
        workspace-planted binaries before spawning;
      - refuses `.cmd`, `.bat`, `.ps1`, `.vbs`, `.js`, `.wsf` shims and shell
        interpreters (`cmd.exe`, `powershell.exe`, `pwsh`, `sh`, `bash`, `wsl`)
@@ -329,17 +371,24 @@ the final report pairs each item with its exact command and result:
        group);
      - aborts and kills the process tree immediately on stdout byte-cap
        overflow and on stderr byte-cap overflow without unbounded buffering;
+     - **JSONL assistant stop-reason / status refusal:** a stub returning
+       **exit code 0** with a **valid, parseable JSON replacement string**
+       inside a final assistant JSONL event marked `error` or truncated
+       (`length` / `max_tokens`) is **refused cleanly** without proposing or
+       mutating source bytes;
      - handles non-zero exit status, malformed/empty JSON stdout, and invalid
        UTF-8 cleanly without mutating source or leaking source bytes into error
        messages/logs;
      - rejects proposal application when `SourceSnapshot` changed or when the
        backing file's `FileStamp` changed externally on disk during the run.
-   - **Real-`pi` boundary verification:** verify the real `pi` (`>= 1.10.0`)
-     isolation & JSON framing contract (isolated `--agent-dir` /
-     `PI_CODING_AGENT_DIR` ignoring a planted host `models.json` / `SYSTEM.md`
-     plus lossless structured JSON I/O against a local loopback mock server or
-     explicit host-available integration test, recorded clearly in the run
-     report; default `mt.py check ci` stays hermetic and network-free).
+   - **Per-approved-image real-`pi` conformance evidence:** for every `pi`
+     release image digest shipped in the built-in trusted manifest, run and
+     record the real-`pi` conformance check against a local loopback mock HTTP
+     server (proving planted `~/.pi/agent/models.json` & `SYSTEM.md` are
+     ignored, JSON envelope framing preserves leading/trailing whitespace, and
+     JSONL stop-reason/status parsing matches that exact image); record the
+     exact verified image SHA-256 digest(s) and command output in the final
+     report while keeping default `mt.py check ci` 100% hermetic.
 2. **Headless inline agent-edit UI, consent & cancellation tests pass (`mt-app`):**
    - `nsh_testing::Headless` tests (selecting controls via stable `.test_id(..)`
      and accessible labels, backed by deterministic stub binary) prove:

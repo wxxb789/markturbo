@@ -77,14 +77,16 @@ After this goal ships, a developer can:
 - **Storage engine & location:** SQLite via `rusqlite` (`features = ["bundled"]`)
   in WAL mode at `runtime_paths::data_dir()/translation-cache.db` (respecting
   absolute `MARKTURBO_DATA_DIR`).
-  - **Git-worktree refusal:** before opening or creating the database, resolve
-    the target data directory through canonical path resolution (following
-    symlinks, Windows junctions, and path aliases) and walk ancestors for a
-    `.git` directory or `.git` file; if the resolved location sits inside any
-    Git worktree (including an explicit `MARKTURBO_DATA_DIR` override pointing
-    into a repo or linked worktree), refuse cache open/creation fail-open with
-    a content-free diagnostic and fall back to cache-miss so the cache can
-    never be written inside a Git repository.
+  - **Git-worktree & file-level alias refusal:** before opening, creating,
+    writing, or deleting the database, resolve both the target data directory
+    **and** any existing `translation-cache.db`, `translation-cache.db-wal`,
+    and `translation-cache.db-shm` files (checking `symlink_metadata` and
+    canonical path resolution across symlinks, Windows junctions, and path
+    aliases) and walk ancestors for a `.git` directory or `.git` file. Refuse
+    fail-open with a content-free diagnostic (falling back to cache-miss) if
+    either the directory or any DB/sidecar file-level symlink/alias resolves
+    inside a Git worktree (including an explicit `MARKTURBO_DATA_DIR` override)
+    or redirects outside the verified data directory.
 - **Cache key encoding & credential-lookup ordering:**
   - Compute an unambiguous, versioned, **length-prefixed** SHA-256 key (e.g.
     `u32` big-endian byte length before every field, plus a fixed schema-domain
@@ -113,14 +115,21 @@ After this goal ships, a developer can:
     DPAPI-encrypt the translation cache). Store **zero** workspace paths,
     **zero** file paths, and **zero** credentials anywhere in the database.
 - **Retention, exact disk metering, concurrency, and fail-safe rules:**
-  - **Exact 64 MiB disk bound:** meter actual on-disk footprint across
-    `translation-cache.db` + `translation-cache.db-wal` +
-    `translation-cache.db-shm` (default cap **64 MiB**, configurable for tests).
-    When inserting or maintaining the cache exceeds the cap, evict oldest
-    entries by `last_used_at` (LRU), run `PRAGMA wal_checkpoint(TRUNCATE)`, and
-    reclaim freed pages (`incremental_vacuum` with `auto_vacuum = INCREMENTAL`
-    or `VACUUM` when needed) so the actual on-disk DB + WAL + SHM size drops
-    back at or below the cap. Refuse to cache a single entry whose size alone
+  - **Exact 64 MiB disk bound (including pinned-WAL-reader protection):** meter
+    actual on-disk footprint across `translation-cache.db` +
+    `translation-cache.db-wal` + `translation-cache.db-shm` (default cap
+    **64 MiB**, configurable for tests). Enforce a **pre-write budget check**:
+    before committing new cached entries, inspect current on-disk `db + -wal +
+    -shm` footprint plus the incoming payload overhead; when inserting or
+    maintaining the cache would exceed the cap, evict oldest entries by
+    `last_used_at` (LRU), run `PRAGMA wal_checkpoint(TRUNCATE)`, and reclaim
+    freed pages (`incremental_vacuum` with `auto_vacuum = INCREMENTAL` or
+    `VACUUM` when needed) so the actual on-disk footprint drops back at or
+    below the cap. If a **pinned WAL reader** prevents checkpointing/truncation
+    and on-disk footprint remains at or above the cap, **fail closed on the
+    cache write** (skip storing the entry and degrade fail-open to cache-miss
+    with a content-free diagnostic) rather than allowing `db + -wal + -shm` to
+    grow unchecked past 64 MiB. Refuse to cache a single entry whose size alone
     exceeds the cap.
   - **Exact 30-day TTL:** anchor expiry strictly to `last_used_at` (updated on
     cache hits); entries where `now - last_used_at > 30 days` are treated as
@@ -133,13 +142,16 @@ After this goal ships, a developer can:
     corruption (`SQLITE_CORRUPT` / `SQLITE_NOTADB` / schema mismatch), delete
     the corrupt DB (and its `-wal`/`-shm` sidecars) and rebuild cleanly without
     crashing or losing document state.
-  - **Clear/disable generation fencing against in-flight backfills:** maintain
-    a monotonic cache epoch/generation counter incremented on every Clear or
-    disable transition. Capture the epoch before starting an outbound
-    translation; when the response returns, write backfilled entries to SQLite
-    **only** if `translation_cache_enabled` is still `true` **and** the epoch
-    matches the captured epoch (so an in-flight translation can never
-    re-populate a cache that the user cleared or disabled while waiting).
+  - **Serialized Clear/disable generation fencing against in-flight backfills:**
+    maintain a monotonic cache epoch/generation counter protected by the same
+    store-level serialization mutex/lock that guards SQLite write transactions
+    and `Clear`/disable file deletion. Capture the epoch before starting an
+    outbound translation; when the response returns, acquire the store mutex,
+    re-check `translation_cache_enabled == true` **and**
+    `current_epoch == captured_epoch`, and execute the SQLite backfill write
+    transaction **atomically under that single serialized boundary** (so a
+    concurrent `Clear` or disable can never interleave between the epoch check
+    and commit, and can never leave post-Clear rows behind).
 - **Settings controls (`mt-core::settings` + `ui/settings.rs`):**
   - Add an opt-out toggle in Settings (`translation_cache_enabled`, default
     `true`; when disabled, perform zero cache reads/writes, increment the cache
@@ -231,10 +243,15 @@ result:
        and proving zero workspace/file paths or credentials appear in the
        SQLite file;
      - plaintext UTF-8 storage under `translation-cache.db` (never inside a
-       workspace directory), plus an explicit **Git-worktree refusal test**
-       passing `MARKTURBO_DATA_DIR` inside a Git repo/worktree (and via a
-       symlink/alias into a Git repo) and asserting zero DB files are created
-       while translation degrades fail-open to cache-miss;
+       workspace directory), plus explicit **Git-worktree & file-level alias
+       refusal tests**:
+       1. passing `MARKTURBO_DATA_DIR` inside a Git repo/worktree (and via a
+          directory symlink/junction into a Git repo), asserting zero DB files
+          are created while translation degrades fail-open to cache-miss;
+       2. pre-placing a **file-level symlink** at `translation-cache.db` (and
+          `-wal`/`-shm` sidecars) pointing into a Git repo or outside the
+          verified data dir, asserting cache open/write/Clear refuses fail-open
+          without writing to or deleting the target;
      - **cache-before-credentials test:** 100% cache-hit translation succeeds
        with an unconfigured / failing `CredentialVault` and zero credential
        lookups;
@@ -245,14 +262,19 @@ result:
        after LRU eviction by `last_used_at` + WAL checkpoint/truncate + space
        reclamation (verified with a configurable test cap + 64 MiB default
        constant assertion), single oversized-entry refusal, and 30-day
-       `last_used_at` TTL expiry pruning;
+       `last_used_at` TTL expiry pruning, plus a **pinned-WAL-reader cap
+       test** holding an active read transaction open across writes and
+       proving total `db + -wal + -shm` footprint never grows unchecked past
+       the configured cap;
      - bounded `busy_timeout` fail-open cache-miss fallback under an active
        write lock;
      - corrupt-DB fail-safe delete + rebuild (writing garbage bytes to
        `translation-cache.db` recovers cleanly on next open/read/write);
-     - **Clear/disable in-flight backfill race test:** triggering Clear or
-       disabling `translation_cache_enabled` while a translation is in flight
-       prevents the returning response from backfilling `translation-cache.db`;
+     - **Serialized Clear/disable in-flight backfill race test:** triggering
+       Clear or disabling `translation_cache_enabled` while a translation is in
+       flight — including an explicit interleaving test attempting Clear
+       between epoch check and SQLite write commit — proves serialization holds
+       and zero entries are backfilled into `translation-cache.db` after Clear;
      - opt-out disabled mode performs zero DB creation/reads/writes, and Clear
        removes cached rows/files cleanly.
    - Stale-revision rejection drops a translation result whose source snapshot

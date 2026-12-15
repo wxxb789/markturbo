@@ -86,7 +86,9 @@ Four outcomes build toward this direction in order, one goal per PR:
 4. **User-text safety, consent, storage, and privacy.**
    - Opening, discovering, reading, rendering, reading the local translation
      cache, manual editing, and local recovery remain 100% local-only
-     operations; they send zero bytes externally and spawn zero subprocesses.
+     operations; they send zero bytes externally and spawn zero coding agent
+     CLI subprocesses (PlantUML diagram rendering remains an explicit local
+     diagram helper in `mt-core::rendering::diagrams`).
    - **Ordinary files stay ordinary files:**
      - Preserve detected encoding and UTF-8 BOM losslessly; preserve uniform LF
        and uniform CRLF line endings byte-for-byte; normalize mixed-EOL files
@@ -107,18 +109,20 @@ Four outcomes build toward this direction in order, one goal per PR:
      - The local block cache lives in `runtime_paths::data_dir()/translation-cache.db`
        (SQLite via `rusqlite` `features = ["bundled"]`, WAL mode, respecting
        `MARKTURBO_DATA_DIR` while refusing any override resolving inside a Git
-       worktree including via symlinks/junctions/aliases), storing plaintext
-       UTF-8 translated block values keyed by an unambiguous length-prefixed
+       worktree including directory and file-level DB/`-wal`/`-shm`
+       symlinks/junctions/aliases), storing plaintext UTF-8 translated block
+       values keyed by an unambiguous length-prefixed
        SHA-256 over `(provider_wire_format, normalized_endpoint_url,
        resolved_model_id, target_language, source_block_bytes)` with zero
        workspace/file paths and zero credentials. Cache lookup precedes
        credential resolution so 100% cache-hit opens perform zero credential
        reads and zero network calls. Enforces 64 MiB actual on-disk footprint
-       (`db + -wal + -shm`), 30-day TTL anchored to `last_used_at`, LRU
-       eviction + WAL checkpoint/truncate + space reclamation, fail-open
-       cache-miss fallback on lock contention, corrupt-DB delete+rebuild,
-       Clear/disable generation fencing against in-flight backfills, opt-out
-       toggle, and one-click Clear in Settings.
+       (`db + -wal + -shm`) with pre-write budget enforcement under pinned WAL
+       readers, 30-day TTL anchored to `last_used_at`, LRU eviction + WAL
+       checkpoint/truncate + space reclamation, fail-open cache-miss fallback
+       on lock contention, corrupt-DB delete+rebuild, mutex-serialized
+       Clear/disable epoch fencing against in-flight backfills, opt-out toggle,
+       and one-click Clear in Settings.
      - Only the existing configured model endpoint behind `TranslationService`
        is used (no extra vendor catalog).
    - **One-use outbound consent & local read-only CLI boundary (Goal 28):**
@@ -134,17 +138,21 @@ Four outcomes build toward this direction in order, one goal per PR:
        zero automatic whole-file rewrites (including refusing full-file
        selection), and zero unapproved mutations of source files.
      - Local agent CLI execution admits only built-in, execution-free
-       pre-launch verified, read-only adapters (starting with `pi` strictly
-       stdin → stdout structured JSON print mode with hard-coded tool-disabling
-       flags), isolated empty temp `current_dir` and isolated
-       `PI_CODING_AGENT_DIR` / `--agent-dir`, default-deny env allowlist with
-       no shell-command auth hooks, direct argv (refusing shell
-       shims/interpreters, workspace-planted binaries, and arbitrary custom
-       executables), launch-time TOCTOU image re-verification, wall-clock
-       timeout and stdout/stderr byte caps with pre-execution Windows
-       non-breakaway Job Object attachment (`CREATE_NO_WINDOW`) or Unix
-       process-group kill, and post-run `SourceSnapshot` + disk-stamp conflict
-       verification.
+       manifest-verified, read-only adapters (built-in release manifest binding
+       exact conformance-verified `pi` image digests to profile versions;
+       strictly stdin → stdout JSON-envelope framed `--mode json` print mode
+       validating final assistant status/stop reason with hard-coded
+       tool-disabling flags), platform-enforced verify-to-load image binding
+       (no independent path re-hash-then-spawn), isolated empty temp
+       `current_dir` and isolated `PI_CODING_AGENT_DIR` / `--agent-dir`,
+       default-deny env allowlist with no shell-command auth hooks, direct argv
+       (refusing shell shims/interpreters, workspace-planted binaries, and
+       arbitrary custom executables), wall-clock timeout and stdout/stderr byte
+       caps with pre-execution stable-Rust Windows non-breakaway Job Object
+       attachment (`CREATE_NO_WINDOW` + `CREATE_SUSPENDED`/`ChildExt::main_thread_handle`
+       or direct Win32 `CreateProcessW` + `PROC_THREAD_ATTRIBUTE_JOB_LIST`) or
+       Unix process-group kill, and post-run `SourceSnapshot` + disk-stamp
+       conflict verification.
    - Credentials, secrets, and user document content never enter settings
      plaintext, logs, process arguments, telemetry, or test/acceptance evidence.
    - Keep `panic = "unwind"` and the vendored RaTeX allocation clamp

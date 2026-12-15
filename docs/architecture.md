@@ -978,28 +978,34 @@ identity, local/remote and transport facts, and content scope, then consumes a
 one-use authorization before transport or subprocess execution can run. Opening,
 editing, rendering, searching, instruction/Skill discovery, local translation
 cache reads, context resolution, and recovery create no such authorization and
-send no model request and spawn no CLI process.
+send no model request and spawn no coding agent CLI process.
 
 The same one-use authorization discipline governs the local read-only coding
 agent CLI adapter boundary (`mt-core`, approved 2026-12-15 for Goal 28): only
 built-in verified read-only profiles (starting with `pi` in non-interactive
-stdin → stdout structured JSON print mode with hard-coded tool-disabling flags)
-are admissible. Verification is strictly execution-free before consent: the
-adapter authenticates trusted binary identity on the canonical absolute path
-(pinned trusted SHA-256 digest and/or OS publisher/Authenticode signature,
-refusing `.cmd`/`.bat`/`.ps1` shims, shell interpreters, workspace-planted
-binaries, and tampered/unverified binaries), binds one-use consent to the exact
-verified image identity, full argv, and frozen request, and re-verifies image
-identity at launch to detect TOCTOU swaps. Each run isolates `current_dir` and
-agent config (`PI_CODING_AGENT_DIR` / `--agent-dir`) to an empty per-invocation
-temp root under a default-deny environment allowlist with no shell-command
-credential hooks, passes structured request bytes strictly over stdin, enforces
-wall-clock timeout and stdout/stderr byte caps with pre-execution Windows
-non-breakaway Job Object attachment (`CREATE_NO_WINDOW` + `CREATE_SUSPENDED`/
-`PROC_THREAD_ATTRIBUTE_JOB_LIST`) or Unix process-group kill, and re-verifies
-`SourceSnapshot` and disk stamp before offering inline diff application.
-Arbitrary user executables, full-file selection replacement, and silent
-per-session trust bypasses are refused.
+stdin → stdout JSON-envelope framed `--mode json` print mode with hard-coded
+tool-disabling flags and strict assistant stop-reason validation) are
+admissible. Verification is strictly execution-free before consent: the adapter
+authenticates trusted binary identity against a built-in conformance-verified
+release manifest binding each exact image SHA-256 digest (and optional OS
+publisher/Authenticode signature paired with that digest) to an approved `pi`
+profile version (refusing `.cmd`/`.bat`/`.ps1` shims, shell interpreters,
+workspace-planted binaries, arbitrary user hashes, and tampered/unverified
+binaries), binds one-use consent to the exact verified image identity, full
+argv, and frozen request, and enforces platform-bound verification through OS
+image load (e.g. holding a Windows `FILE_SHARE_READ`-only handle across
+verification and launch; failing closed where safe binding cannot be
+guaranteed). Each run isolates `current_dir` and agent config
+(`PI_CODING_AGENT_DIR` / `--agent-dir`) to an empty per-invocation temp root
+under a default-deny environment allowlist with no shell-command credential
+hooks, passes JSON-framed request bytes strictly over stdin, enforces
+wall-clock timeout and stdout/stderr byte caps with pre-execution stable-Rust
+Windows non-breakaway Job Object attachment (`CREATE_NO_WINDOW` +
+`CREATE_SUSPENDED` / `ChildExt::main_thread_handle` or direct Win32
+`CreateProcessW` + `PROC_THREAD_ATTRIBUTE_JOB_LIST`) or Unix process-group
+kill, and re-verifies `SourceSnapshot` and disk stamp before offering inline
+diff application. Arbitrary user executables, full-file selection replacement,
+and silent per-session trust bypasses are refused.
 
 Transport and adapter failures are converted to content-free diagnostics;
 credentials, request bodies, CLI payloads, and provider/CLI response bodies are
@@ -1175,7 +1181,9 @@ Ordered by how cheap they are:
   Approved Revision, uncached Translation segments, and—under the 2026-12-15
   contract amendment—selection-scoped built-in read-only local coding agent CLI
   adapters) can transmit disclosed document content off-device or spawn a local
-  CLI subprocess. Opening, editing, rendering, searching, discovery, local
-  translation cache reads, context resolution, and recovery remain strictly
-  local-only. The Web preview's sandbox and resource policy are separate from
-  model transport. See Web preview isolation above.
+  coding agent CLI subprocess. Opening, editing, rendering (aside from the
+  explicit local PlantUML diagram helper when installed), searching, discovery,
+  local translation cache reads, context resolution, and recovery issue no
+  outbound model requests and spawn no agent CLI. The Web preview's sandbox and
+  resource policy are separate from model transport. See Web preview isolation
+  above.
