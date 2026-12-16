@@ -14,7 +14,9 @@ mod windows;
 #[cfg(windows)]
 pub(crate) use windows::FrozenImage;
 #[cfg(all(windows, test))]
-pub(crate) use windows::{freeze_ancestors_for_test, start_for_test};
+pub(crate) use windows::{
+    freeze_ancestors_for_test, same_object_at_path_for_test, same_object_for_test, start_for_test,
+};
 
 #[cfg(unix)]
 mod unix;

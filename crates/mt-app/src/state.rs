@@ -284,6 +284,11 @@ pub struct AppState {
     pub agent_edit_status: Signal<Option<SharedString>>,
     pub(crate) agent_edit_status_error: Signal<bool>,
     pub(crate) agent_edit_request: RequestSlot<AgentEditOrigin>,
+    /// The tab whose verification/hash/scratch preparation is on a worker
+    /// thread, if any: no filesystem work runs on the UI thread.
+    pub(crate) agent_edit_preparing: Signal<Option<u64>>,
+    /// Supersedes a preparation whose answer must be discarded.
+    pub(crate) agent_edit_prepare: TicketSlot,
     /// How many hunks the last `Done` discarded undecided (never written);
     /// zero when there is nothing to report.
     pub revision_not_applied: Signal<usize>,
@@ -546,6 +551,8 @@ impl AppState {
             agent_edit_status: signal(None),
             agent_edit_status_error: signal(false),
             agent_edit_request: RequestSlot::new(),
+            agent_edit_preparing: signal(None),
+            agent_edit_prepare: TicketSlot::new(),
             vault,
             guard: signal(None),
             conflict_compare: signal(None),
@@ -640,6 +647,7 @@ impl AppState {
             // The destination's own open state; a first activation keeps
             // what is on screen (a probe may have opened the field).
             self.load_review_open(id);
+            self.load_agent_edit_session(id);
         }
         self.set_active_id(id);
         if changed {

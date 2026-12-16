@@ -135,6 +135,19 @@ fn agent_body(
         S::AgentDigest.text(language),
         identity.digest_hex().to_owned(),
     )));
+    list = list.child(
+        view()
+            .test_id("consent-agent-model")
+            .child(row(S::AgentModel.text(language), agent.model().to_owned())),
+    );
+    list = list.child(view().test_id("consent-agent-endpoint").child(row(
+        S::AgentEndpoint.text(language),
+        agent.endpoint().to_owned(),
+    )));
+    list = list.child(view().test_id("consent-agent-argv").child(row(
+        S::AgentArguments.text(language),
+        agent.argv().join(" "),
+    )));
     list = list.child(row(
         S::AgentProfile.text(language),
         format!("{} {}", identity.profile(), identity.profile_version()),

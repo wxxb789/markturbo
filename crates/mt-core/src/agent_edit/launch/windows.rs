@@ -14,7 +14,7 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::mem::size_of;
-use std::os::windows::fs::FileExt as _;
+use std::os::windows::fs::{FileExt as _, OpenOptionsExt as _};
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::os::windows::process::{ChildExt as _, CommandExt as _};
 use std::path::{Path, PathBuf};
@@ -23,9 +23,9 @@ use std::sync::Arc;
 use sha2::{Digest as _, Sha256};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    VOLUME_NAME_DOS,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -42,6 +42,9 @@ pub(crate) struct FrozenImage {
     /// Held for the run's lifetime: its share mode is what refuses an
     /// in-place write, delete or rename of the verified image.
     _leaf: File,
+    /// The verified leaf's 128-bit file identity, compared again immediately
+    /// before the image is loaded.
+    leaf_id: FILE_ID_INFO,
     /// Held from the volume root down: no component can be swapped.
     _ancestors: Vec<File>,
     canonical: PathBuf,
@@ -60,23 +63,24 @@ impl FrozenImage {
         if !fs_primitives::opened_metadata_is_regular_file(&metadata) {
             return Err(AgentEditError::ImagePathInvalid);
         }
-        let volume = volume_serial(&leaf)?;
+        let leaf_id = file_id(&leaf)?;
         let canonical = final_path(&leaf)?;
         if !is_drive_path(&canonical) {
             return Err(AgentEditError::ImageIdentityUnavailable);
         }
         let digest = digest_of(&leaf)?;
-        let ancestors = freeze_ancestors(&canonical, volume)?;
+        let ancestors = freeze_ancestors(&canonical, leaf_id.VolumeSerialNumber)?;
         // Now that no ancestor can be swapped, prove the canonical path names
         // the object already verified before the run may start.
         let reopened = fs_primitives::open_entry_no_follow(&canonical, FILE_SHARE_READ.0)
             .map_err(open_error)?;
-        if file_id(&leaf)? != file_id(&reopened)? {
+        if !same_file_id(&leaf_id, &file_id(&reopened)?) {
             return Err(AgentEditError::ImageIdentityUnavailable);
         }
         drop(reopened);
         Ok(Self {
             _leaf: leaf,
+            leaf_id,
             _ancestors: ancestors,
             canonical,
             digest,
@@ -89,6 +93,36 @@ impl FrozenImage {
 
     pub(crate) fn digest(&self) -> [u8; 32] {
         self.digest
+    }
+
+    /// The final launch verification: the held leaf still hashes to the
+    /// verified bytes, the canonical path still names that exact OS object
+    /// (volume serial + 128-bit file id), and every held ancestor still names
+    /// the directory it was opened as. Any mismatch fails closed before
+    /// `CreateProcessW`.
+    pub(crate) fn verify_unchanged(&self) -> Result<(), AgentEditError> {
+        if digest_of(&self._leaf)? != self.digest {
+            return Err(AgentEditError::ImageIdentityUnavailable);
+        }
+        if !same_file_id(&self.leaf_id, &file_id(&self._leaf)?) {
+            return Err(AgentEditError::ImageIdentityUnavailable);
+        }
+        let reopened = fs_primitives::open_entry_no_follow(&self.canonical, FILE_SHARE_READ.0)
+            .map_err(open_error)?;
+        if !same_file_id(&self.leaf_id, &file_id(&reopened)?) {
+            return Err(AgentEditError::ImageIdentityUnavailable);
+        }
+        let paths: Vec<&Path> = self.canonical.ancestors().skip(1).collect();
+        if paths.len() != self._ancestors.len() {
+            return Err(AgentEditError::ImageIdentityUnavailable);
+        }
+        for (path, held) in paths.into_iter().zip(&self._ancestors) {
+            let reopened = open_ancestor(path)?;
+            if !same_file_id(&file_id(held)?, &file_id(&reopened)?) {
+                return Err(AgentEditError::ImageIdentityUnavailable);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -127,6 +161,7 @@ pub(crate) fn spawn(
     image: &FrozenImage,
     spec: &LaunchSpec<'_>,
 ) -> Result<ContainedChild, AgentEditError> {
+    image.verify_unchanged()?;
     let mut command = command(image.canonical(), spec);
     command.creation_flags((CREATE_SUSPENDED | CREATE_NO_WINDOW).0);
     let child = command.spawn().map_err(|_| AgentEditError::SpawnFailed)?;
@@ -178,8 +213,27 @@ pub(crate) fn start_for_test(child: std::process::Child) -> Result<ContainedChil
 pub(crate) fn freeze_ancestors_for_test(path: &Path) -> Result<(), AgentEditError> {
     let leaf = fs_primitives::open_entry_no_follow(path, FILE_SHARE_READ.0)
         .map_err(|_| AgentEditError::ImagePathInvalid)?;
-    let volume = volume_serial(&leaf)?;
+    let volume = file_id(&leaf)?.VolumeSerialNumber;
     freeze_ancestors(path, volume).map(|_| ())
+}
+
+/// Compare two live handles by the same volume serial + 128-bit file id the
+/// production verification uses, so a test can stage a same-path,
+/// different-object pair with real OS handles.
+#[cfg(test)]
+pub(crate) fn same_object_for_test(left: &File, right: &File) -> Result<bool, AgentEditError> {
+    Ok(same_file_id(&file_id(left)?, &file_id(right)?))
+}
+
+/// Whether `path` still names the frozen leaf's exact OS object.
+#[cfg(test)]
+pub(crate) fn same_object_at_path_for_test(
+    image: &FrozenImage,
+    path: &Path,
+) -> Result<bool, AgentEditError> {
+    let candidate =
+        fs_primitives::open_entry_no_follow(path, FILE_SHARE_READ.0).map_err(open_error)?;
+    Ok(same_file_id(&image.leaf_id, &file_id(&candidate)?))
 }
 
 fn create_job() -> Result<OwnedHandle, AgentEditError> {
@@ -251,13 +305,25 @@ fn file_id(file: &File) -> Result<FILE_ID_INFO, AgentEditError> {
     Ok(info)
 }
 
-fn volume_serial(file: &File) -> Result<u32, AgentEditError> {
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the handle is live and `info` is a correctly sized, aligned
-    // BY_HANDLE_FILE_INFORMATION.
-    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
-        .map_err(|_| AgentEditError::ImageIdentityUnavailable)?;
-    Ok(info.dwVolumeSerialNumber)
+/// Whether two live handles name the same OS file object: the volume serial
+/// plus the full 128-bit file id, so ReFS and Dev Drive identities are compared
+/// exactly.
+fn same_file_id(left: &FILE_ID_INFO, right: &FILE_ID_INFO) -> bool {
+    left.VolumeSerialNumber == right.VolumeSerialNumber
+        && left.FileId.Identifier == right.FileId.Identifier
+}
+
+/// Open one ancestor directory with real sharing-checked list access. Generic
+/// read would also deny delete sharing but says less: `FILE_LIST_DIRECTORY` is
+/// what the OS actually checks here, and omitting `FILE_SHARE_DELETE` is what
+/// turns the handle into a rename/swap lock for that component.
+fn open_ancestor(path: &Path) -> Result<File, AgentEditError> {
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY.0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+        .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+        .open(path)
+        .map_err(|_| AgentEditError::ImageIdentityUnavailable)
 }
 
 fn final_path(file: &File) -> Result<PathBuf, AgentEditError> {
@@ -318,20 +384,23 @@ fn is_drive_path(path: &Path) -> bool {
 /// Hold every ancestor from the volume root down: no reparse point, the
 /// leaf's volume, and no delete sharing, so nothing on the path can be
 /// renamed or replaced while the run holds them.
-fn freeze_ancestors(canonical: &Path, volume: u32) -> Result<Vec<File>, AgentEditError> {
+fn freeze_ancestors(canonical: &Path, volume: u64) -> Result<Vec<File>, AgentEditError> {
     let mut ancestors = Vec::new();
     for ancestor in canonical.ancestors().skip(1) {
-        let handle = fs_primitives::open_directory_no_follow(
-            ancestor,
-            (FILE_SHARE_READ | FILE_SHARE_WRITE).0,
-        )
-        .map_err(|_| AgentEditError::ImageIdentityUnavailable)?;
+        let handle = open_ancestor(ancestor)?;
         let metadata = handle
             .metadata()
             .map_err(|_| AgentEditError::ImageIdentityUnavailable)?;
+        let id = file_id(&handle)?;
         if !fs_primitives::opened_metadata_is_regular_directory(&metadata)
-            || volume_serial(&handle)? != volume
+            || id.VolumeSerialNumber != volume
         {
+            return Err(AgentEditError::ImageIdentityUnavailable);
+        }
+        // The held directory must still be the object the path names; a swap
+        // between the open and this check is refused rather than frozen.
+        let reopened = open_ancestor(ancestor)?;
+        if !same_file_id(&id, &file_id(&reopened)?) {
             return Err(AgentEditError::ImageIdentityUnavailable);
         }
         ancestors.push(handle);

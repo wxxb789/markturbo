@@ -27,7 +27,12 @@ use super::wire::AgentEditReplacement;
 /// A digest belongs here only after the real-image conformance run recorded
 /// against that exact image passed. Until then the list stays empty and every
 /// candidate is refused: the adapter fails closed rather than trusting a
-/// version range or an unverified install.
+/// version range or an unverified install. A local `pi v1.10.0` discovered
+/// through an install hint is therefore reported as [`ImageNotApproved`], not
+/// run: no conformance evidence for that exact digest has been recorded, and
+/// the manifest must never be filled from a local install or a guessed hash.
+///
+/// [`ImageNotApproved`]: AgentEditError::ImageNotApproved
 const BUILT_IN_IMAGES: &[TrustedImage] = &[];
 
 /// Shell shims that are never a coding agent, whatever they are named.
@@ -133,6 +138,8 @@ impl AgentEditImageIdentity {
 pub struct AgentEditDisclosure {
     identity: AgentEditImageIdentity,
     argv: Vec<String>,
+    model: String,
+    endpoint: String,
     selection_bytes: u64,
     context_bytes: u64,
 }
@@ -145,6 +152,16 @@ impl AgentEditDisclosure {
     /// The exact argument list the authorized run will receive.
     pub fn argv(&self) -> &[String] {
         &self.argv
+    }
+
+    /// The configured model id the run asks `pi` for.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// The configured provider base URL the run talks to.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
     }
 
     /// The mandatory read-only flags, for the card's disclosure rows.
@@ -205,6 +222,8 @@ pub struct PreparedAgentEdit {
     identity: AgentEditImageIdentity,
     image: FrozenImage,
     argv: Vec<String>,
+    model: String,
+    endpoint: String,
     environment: Vec<(String, String)>,
     scratch: ScratchDirs,
     limits: RunLimits,
@@ -229,6 +248,8 @@ impl PreparedAgentEdit {
         AgentEditDisclosure {
             identity: self.identity.clone(),
             argv: self.argv.clone(),
+            model: self.model.clone(),
+            endpoint: self.endpoint.clone(),
             selection_bytes: self.request.selection_bytes(),
             context_bytes: self.request.context_bytes(),
         }
@@ -391,7 +412,7 @@ impl AgentEditRuntime {
         let scratch = ScratchDirs::create(&self.provider.models_json())?;
         let profile = PiProfile;
         let argv = profile.argv(scratch.agent_dir(), &self.provider);
-        profile.verify_argv(&argv, scratch.agent_dir())?;
+        profile.verify_argv(&argv, scratch.agent_dir(), self.provider.model())?;
         let environment = profile.environment(
             scratch.agent_dir(),
             scratch.home(),
@@ -404,6 +425,8 @@ impl AgentEditRuntime {
             identity,
             image,
             argv,
+            model: self.provider.model().to_owned(),
+            endpoint: self.provider.base_url().to_owned(),
             environment,
             scratch,
             limits: self.limits,

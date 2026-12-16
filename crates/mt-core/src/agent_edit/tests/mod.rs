@@ -14,6 +14,7 @@ use super::{AgentEditAction, AgentEditRequest, AgentEditRuntime, RunLimits, Trus
 use crate::review::SourceSnapshot;
 
 mod platform;
+mod profile;
 mod run;
 mod scope;
 mod trust;
@@ -107,6 +108,24 @@ impl Stubs {
         let candidate = self.mode(mode);
         let runtime = self.runtime(candidate.clone(), RunLimits::default());
         (runtime, candidate)
+    }
+
+    /// A strict proper request whose test-only instruction names this stub
+    /// directory, so the compiled stub can report argv/env/cwd and write its
+    /// start sentinel on every platform (a sealed Linux image has no writable
+    /// `/proc/self/exe` parent).
+    fn request(&self, action: AgentEditAction, include_context: bool) -> AgentEditRequest {
+        let (start, end) = selection_bounds();
+        AgentEditRequest::new(
+            SOURCE,
+            SourceSnapshot::new(3, 0),
+            start,
+            end,
+            action,
+            &format!("mt-stub-dir={};", self.directory.path().display()),
+            include_context,
+        )
+        .expect("the probe selection is a strict proper range")
     }
 
     /// Every sentinel the stub writes when it starts.

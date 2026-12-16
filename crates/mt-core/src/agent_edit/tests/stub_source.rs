@@ -23,14 +23,28 @@ fn main() {
         .parent()
         .expect("the stub has a directory")
         .to_path_buf();
-    let _ = std::fs::write(directory.join(format!("spawned-{mode}")), b"ran");
 
     let mut stdin = String::new();
     let _ = std::io::stdin().read_to_string(&mut stdin);
+    // Test-only observability: the suite's request instruction names a
+    // sentinel directory, so the same assertions work for a copied image and
+    // for a Linux memfd whose `/proc/self/exe` has no writable parent. A
+    // grandchild takes the directory from the stub's own environment.
+    let signal_dir = field(&stdin, "instructions")
+        .and_then(|text| {
+            let (_, rest) = text.split_once("mt-stub-dir=")?;
+            Some(rest.split(';').next().unwrap_or_default().to_owned())
+        })
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("MT_STUB_SIGNAL_DIR").map(std::path::PathBuf::from))
+        .unwrap_or(directory);
+    let _ = std::fs::create_dir_all(&signal_dir);
+    let _ = std::fs::write(signal_dir.join(format!("spawned-{mode}")), b"ran");
 
     match mode.as_str() {
         "record" => {
-            record(&directory, &stdin);
+            record(&signal_dir, &stdin);
             reply(&stdin, "stop", false, true);
         }
         "sleep" => std::thread::sleep(Duration::from_secs(60)),
@@ -39,12 +53,20 @@ fn main() {
             reply(&stdin, "stop", false, true);
         }
         "tree" => {
-            let _ = std::process::Command::new(&exe).arg("--child").spawn();
+            let target = if cfg!(target_os = "linux") {
+                std::path::PathBuf::from("/proc/self/exe")
+            } else {
+                exe
+            };
+            let _ = std::process::Command::new(&target)
+                .arg("--child")
+                .env("MT_STUB_SIGNAL_DIR", &signal_dir)
+                .spawn();
             std::thread::sleep(Duration::from_secs(60));
         }
         "childsleep" => {
             std::thread::sleep(Duration::from_secs(2));
-            let _ = std::fs::write(directory.join("child-survived"), b"ran");
+            let _ = std::fs::write(signal_dir.join("child-survived"), b"ran");
             std::thread::sleep(Duration::from_secs(60));
         }
         "flood" => {

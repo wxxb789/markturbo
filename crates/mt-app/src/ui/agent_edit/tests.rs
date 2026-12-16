@@ -41,7 +41,6 @@ struct Observed {
     proposal: bool,
     scope_empty: String,
     scope_whole: String,
-    unverified: String,
     context_bytes: u64,
     selection_bytes: u64,
 }
@@ -211,6 +210,19 @@ fn the_consent_card_discloses_the_verified_image_argv_and_bytes() {
         );
     }
     assert!(app.shows("pi 1.10.0"), "the profile and its version");
+    assert!(app.shows("inline-edit-stub"), "the model id");
+    assert!(
+        app.shows("http://127.0.0.1:9/v1"),
+        "the configured endpoint"
+    );
+    for token in ["--agent-dir", "--provider", "--model inline-edit-stub"] {
+        assert!(
+            app.wait_for(&format!("id:consent-agent-argv >> text:/{token}/"))
+                .is_ok(),
+            "{token} is in the disclosed full argv: {:?}",
+            app.screen().texts()
+        );
+    }
     assert!(
         app.shows(&current_observation().digest),
         "the exact image digest"
@@ -296,10 +308,6 @@ fn UnverifiedProbe() -> impl IntoElement {
     observe(&state);
     let (start, end) = selection();
     state.begin_agent_edit_for_test(start, end, AgentEditAction::Tighten);
-    let status = state
-        .agent_edit_status
-        .with(|status| status.clone().unwrap_or_default().to_string());
-    publish(|observed| observed.unverified = status);
     field(state, Language::English)
 }
 
@@ -308,13 +316,17 @@ fn an_unverified_adapter_is_refused_without_running_anything() {
     let _serial = serial();
     let mut app = start::<UnverifiedProbe>();
     app.first_render().expect("render the probe");
+    app.wait_until("the refused adapter", Duration::from_secs(10), |_| {
+        current_observation()
+            .status
+            .contains("No verified local coding agent")
+    })
+    .expect("the refusal notice");
     let observed = current_observation();
     assert!(
-        observed
-            .unverified
-            .contains("No verified local coding agent"),
+        observed.status.contains("No verified local coding agent"),
         "{}",
-        observed.unverified
+        observed.status
     );
     assert!(!observed.pending);
     assert!(sentinels(&observed.dir).is_empty());
@@ -328,12 +340,15 @@ fn ContextProbe() -> impl IntoElement {
     let start = TEXT.find("alpha").expect("the word");
     let end = start + "alpha".len();
     state.begin_agent_edit_for_test(start, end, AgentEditAction::Rewrite);
-    if let Some(disclosure) = state.pending_agent_edit_disclosure() {
-        publish(|observed| {
-            observed.selection_bytes = disclosure.selection_bytes();
-            observed.context_bytes = disclosure.context_bytes();
-        });
-    }
+    let disclosure_state = state.clone();
+    effect(move || {
+        if let Some(disclosure) = disclosure_state.pending_agent_edit_disclosure() {
+            publish(|observed| {
+                observed.selection_bytes = disclosure.selection_bytes();
+                observed.context_bytes = disclosure.context_bytes();
+            });
+        }
+    });
     field(state, Language::English)
 }
 
@@ -342,6 +357,10 @@ fn the_disclosure_counts_selection_and_opted_in_context() {
     let _serial = serial();
     let mut app = start::<ContextProbe>();
     app.first_render().expect("render the probe");
+    app.wait_until("the disclosure counts", Duration::from_secs(10), |_| {
+        current_observation().selection_bytes == 5
+    })
+    .expect("the prepared disclosure");
     let observed = current_observation();
     assert_eq!(observed.selection_bytes, 5);
     assert!(
@@ -413,6 +432,11 @@ fn the_bar_opens_and_dismisses_without_disclosing_anything() {
     app.press("id:probe-open").expect("open");
     app.wait_for("id:agent-edit-bar").expect("the bar");
     assert!(!current_observation().pending, "nothing is disclosed yet");
+    app.press_key("escape").expect("escape closes the bar");
+    app.wait_for_gone("id:agent-edit-bar", Duration::from_secs(2))
+        .expect("escape closed the bar");
+    app.press("id:probe-open").expect("open again");
+    app.wait_for("id:agent-edit-bar").expect("the bar");
     app.press("id:probe-dismiss").expect("dismiss");
     app.wait_for_gone("id:agent-edit-bar", Duration::from_secs(2))
         .expect("dismissed");
@@ -522,7 +546,9 @@ fn editing_the_selection_while_the_proposal_is_shown_refuses_accept() {
         .expect("a status notice");
     let observed = current_observation();
     assert!(
-        observed.status.contains("Can't apply"),
+        observed
+            .status
+            .contains("The document changed while the local agent ran"),
         "{}",
         observed.status
     );
@@ -530,6 +556,60 @@ fn editing_the_selection_while_the_proposal_is_shown_refuses_accept() {
         observed.text.contains("ALPHA"),
         "the manual edit is untouched: {:?}",
         observed.text
+    );
+}
+
+#[component]
+fn EditElsewhereThenAcceptProbe() -> impl IntoElement {
+    let state = auto_send_state("echo", false);
+    let edit = state.clone();
+    view()
+        .w(px(1_200.0))
+        .h(px(900.0))
+        .child(field(state, Language::English))
+        .child(
+            view()
+                .test_id("probe-edit")
+                .focusable(false)
+                .on_press(move |_: &PressEvent| {
+                    if let Some(tab) = edit.active_tab() {
+                        let next = format!("{}outside", tab.text.get());
+                        tab.text.set(SharedString::from(next));
+                        tab.revision.update(|revision| *revision += 1);
+                        edit.note_edit(tab.id);
+                    }
+                })
+                .child(prims::rest("edit")),
+        )
+}
+
+#[test]
+fn an_edit_outside_the_selection_while_the_proposal_is_shown_refuses_accept() {
+    let _serial = serial();
+    let mut app = start::<EditElsewhereThenAcceptProbe>();
+    app.wait_for_within("id:agent-edit-proposal", Duration::from_secs(30))
+        .expect("the proposal");
+    app.press("id:probe-edit")
+        .expect("edit outside the selection");
+    app.press("id:agent-edit-accept").expect("accept");
+    app.wait_for_within("id:agent-edit-status", Duration::from_secs(10))
+        .expect("a stale notice");
+    let observed = current_observation();
+    assert!(
+        observed
+            .status
+            .contains("The document changed while the local agent ran"),
+        "{}",
+        observed.status
+    );
+    assert!(
+        observed.text.ends_with("outside"),
+        "the outside edit is untouched: {:?}",
+        observed.text
+    );
+    assert!(
+        !observed.text.contains(&expected_after_accept()[1..]),
+        "the agent replacement was not applied"
     );
 }
 
@@ -645,7 +725,12 @@ fn FileProbe() -> impl IntoElement {
             started.set(true);
             let (start, end) = selection();
             begin.begin_agent_edit_for_test(start, end, AgentEditAction::Rewrite);
-            begin.send_agent_edit();
+        }
+    });
+    let send = state.clone();
+    effect(move || {
+        if send.pending_consent_kind() == Some(RequestKind::AgentEdit) {
+            send.send_agent_edit();
         }
     });
     view()
@@ -671,4 +756,90 @@ fn a_file_backed_document_is_not_saved_by_accept() {
         before,
         "accept never writes to disk"
     );
+}
+
+#[test]
+fn a_disk_change_after_the_proposal_refuses_accept() {
+    let _serial = serial();
+    let mut app = start::<FileProbe>();
+    app.wait_for_within("id:agent-edit-proposal", Duration::from_secs(30))
+        .expect("the proposal");
+    let path = current_observation().path;
+    std::fs::write(&path, format!("{TEXT}external")).expect("an external change");
+    app.press("id:agent-edit-accept").expect("accept");
+    app.wait_for_within("id:agent-edit-status", Duration::from_secs(10))
+        .expect("the disk notice");
+    let observed = current_observation();
+    assert!(
+        observed.status.contains("changed on disk"),
+        "{}",
+        observed.status
+    );
+    assert_eq!(observed.text, TEXT, "the buffer is untouched");
+}
+
+#[component]
+fn DiskDuringRunProbe() -> impl IntoElement {
+    let state = AppState::new();
+    observe(&state);
+    let path =
+        crate::ui::test_support::probe_file("agent-edit-disk", "agent-edit.md", || TEXT.to_owned());
+    state.open_file(path);
+    trust_stub(&state, "slow", true);
+    let begin = state.clone();
+    let started = signal(false);
+    effect(move || {
+        if begin.active_tab().is_some() && !started.get() {
+            started.set(true);
+            let (start, end) = selection();
+            begin.begin_agent_edit_for_test(start, end, AgentEditAction::Rewrite);
+        }
+    });
+    let send = state.clone();
+    effect(move || {
+        if send.pending_consent_kind() == Some(RequestKind::AgentEdit) {
+            send.send_agent_edit();
+        }
+    });
+    view()
+        .w(px(1_200.0))
+        .h(px(900.0))
+        .child(field(state, Language::English))
+}
+
+#[test]
+fn a_disk_change_during_the_run_refuses_the_proposal() {
+    let _serial = serial();
+    let mut app = start::<DiskDuringRunProbe>();
+    app.wait_for("id:agent-edit-busy").expect("the run started");
+    app.wait_until("the tab path", Duration::from_secs(5), |_| {
+        !current_observation().path.as_os_str().is_empty()
+    })
+    .expect("the file-backed tab");
+    // Let preparation finish and the 400 ms stub run begin before changing the
+    // file, so the notice comes from the present-time disk stamp.
+    std::thread::sleep(Duration::from_millis(200));
+    let path = current_observation().path;
+    std::fs::write(&path, format!("{TEXT}external")).expect("an external change");
+    app.wait_until("the disk notice", Duration::from_secs(30), |_| {
+        current_observation().status.contains("changed on disk")
+    })
+    .expect("the disk notice");
+    let observed = current_observation();
+    assert_eq!(observed.text, TEXT, "the buffer is untouched");
+    assert!(!observed.proposal, "no proposal is shown");
+}
+
+#[test]
+fn escape_rejects_a_shown_proposal_without_touching_the_buffer() {
+    let _serial = serial();
+    let mut app = start::<RunProbe>();
+    app.wait_for_within("id:agent-edit-proposal", Duration::from_secs(30))
+        .expect("the proposal");
+    app.press_key("escape").expect("escape");
+    app.wait_for_gone("id:agent-edit-proposal", Duration::from_secs(10))
+        .expect("the proposal closed");
+    let observed = current_observation();
+    assert_eq!(observed.text, TEXT, "the buffer is byte-identical");
+    assert!(!observed.dirty, "a clean tab stays clean");
 }

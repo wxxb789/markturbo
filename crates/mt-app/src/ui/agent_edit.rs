@@ -56,7 +56,7 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
     let shown = state.agent_edit_view;
     watch_heat(shown, heat.clone());
     bind_keys(&state, heat.clone());
-    bind_busy_escape(&state);
+    bind_escape(&state);
 
     let header_state = state.clone();
     let status_state = state.clone();
@@ -355,11 +355,13 @@ fn bind_keys(state: &AppState, heat: Heat) {
     });
 }
 
-/// `Esc` cancels an inline agent run in flight, wherever the focus is.
-fn bind_busy_escape(state: &AppState) {
+/// `Esc` runs the room's one fixed layer order whenever the inline field is
+/// up: it cancels a preparation or run in flight, rejects a proposal, or
+/// closes the bar, in that precedence.
+fn bind_escape(state: &AppState) {
     let state = state.clone();
     effect(move || {
-        if !state.agent_edit_busy() {
+        if !state.agent_edit_field_open() {
             return;
         }
         let keys = state.clone();

@@ -1,20 +1,20 @@
 //! Real-process runs against the compiled stub: envelope delivery, isolation,
 //! limits, cancellation, and image-swap refusal.
 
+#![cfg(any(windows, target_os = "linux"))]
+
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-#[cfg(windows)]
 use std::{collections::BTreeMap, path::PathBuf};
 
 use super::super::{
     AgentEditAction, AgentEditConsent, AgentEditError, AgentEditReplacement, PreparedAgentEdit,
     RunLimits,
 };
-#[cfg(windows)]
 use super::super::{MANDATORY_FLAGS, request_envelope};
-use super::{Stubs, request, short_limits};
+use super::{Stubs, short_limits};
 
 fn prepare(
     stubs: &mut Stubs,
@@ -31,7 +31,6 @@ fn execute(prepared: PreparedAgentEdit) -> Result<AgentEditReplacement, AgentEdi
     prepared.execute(authorization, &AtomicBool::new(false))
 }
 
-#[cfg(windows)]
 struct Report {
     cwd: String,
     argv: Vec<String>,
@@ -39,7 +38,6 @@ struct Report {
     stdin: String,
 }
 
-#[cfg(windows)]
 fn report(stubs: &Stubs) -> Report {
     let text = fs::read_to_string(stubs.directory.path().join("record.txt")).expect("the report");
     let mut cwd = String::new();
@@ -78,16 +76,19 @@ fn report(stubs: &Stubs) -> Report {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn a_run_delivers_the_envelope_and_extracts_the_exact_replacement() {
     let mut stubs = Stubs::new();
-    let request = request(AgentEditAction::Tighten, false);
+    let request = stubs.request(AgentEditAction::Tighten, false);
     let envelope = request_envelope(&request);
     let prepared = prepare(&mut stubs, "record", &request);
     let work = prepared.work_dir().to_path_buf();
     let agent_dir = prepared.agent_dir().to_path_buf();
     let argv = prepared.argv().to_vec();
+    // The scratch tree is removed when the prepared run is consumed, so the
+    // kernel's canonical spelling of its working directory is captured first.
+    #[cfg(unix)]
+    let work_canonical = fs::canonicalize(&work).expect("the isolated work dir exists");
     // A host sentinel that must never reach the child.
     // SAFETY: the guard is process-global; this test only asserts the child
     // does not inherit it, and no other test reads these names.
@@ -119,10 +120,13 @@ fn a_run_delivers_the_envelope_and_extracts_the_exact_replacement() {
         !report.argv.iter().any(|token| token.contains("alpha")),
         "no source text in argv"
     );
+    #[cfg(windows)]
     assert_eq!(
         crate::workspace::long_path(PathBuf::from(&report.cwd).as_path()),
         crate::workspace::long_path(&work)
     );
+    #[cfg(unix)]
+    assert_eq!(PathBuf::from(&report.cwd), work_canonical);
     assert_eq!(
         report.environment.get("PI_CODING_AGENT_DIR"),
         Some(&agent_dir.to_string_lossy().into_owned())
@@ -173,7 +177,7 @@ fn a_run_delivers_the_envelope_and_extracts_the_exact_replacement() {
 #[test]
 fn stream_caps_kill_the_tree_before_the_timeout() {
     let mut stubs = Stubs::new();
-    let request = request(AgentEditAction::Tighten, false);
+    let request = stubs.request(AgentEditAction::Tighten, false);
     let (runtime, _) = stubs.runtime_for("flood");
     let limits = RunLimits {
         timeout: Duration::from_secs(20),
@@ -204,7 +208,7 @@ fn stream_caps_kill_the_tree_before_the_timeout() {
 #[test]
 fn a_timeout_kills_the_child_and_its_grandchild() {
     let mut stubs = Stubs::new();
-    let request = request(AgentEditAction::Tighten, false);
+    let request = stubs.request(AgentEditAction::Tighten, false);
     let (runtime, _) = stubs.runtime_for("tree");
     let runtime = runtime.with_limits(RunLimits {
         timeout: Duration::from_millis(1200),
@@ -212,7 +216,6 @@ fn a_timeout_kills_the_child_and_its_grandchild() {
     });
     let prepared = runtime.prepare(&request, None).expect("prepared");
     assert_eq!(execute(prepared).unwrap_err(), AgentEditError::TimedOut);
-    #[cfg(windows)]
     assert!(
         stubs
             .sentinels()
@@ -221,9 +224,7 @@ fn a_timeout_kills_the_child_and_its_grandchild() {
         "the grandchild was started before the kill: {:?}",
         stubs.sentinels()
     );
-    #[cfg(windows)]
     std::thread::sleep(Duration::from_millis(2500));
-    #[cfg(windows)]
     assert!(
         !stubs
             .sentinels()
@@ -237,7 +238,7 @@ fn a_timeout_kills_the_child_and_its_grandchild() {
 #[test]
 fn cancellation_kills_the_run_and_discards_nothing_into_the_buffer() {
     let mut stubs = Stubs::new();
-    let request = request(AgentEditAction::Tighten, false);
+    let request = stubs.request(AgentEditAction::Tighten, false);
     let (runtime, _) = stubs.runtime_for("sleep");
     let prepared = runtime.prepare(&request, None).expect("prepared");
     let mut consent = AgentEditConsent::new();
@@ -257,14 +258,13 @@ fn cancellation_kills_the_run_and_discards_nothing_into_the_buffer() {
         started.elapsed() < Duration::from_secs(5),
         "cancellation killed the sleeping child"
     );
-    #[cfg(windows)]
     assert!(stubs.sentinels().iter().any(|name| name == "spawned-sleep"));
 }
 
 #[test]
 fn non_zero_exit_and_non_text_output_are_refused() {
     let mut stubs = Stubs::new();
-    let request = request(AgentEditAction::Tighten, false);
+    let request = stubs.request(AgentEditAction::Tighten, false);
     assert_eq!(
         execute(prepare(&mut stubs, "exit3", &request)).unwrap_err(),
         AgentEditError::ExitFailed
@@ -286,7 +286,7 @@ fn wire_refusals_hold_end_to_end() {
         ("bad-json", AgentEditError::ReplacementMalformed),
     ];
     let mut stubs = Stubs::new();
-    let request = request(AgentEditAction::Tighten, false);
+    let request = stubs.request(AgentEditAction::Tighten, false);
     for (mode, expected) in cases {
         assert_eq!(
             execute(prepare(&mut stubs, mode, &request)).unwrap_err(),
@@ -309,10 +309,10 @@ fn an_authorization_binds_one_preparation_only() {
     let mut stubs = Stubs::new();
     let (runtime, _) = stubs.runtime_for("echo");
     let first = runtime
-        .prepare(&request(AgentEditAction::Tighten, false), None)
+        .prepare(&stubs.request(AgentEditAction::Tighten, false), None)
         .expect("first");
     let second = runtime
-        .prepare(&request(AgentEditAction::Rewrite, false), None)
+        .prepare(&stubs.request(AgentEditAction::Rewrite, false), None)
         .expect("second");
     let mut consent = AgentEditConsent::new();
     let authorization = first.authorize(&mut consent).expect("consent");
@@ -332,7 +332,7 @@ fn an_authorization_binds_one_preparation_only() {
 #[test]
 fn a_prepared_image_cannot_be_written_deleted_or_renamed() {
     let mut stubs = Stubs::new();
-    let request = request(AgentEditAction::Tighten, false);
+    let request = stubs.request(AgentEditAction::Tighten, false);
     let candidate = stubs.mode("echo");
     let runtime = stubs.runtime(candidate.clone(), short_limits());
     let prepared = runtime.prepare(&request, None).expect("prepared");
@@ -354,7 +354,7 @@ fn a_prepared_image_cannot_be_written_deleted_or_renamed() {
 #[test]
 fn a_path_swap_after_verification_executes_the_sealed_image() {
     let mut stubs = Stubs::new();
-    let request = request(AgentEditAction::Tighten, false);
+    let request = stubs.request(AgentEditAction::Tighten, false);
     let candidate = stubs.mode("echo");
     let runtime = stubs.runtime(candidate.clone(), short_limits());
     let prepared = runtime.prepare(&request, None).expect("prepared");

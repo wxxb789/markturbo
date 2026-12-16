@@ -39,19 +39,24 @@ pub const MANDATORY_FLAGS: [&str; 12] = [
     "--no-approve",
 ];
 
-/// Flags the profile never passes: a custom executable, a shell, an extension,
-/// extra tools, an inline prompt or an inline credential are all out of scope.
-const FORBIDDEN_FLAGS: [&str; 9] = [
-    "-e",
-    "--extension",
-    "--api-key",
-    "--tools",
-    "-t",
-    "--system-prompt",
-    "--append-system-prompt",
-    "--no-builtin-tools",
-    "--",
+/// The flag-only switches the profile permits, exactly once each.
+const BOOLEAN_FLAGS: [&str; 10] = [
+    "--print",
+    "--no-session",
+    "--no-tools",
+    "--no-extensions",
+    "--no-mcp",
+    "--no-skills",
+    "--no-prompt-templates",
+    "--no-themes",
+    "--no-context-files",
+    "--no-approve",
 ];
+
+/// The value-carrying switches the profile permits, exactly once each. Every
+/// other flag — a custom executable or prompt, an extension, an inline
+/// credential, a positional argument — is outside the built-in profile.
+const VALUE_FLAGS: [&str; 4] = ["--mode", "--agent-dir", "--provider", "--model"];
 
 /// The wire API pi uses for the configured MarkTurbo endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,6 +182,12 @@ impl PiProfile {
 
     /// The full argument list (without the program) for one run.
     pub fn argv(self, agent_dir: &Path, provider: &AgentEditProvider) -> Vec<String> {
+        self.argv_for(agent_dir, provider.model())
+    }
+
+    /// The full argument list for `model`, split out so verification compares
+    /// against the same owner that builds it.
+    fn argv_for(self, agent_dir: &Path, model: &str) -> Vec<String> {
         vec![
             "--print".to_owned(),
             "--mode".to_owned(),
@@ -195,34 +206,70 @@ impl PiProfile {
             "--provider".to_owned(),
             PROVIDER_ID.to_owned(),
             "--model".to_owned(),
-            provider.model().to_owned(),
+            model.to_owned(),
         ]
     }
 
-    /// Refuse any argv that is not exactly the profile's safe shape.
-    pub fn verify_argv(self, argv: &[String], agent_dir: &Path) -> Result<(), AgentEditError> {
-        let flag_value = |flag: &str| {
-            argv.windows(2)
-                .find(|pair| pair[0] == flag)
-                .map(|pair| pair[1].as_str())
-        };
+    /// Refuse any argv that is not exactly the profile's safe shape: every
+    /// permitted switch appears once, every value pair is the expected one,
+    /// and no other token appears at all. An unknown flag, a repeated flag, a
+    /// positional argument or an invalid provider/model fails closed.
+    pub fn verify_argv(
+        self,
+        argv: &[String],
+        agent_dir: &Path,
+        model: &str,
+    ) -> Result<(), AgentEditError> {
+        let agent_dir = agent_dir.to_string_lossy();
+        // Refuse a model the profile would never put in the value slot, even
+        // when the caller passes it as the expected value.
+        if model.trim().is_empty()
+            || model.trim() != model
+            || model.len() > 200
+            || model.chars().any(char::is_control)
+        {
+            return Err(AgentEditError::ForbiddenFlag);
+        }
+        let mut seen: Vec<&str> = Vec::with_capacity(MANDATORY_FLAGS.len() + VALUE_FLAGS.len());
+        let mut index = 0;
+        while index < argv.len() {
+            let flag = argv[index].as_str();
+            if flag.chars().any(char::is_control) {
+                return Err(AgentEditError::ForbiddenFlag);
+            }
+            let value = if BOOLEAN_FLAGS.contains(&flag) {
+                None
+            } else if VALUE_FLAGS.contains(&flag) {
+                let value = argv.get(index + 1).ok_or(AgentEditError::ForbiddenFlag)?;
+                if value.chars().any(char::is_control) {
+                    return Err(AgentEditError::ForbiddenFlag);
+                }
+                Some(value.as_str())
+            } else {
+                return Err(AgentEditError::ForbiddenFlag);
+            };
+            if seen.contains(&flag) {
+                return Err(AgentEditError::ForbiddenFlag);
+            }
+            seen.push(flag);
+            match (flag, value) {
+                ("--mode", Some("json")) => {}
+                ("--agent-dir", Some(value)) if value == agent_dir.as_ref() => {}
+                ("--provider", Some(PROVIDER_ID)) => {}
+                ("--model", Some(value)) if value == model => {}
+                (_, None) => {}
+                _ => return Err(AgentEditError::ForbiddenFlag),
+            }
+            index += if value.is_some() { 2 } else { 1 };
+        }
         for flag in MANDATORY_FLAGS {
-            if flag != "--mode" && !argv.iter().any(|token| token == flag) {
+            if !seen.contains(&flag) {
                 return Err(AgentEditError::MandatoryFlagMissing);
             }
         }
-        if flag_value("--mode") != Some("json") {
-            return Err(AgentEditError::MandatoryFlagMissing);
-        }
-        if flag_value("--agent-dir") != Some(agent_dir.to_string_lossy().as_ref()) {
-            return Err(AgentEditError::ForbiddenFlag);
-        }
-        if flag_value("--provider") != Some(PROVIDER_ID) {
-            return Err(AgentEditError::ForbiddenFlag);
-        }
-        for token in argv {
-            if FORBIDDEN_FLAGS.contains(&token.as_str()) || token.chars().any(char::is_control) {
-                return Err(AgentEditError::ForbiddenFlag);
+        for flag in ["--provider", "--model"] {
+            if !seen.contains(&flag) {
+                return Err(AgentEditError::MandatoryFlagMissing);
             }
         }
         Ok(())

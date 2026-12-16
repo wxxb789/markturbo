@@ -35,6 +35,7 @@ pub(crate) enum S {
     AgentEditSelectionNeeded,
     AgentEditWholeFile,
     AgentEditUnavailable,
+    AgentEditPreparing,
     AgentEditPrepareFailed,
     AgentEditReady,
     AgentEditNoChange,
@@ -160,6 +161,10 @@ impl S {
             (S::AgentEditUnavailable, Language::Chinese) => {
                 "没有可用的已验证本地编程智能体。请在设置中检查模型和 API 密钥。"
             }
+            (S::AgentEditPreparing, Language::English) => {
+                "Verifying the local agent and freezing the selection…"
+            }
+            (S::AgentEditPreparing, Language::Chinese) => "正在验证本地智能体并冻结选区…",
             (S::AgentEditPrepareFailed, Language::English) => {
                 "The inline agent edit could not be prepared"
             }

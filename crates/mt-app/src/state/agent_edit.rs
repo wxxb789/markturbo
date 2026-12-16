@@ -17,6 +17,7 @@ use mt_core::review::{
     revision::{RevisionChange, RevisionEdit, RevisionLimits, RevisionProposal},
 };
 
+use super::tabs::TabSession;
 use super::*;
 
 /// The tab and snapshot one inline agent edit was frozen for.
@@ -42,6 +43,9 @@ pub struct AgentEditView {
     pub tab_id: u64,
     pub before: String,
     pub after: String,
+    /// The tab revision the proposal was validated against. Any edit after
+    /// this refuses Accept, not only an edit inside the selected span.
+    pub(crate) revision: u64,
 }
 
 impl AppState {
@@ -54,10 +58,15 @@ impl AppState {
 
     /// Close the bar and discard any proposal without touching the buffer.
     pub fn dismiss_agent_edit(&self) {
+        if let Some(tab_id) = self.active_id_untracked() {
+            self.cancel_agent_edit_owned_by(tab_id);
+        } else {
+            self.agent_edit_prepare.supersede();
+            self.agent_edit_preparing.set(None);
+        }
         self.clear_agent_edit_proposal();
         self.agent_edit_bar_open.set(false);
-        self.agent_edit_status.set(None);
-        self.agent_edit_status_error.set(false);
+        self.clear_agent_edit_status();
     }
 
     /// Whether the docked inline agent surface belongs to the field.
@@ -78,9 +87,15 @@ impl AppState {
 
     /// An inline agent edit is in flight on the active tab.
     pub fn agent_edit_busy(&self) -> bool {
+        let Some(active) = self.active_id() else {
+            return false;
+        };
         self.agent_edit_request
             .owner_tracked()
-            .is_some_and(|origin| self.active_id() == Some(origin.tab_id))
+            .is_some_and(|origin| origin.tab_id == active)
+            || self
+                .agent_edit_preparing
+                .with(|preparing| *preparing == Some(active))
     }
 
     pub(crate) fn agent_edit_view_tracked(&self) -> Option<AgentEditView> {
@@ -144,7 +159,11 @@ impl AppState {
 
     /// Freeze `range` of `text` and prepare one adapter run. Split from
     /// [`start_agent_edit_with`](Self::start_agent_edit_with) so a headless
-    /// test can drive the same path without a mounted editor.
+    /// test can drive the same path without a mounted editor. Only the
+    /// allocation-light request validation runs here; image discovery,
+    /// hashing, scratch creation and argv verification run on a worker thread
+    /// and return through the app's async task, so no filesystem I/O blocks
+    /// the UI thread.
     pub(crate) fn begin_agent_edit(
         &self,
         tab: Tab,
@@ -180,19 +199,94 @@ impl AppState {
             }
         };
         let workspace = self.with_workspace_root(|root| root.map(Path::to_path_buf));
-        let prepared = match runtime.prepare(&request, workspace.as_deref()) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                self.set_agent_edit_status(agent_edit_prepare_text(language, error), true);
-                return;
-            }
-        };
         let stamp = (!tab.untitled).then(|| tab.loaded.borrow().stamp.clone());
         let origin = AgentEditOrigin {
             tab_id: tab.id,
             snapshot,
         };
         let selection = request.selection().to_owned();
+        let ticket = self.agent_edit_prepare.begin();
+        self.agent_edit_preparing.set(Some(tab.id));
+        self.set_agent_edit_status(flow_copy::S::AgentEditPreparing.text(language), false);
+        let state = self.clone();
+        let request = request.clone();
+        let call = AgentEditPrepare {
+            origin,
+            range,
+            selection,
+            stamp,
+            language,
+        };
+        self.spawn_task(async move {
+            let prepared = blocking(move || runtime.prepare(&request, workspace.as_deref())).await;
+            match prepared {
+                Ok(Ok(prepared)) => state.finish_agent_edit_prepare(ticket, call, prepared),
+                Ok(Err(error)) => {
+                    if state.accept_agent_edit_prepare(ticket, call.origin.tab_id) {
+                        state.set_agent_edit_status(
+                            agent_edit_prepare_text(call.language, error),
+                            true,
+                        );
+                    }
+                }
+                Err(_) => {
+                    if state.accept_agent_edit_prepare(ticket, call.origin.tab_id) {
+                        state.set_agent_edit_status(
+                            flow_copy::S::AgentEditPrepareFailed.text(call.language),
+                            true,
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    /// Whether this preparation still owns the newest ticket, clearing the
+    /// busy marker when it does.
+    fn accept_agent_edit_prepare(&self, ticket: Ticket, tab_id: u64) -> bool {
+        if !self.agent_edit_prepare.accepts(ticket) {
+            return false;
+        }
+        if self.agent_edit_preparing.get_untracked() == Some(tab_id) {
+            self.agent_edit_preparing.set(None);
+        }
+        true
+    }
+
+    /// Land a prepared run: only on its still-active, unedited tab, and only
+    /// when no other consent card is waiting. The hash, verification and
+    /// scratch creation already happened on the worker thread.
+    fn finish_agent_edit_prepare(
+        &self,
+        ticket: Ticket,
+        call: AgentEditPrepare,
+        prepared: PreparedAgentEdit,
+    ) {
+        let AgentEditPrepare {
+            origin,
+            range,
+            selection,
+            stamp,
+            language,
+        } = call;
+        if !self.accept_agent_edit_prepare(ticket, origin.tab_id) {
+            return;
+        }
+        if self.active_id_untracked() != Some(origin.tab_id) {
+            self.clear_agent_edit_status_for(origin.tab_id);
+            return;
+        }
+        let Some(tab) = self.tab(origin.tab_id) else {
+            return;
+        };
+        if tab.revision.get_untracked() != origin.snapshot.revision {
+            self.set_agent_edit_status(flow_copy::S::AgentEditStale.text(language), true);
+            return;
+        }
+        if self.pending_consent_kind().is_some() {
+            self.set_agent_edit_status(flow_copy::S::AgentEditBusy.text(language), true);
+            return;
+        }
         let disclosure = SharedString::from(format!(
             "{} {}",
             prepared.disclosure().image().profile(),
@@ -215,6 +309,9 @@ impl AppState {
     /// Withdraw the waiting inline agent consent.
     pub fn cancel_agent_edit(&self) {
         self.cancel_pending_consent_of(RequestKind::AgentEdit);
+        if let Some(tab_id) = self.active_id_untracked() {
+            self.cancel_agent_edit_prepare_for(tab_id);
+        }
     }
 
     /// What the waiting inline agent consent discloses, when one waits.
@@ -232,6 +329,7 @@ impl AppState {
 
     pub(super) fn cancel_agent_edit_owned_by(&self, tab_id: u64) {
         let language = self.settings.get().language;
+        let cancelled_prepare = self.cancel_agent_edit_prepare_for(tab_id);
         if self
             .with_pending_agent_edit(|pending| pending.origin.tab_id)
             .is_some_and(|owner| owner == tab_id)
@@ -254,11 +352,25 @@ impl AppState {
         {
             self.clear_agent_edit_proposal();
         }
-        if cancelled_run {
-            self.set_agent_edit_status(flow_copy::S::AgentEditCancelled.text(language), false);
+        if cancelled_run || cancelled_prepare {
+            self.set_agent_edit_status_for(
+                tab_id,
+                flow_copy::S::AgentEditCancelled.text(language),
+                false,
+            );
         } else {
-            self.clear_agent_edit_status();
+            self.clear_agent_edit_status_for(tab_id);
         }
+    }
+
+    /// Discard a preparation running for `tab_id`, returning whether one was.
+    fn cancel_agent_edit_prepare_for(&self, tab_id: u64) -> bool {
+        if self.agent_edit_preparing.get_untracked() != Some(tab_id) {
+            return false;
+        }
+        self.agent_edit_prepare.supersede();
+        self.agent_edit_preparing.set(None);
+        true
     }
 
     /// Spend one-use consent and run the prepared adapter off the UI thread.
@@ -302,10 +414,12 @@ impl AppState {
                 return;
             }
             state.agent_edit_request.finish(ticket);
+            let tab_id = call.origin.tab_id;
             match result {
                 Ok(Ok(replacement)) => state.present_agent_edit(call, replacement.into_text()),
-                Ok(Err(error)) => state.set_agent_edit_edit_error(error),
-                Err(error) => state.set_agent_edit_status(
+                Ok(Err(error)) => state.set_agent_edit_edit_error(tab_id, error),
+                Err(error) => state.set_agent_edit_status_for(
+                    tab_id,
                     flow_copy::failed(flow_copy::S::AgentEditFailed, language, &error),
                     true,
                 ),
@@ -327,15 +441,27 @@ impl AppState {
                 .get(range.0..range.1)
                 .is_some_and(|bytes| bytes == call.selection);
         if !unchanged {
-            self.set_agent_edit_status(flow_copy::S::AgentEditStale.text(language), true);
+            self.set_agent_edit_status_for(
+                call.origin.tab_id,
+                flow_copy::S::AgentEditStale.text(language),
+                true,
+            );
             return;
         }
         if agent_edit_disk_changed(&tab, call.stamp.as_ref()) {
-            self.set_agent_edit_status(flow_copy::S::AgentEditDiskChanged.text(language), true);
+            self.set_agent_edit_status_for(
+                call.origin.tab_id,
+                flow_copy::S::AgentEditDiskChanged.text(language),
+                true,
+            );
             return;
         }
         if replacement == call.selection {
-            self.set_agent_edit_status(flow_copy::S::AgentEditNoChange.text(language), true);
+            self.set_agent_edit_status_for(
+                call.origin.tab_id,
+                flow_copy::S::AgentEditNoChange.text(language),
+                true,
+            );
             return;
         }
         let range = match ByteRange::new(range.0 as u64, range.1 as u64) {
@@ -363,7 +489,7 @@ impl AppState {
                     }
                     _ => flow_copy::S::AgentEditFailed.text(language),
                 };
-                self.set_agent_edit_status(text, true);
+                self.set_agent_edit_status_for(call.origin.tab_id, text, true);
                 return;
             }
         };
@@ -371,11 +497,16 @@ impl AppState {
             tab_id: call.origin.tab_id,
             before: proposal.hunks()[0].expected_source().to_owned(),
             after: replacement,
+            revision: call.origin.snapshot.revision,
         };
         *self.agent_edit_ledger.borrow_mut() = Some(RevisionLedger::new(view.tab_id, &proposal));
         *self.agent_edit_stamp.borrow_mut() = call.stamp;
         self.agent_edit_view.set(Some(view));
-        self.set_agent_edit_status(flow_copy::S::AgentEditReady.text(language), false);
+        self.set_agent_edit_status_for(
+            call.origin.tab_id,
+            flow_copy::S::AgentEditReady.text(language),
+            false,
+        );
     }
 
     /// Replace exactly the proposed bytes in memory. Never saves; records one
@@ -392,6 +523,12 @@ impl AppState {
         let Some(tab) = self.tab(view.tab_id) else {
             return false;
         };
+        // Any edit anywhere after the proposal was shown refuses Accept: the
+        // frozen SourceSnapshot is the authority, not only the selected span.
+        if tab.revision.get_untracked() != view.revision {
+            self.set_agent_edit_status(flow_copy::S::AgentEditStale.text(language), true);
+            return false;
+        }
         if !tab.untitled && agent_edit_disk_changed(&tab, self.agent_edit_stamp.borrow().as_ref()) {
             self.set_agent_edit_status(flow_copy::S::AgentEditDiskChanged.text(language), true);
             return false;
@@ -404,6 +541,11 @@ impl AppState {
                 self.set_agent_edit_status(flow_copy::S::AgentEditCannotApply.text(language), true);
                 return false;
             };
+            if ledger.tab_id() != view.tab_id {
+                drop(slot);
+                self.set_agent_edit_status(flow_copy::S::AgentEditCannotApply.text(language), true);
+                return false;
+            }
             match ledger.set_applied(ChangeId(0), true, &current) {
                 Ok(next) => next,
                 Err(_) => {
@@ -446,22 +588,77 @@ impl AppState {
     }
 
     fn clear_agent_edit_status(&self) {
+        if let Some(tab_id) = self.active_id_untracked() {
+            self.clear_agent_edit_status_for(tab_id);
+        } else {
+            self.clear_agent_edit_status_signals();
+        }
+    }
+
+    fn clear_agent_edit_status_signals(&self) {
         self.agent_edit_status.set(None);
         self.agent_edit_status_error.set(false);
     }
 
     fn set_agent_edit_status(&self, text: impl Into<SharedString>, error: bool) {
-        self.agent_edit_status.set(Some(text.into()));
-        self.agent_edit_status_error.set(error);
+        let text = text.into();
+        if let Some(tab_id) = self.active_id_untracked() {
+            self.set_agent_edit_status_for(tab_id, text, error);
+        } else {
+            self.agent_edit_status.set(Some(text));
+            self.agent_edit_status_error.set(error);
+        }
     }
 
-    fn set_agent_edit_edit_error(&self, error: AgentEditError) {
+    /// Store a notice with the tab it belongs to; only that tab's shown field
+    /// sees it.
+    fn set_agent_edit_status_for(&self, tab_id: u64, text: impl Into<SharedString>, error: bool) {
+        let text = text.into();
+        self.update_tab_session(tab_id, |session| {
+            session.agent_edit_status = Some((text.clone(), error));
+        });
+        if self.active_id_untracked() == Some(tab_id) {
+            self.agent_edit_status.set(Some(text));
+            self.agent_edit_status_error.set(error);
+        }
+    }
+
+    fn clear_agent_edit_status_for(&self, tab_id: u64) {
+        self.update_tab_session(tab_id, |session| session.agent_edit_status = None);
+        if self.active_id_untracked() == Some(tab_id) {
+            self.clear_agent_edit_status_signals();
+        }
+    }
+
+    /// Copy the shown inline agent state into `tab_id`'s record on a switch.
+    pub(super) fn store_shown_agent_edit(&self, _tab_id: u64, session: &mut TabSession) {
+        session.agent_edit_open = self.agent_edit_bar_open.get_untracked();
+        session.agent_edit_status = self
+            .agent_edit_status
+            .get_untracked()
+            .map(|text| (text, self.agent_edit_status_error.get_untracked()));
+    }
+
+    /// Show `tab_id`'s recorded inline agent field state on a switch.
+    pub(super) fn load_agent_edit_session(&self, tab_id: u64) {
+        let session = self.tab_session(tab_id);
+        self.agent_edit_bar_open.set(session.agent_edit_open);
+        match session.agent_edit_status {
+            Some((text, error)) => {
+                self.agent_edit_status.set(Some(text));
+                self.agent_edit_status_error.set(error);
+            }
+            None => self.clear_agent_edit_status_signals(),
+        }
+    }
+
+    fn set_agent_edit_edit_error(&self, tab_id: u64, error: AgentEditError) {
         let language = self.settings.get().language;
         let text = match error {
             AgentEditError::Cancelled => flow_copy::S::AgentEditCancelled.text(language),
             _ => flow_copy::S::AgentEditFailed.text(language),
         };
-        self.set_agent_edit_status(text, error != AgentEditError::Cancelled);
+        self.set_agent_edit_status_for(tab_id, text, error != AgentEditError::Cancelled);
     }
 
     /// The runtime a production invocation uses: the shared model settings and
@@ -502,14 +699,13 @@ impl AppState {
         start: usize,
         end: usize,
         action: AgentEditAction,
-    ) -> bool {
+    ) {
         let Some(tab) = self.active_tab() else {
-            return false;
+            return;
         };
         let text = tab.text.get().to_string();
         let language = self.settings.get().language;
         self.begin_agent_edit(tab, &text, (start, end), action, "", language);
-        self.pending_consent_kind() == Some(RequestKind::AgentEdit)
     }
 }
 
@@ -521,6 +717,16 @@ struct AgentEditCall {
     range: (usize, usize),
     selection: String,
     stamp: Option<FileStamp>,
+}
+
+/// The frozen context a preparation returns with, carried into
+/// [`AppState::finish_agent_edit_prepare`] as one value.
+struct AgentEditPrepare {
+    origin: AgentEditOrigin,
+    range: (usize, usize),
+    selection: String,
+    stamp: Option<FileStamp>,
+    language: Language,
 }
 
 fn agent_edit_disk_changed(tab: &Tab, stamp: Option<&FileStamp>) -> bool {

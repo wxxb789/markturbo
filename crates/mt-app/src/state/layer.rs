@@ -48,7 +48,7 @@ pub enum ClosedLayer {
 /// The layers, top first. Every Escape binding calls
 /// [`AppState::escape_top_layer`], so which layer closes never depends on
 /// which binding the keymap offered the key to.
-const LAYERS: [Layer; 19] = [
+const LAYERS: [Layer; 20] = [
     Layer {
         up: |state| state.title_menu_is_open(),
         escape: |state| {
@@ -193,6 +193,16 @@ const LAYERS: [Layer; 19] = [
         up: |state| state.agent_edit_view_tracked().is_some(),
         escape: |state| {
             state.reject_agent_edit();
+            Some(ClosedLayer::AgentEdit)
+        },
+        focus: LayerFocus::Editor,
+    },
+    Layer {
+        // The open bar with no proposal or run above it: Escape closes the
+        // field it opened.
+        up: |state| state.agent_edit_field_open(),
+        escape: |state| {
+            state.dismiss_agent_edit();
             Some(ClosedLayer::AgentEdit)
         },
         focus: LayerFocus::Editor,

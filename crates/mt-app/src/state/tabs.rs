@@ -17,6 +17,10 @@ pub(super) struct TabSession {
     pub(super) binding: Option<ReviewOrigin>,
     /// Whether the tab left its Review field open.
     pub(super) review_open: bool,
+    /// Whether the tab left the inline agent field open.
+    pub(super) agent_edit_open: bool,
+    /// The tab's own inline agent notice and whether it is an error.
+    pub(super) agent_edit_status: Option<(SharedString, bool)>,
     /// Why the tab's last Review attempt could not be prepared.
     pub(super) unavailable: Option<ReviewUnavailable>,
     /// The tab's Revision session.
@@ -33,6 +37,8 @@ impl TabSession {
         self.view.is_none()
             && self.binding.is_none()
             && !self.review_open
+            && !self.agent_edit_open
+            && self.agent_edit_status.is_none()
             && self.unavailable.is_none()
             && self.revision.is_empty()
             && !self.undo.borrow().has_state()
@@ -181,6 +187,7 @@ impl AppState {
     pub(super) fn store_shown_tab_session(&self, tab_id: u64) {
         let mut session = self.tab_session(tab_id);
         self.store_shown_review(tab_id, &mut session);
+        self.store_shown_agent_edit(tab_id, &mut session);
         session.revision = self.shown_revision_session();
         self.put_tab_session(tab_id, session);
     }
