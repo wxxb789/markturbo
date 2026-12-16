@@ -4,10 +4,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::super::{
-    AgentEditAction, AgentEditConsent, AgentEditError, MANDATORY_FLAGS, PROVIDER_ID, RunLimits,
-    TrustedReleaseManifest,
-};
+use super::super::{AgentEditAction, AgentEditError, RunLimits, TrustedReleaseManifest};
+#[cfg(any(windows, target_os = "linux"))]
+use super::super::{AgentEditConsent, MANDATORY_FLAGS, PROVIDER_ID};
 use super::{Stubs, request, short_limits};
 
 fn executable(path: &Path, bytes: &[u8]) -> PathBuf {
@@ -115,6 +114,7 @@ fn a_workspace_planted_image_is_refused() {
     );
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn unapproved_and_tampered_images_are_refused_without_spawning() {
     let mut stubs = Stubs::new();
@@ -136,6 +136,7 @@ fn unapproved_and_tampered_images_are_refused_without_spawning() {
     assert!(!stubs.any_spawned());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn an_approved_image_discloses_its_identity_argv_and_bytes() {
     let mut stubs = Stubs::new();
@@ -195,6 +196,7 @@ fn an_approved_image_discloses_its_identity_argv_and_bytes() {
     );
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn one_consent_authorizes_exactly_one_run() {
     let mut stubs = Stubs::new();
@@ -212,6 +214,7 @@ fn one_consent_authorizes_exactly_one_run() {
     assert!(!authorization.binding().iter().all(|byte| *byte == 0));
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn the_scratch_tree_is_isolated_and_has_no_command_hooks() {
     let mut stubs = Stubs::new();

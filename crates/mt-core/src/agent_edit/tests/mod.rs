@@ -104,6 +104,7 @@ impl Stubs {
         test_support::runtime(candidate, self.images.clone(), limits)
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     fn runtime_for(&mut self, mode: &str) -> (AgentEditRuntime, PathBuf) {
         let candidate = self.mode(mode);
         let runtime = self.runtime(candidate.clone(), RunLimits::default());
@@ -114,6 +115,7 @@ impl Stubs {
     /// directory, so the compiled stub can report argv/env/cwd and write its
     /// start sentinel on every platform (a sealed Linux image has no writable
     /// `/proc/self/exe` parent).
+    #[cfg(any(windows, target_os = "linux"))]
     fn request(&self, action: AgentEditAction, include_context: bool) -> AgentEditRequest {
         let (start, end) = selection_bounds();
         AgentEditRequest::new(
