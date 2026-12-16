@@ -1,12 +1,12 @@
 # Goal 28 — Inline Agent-Assisted Editing via Local Coding Agent CLI
 
-Status: ready
+Status: archived — merged in `1d3b2b5` (PR #157, 2026-12-16); upstream-verified `pi v1.10.0` conformance, `BUILT_IN_IMAGES` manifest entry, and functional live-desktop inline agent-edit E2E verified in [Goal 29 live-desktop evidence](../../goal-29-live-desktop-e2e.md); ≥60 Hz visual/motion polish tracked in [Goal 24](../24-gui-e2e-verification.md#6-deferred-60-hz-motion--frame-cost-checks-from-goals-2628)
 
 **Prerequisite:** [Goal 27](27-direct-manual-editing-and-safe-save.md) accepted (reliable in-place editing, selection coordinates, per-tab Undo/Redo, dirty tracking, and atomic safe save in place).
 
-**Contract Amendment:** **Satisfied** — the owner-approved narrow contract amendment to [`PRODUCT.md`](../../PRODUCT.md) (Local-First And Model-Data Policy, Explicit Non-Goals, and 2026-12-15 Approval Record) and [`docs/architecture.md`](../architecture.md) (one-use authorization & local read-only CLI adapter boundary) is committed alongside this refinement.
+**Contract Amendment:** **Satisfied** — the owner-approved narrow contract amendment to [`PRODUCT.md`](../../../PRODUCT.md) (Local-First And Model-Data Policy, Explicit Non-Goals, and 2026-12-15 Approval Record) and [`docs/architecture.md`](../../architecture.md) (one-use authorization & local read-only CLI adapter boundary) is committed alongside this refinement.
 
-**Core Design:** [Goals 25–28 Core Design](../design/goals-25-28-core-design.md).
+**Core Design:** [Goals 25–28 Core Design](../../design/goals-25-28-core-design.md).
 
 ## Purpose & Intended Advance
 

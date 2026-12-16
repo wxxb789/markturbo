@@ -137,6 +137,26 @@ cargo test --profile release -p mt-core --test performance -- --ignored --nocapt
 The first run parses the 10,000-line fixture inside its bound; the second is the
 opt-in 100,000-line probe. Record the pass/fail and wall times.
 
+### 6. Deferred ≥60 Hz motion & frame-cost checks from Goals 26–28
+
+Functional live-desktop E2E for Goals 25–28 was verified on Windows 11 x64 on
+2026-12-16 ([`docs/goal-29-live-desktop-e2e.md`](../goal-29-live-desktop-e2e.md)),
+but the same ~32 Hz RDP / `SPI_GETCLIENTAREAANIMATION = False` session cannot
+certify frame-rate- or animation-dependent criteria. Those remaining high-Hz
+items are tracked here alongside Goal 21's desktop walk-through so they do not
+lose an active home when Goals 26–28 are archived:
+
+- **Goal 26 (bilingual pane):** live-desktop visual polish and synchronized
+  scroll smoothness on Windows 11 x64 at ≥60 Hz with Animation effects ON
+  ([archive/26](archive/26-side-by-side-bilingual-translation.md)).
+- **Goal 27 (large-file manual editing):** live-desktop typing frame-cost
+  measurement (`mt.py probe frame`) on Windows 11 x64 at ≥60 Hz
+  ([archive/27](archive/27-direct-manual-editing-and-safe-save.md)).
+- **Goal 28 (inline agent edit):** live-desktop spatial motion & visual polish
+  (proposal heat ignite/cool, cold-struck diff presentation, consent filament
+  charge) on Windows 11 x64 at ≥60 Hz with Animation effects ON
+  ([archive/28](archive/28-inline-agent-assisted-editing.md)).
+
 ## Done when
 
 1. The `DwmFlush` preflight passes, and its numbers are in the record.
@@ -150,6 +170,9 @@ opt-in 100,000-line probe. Record the pass/fail and wall times.
 5. `docs/goal-21-acceptance.md` carries the results and Goal 21's Done when 6
    and 7 are marked only when their evidence is complete. No number is ever
    estimated or copied from another machine.
+6. The deferred ≥60 Hz motion & frame-cost checks from Goals 26–28 (section 6
+   above) are recorded alongside Goal 21's walk-through in
+   `docs/goal-29-live-desktop-e2e.md` (or `docs/goal-21-acceptance.md`).
 
 ## Failure control
 

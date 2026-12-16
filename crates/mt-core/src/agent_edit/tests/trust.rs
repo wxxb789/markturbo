@@ -20,10 +20,22 @@ fn executable(path: &Path, bytes: &[u8]) -> PathBuf {
 }
 
 #[test]
-fn the_built_in_manifest_trusts_nothing() {
+fn the_built_in_manifest_fails_closed_for_unlisted_and_tampered_digests() {
     let manifest = TrustedReleaseManifest::built_in();
     assert!(manifest.approved([0_u8; 32]).is_none());
     assert!(manifest.approved([0xff_u8; 32]).is_none());
+    // Every approved entry must be bound to the built-in profile version and
+    // must reject single-bit perturbations without trusting nearby digests.
+    for entry in manifest.entries() {
+        assert_eq!(entry.profile_version(), super::super::PROFILE_VERSION);
+        assert_eq!(manifest.approved(entry.sha256()), Some(entry));
+        for bit in [0_usize, 15, 31] {
+            let mut tampered = entry.sha256();
+            tampered[bit] ^= 0x01;
+            assert!(manifest.approved(tampered).is_none());
+        }
+    }
+    assert!(!manifest.entries().is_empty());
 }
 
 #[test]
