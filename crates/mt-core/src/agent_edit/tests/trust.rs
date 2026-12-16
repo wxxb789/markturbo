@@ -20,22 +20,22 @@ fn executable(path: &Path, bytes: &[u8]) -> PathBuf {
 }
 
 #[test]
-fn the_built_in_manifest_approves_only_conformance_verified_digests() {
+fn the_built_in_manifest_fails_closed_for_unlisted_and_tampered_digests() {
     let manifest = TrustedReleaseManifest::built_in();
     assert!(manifest.approved([0_u8; 32]).is_none());
     assert!(manifest.approved([0xff_u8; 32]).is_none());
-    let pi_1_10_0_win_x64 = [
-        0x84, 0xd4, 0x31, 0x91, 0x3f, 0x85, 0x8e, 0x84, 0x93, 0xd7, 0x74, 0x55, 0xda, 0x54, 0x0a,
-        0xb5, 0xdd, 0xa8, 0xa9, 0x5b, 0x27, 0xe1, 0xdb, 0x65, 0xcf, 0x8c, 0xf2, 0x8b, 0x6b, 0x64,
-        0xb3, 0x5c,
-    ];
-    let approved = manifest
-        .approved(pi_1_10_0_win_x64)
-        .expect("conformance-verified pi v1.10.0 Windows x64 image is approved");
-    assert_eq!(approved.profile_version(), "1.10.0");
-    let mut tampered = pi_1_10_0_win_x64;
-    tampered[0] ^= 0x01;
-    assert!(manifest.approved(tampered).is_none());
+    // Every approved entry must be bound to the built-in profile version and
+    // must reject single-bit perturbations without trusting nearby digests.
+    for entry in manifest.entries() {
+        assert_eq!(entry.profile_version(), super::super::PROFILE_VERSION);
+        assert_eq!(manifest.approved(entry.sha256()), Some(entry));
+        for bit in [0_usize, 15, 31] {
+            let mut tampered = entry.sha256();
+            tampered[bit] ^= 0x01;
+            assert!(manifest.approved(tampered).is_none());
+        }
+    }
+    assert!(!manifest.entries().is_empty());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # Goal 28 — Inline Agent-Assisted Editing via Local Coding Agent CLI
 
-Status: archived — merged in `1d3b2b5` (PR #157, 2026-12-16); real `pi v1.10.0` conformance, `BUILT_IN_IMAGES` manifest entry, and live-desktop inline agent-edit E2E verified in [Goal 29 live-desktop evidence](../../goal-29-live-desktop-e2e.md)
+Status: archived — merged in `1d3b2b5` (PR #157, 2026-12-16); upstream-verified `pi v1.10.0` conformance, `BUILT_IN_IMAGES` manifest entry, and functional live-desktop inline agent-edit E2E verified in [Goal 29 live-desktop evidence](../../goal-29-live-desktop-e2e.md); ≥60 Hz visual/motion polish tracked in [Goal 24](../24-gui-e2e-verification.md#6-deferred-60-hz-motion--frame-cost-checks-from-goals-2628)
 
 **Prerequisite:** [Goal 27](27-direct-manual-editing-and-safe-save.md) accepted (reliable in-place editing, selection coordinates, per-tab Undo/Redo, dirty tracking, and atomic safe save in place).
 

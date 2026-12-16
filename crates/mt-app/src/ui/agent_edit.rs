@@ -143,14 +143,27 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
                 view()
                     .test_id("agent-edit-hints")
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(SPACE_2))
                     .child(prims::kbd("A"))
-                    .child(prims::faint(S::AcceptHint.text(language)))
+                    .child(
+                        view()
+                            .test_id("agent-edit-hint-accept")
+                            .child(prims::faint(S::AcceptHint.text(language))),
+                    )
                     .child(prims::kbd("R"))
-                    .child(prims::faint(S::RejectHint.text(language)))
+                    .child(
+                        view()
+                            .test_id("agent-edit-hint-reject")
+                            .child(prims::faint(S::RejectHint.text(language))),
+                    )
                     .child(prims::kbd("Esc"))
-                    .child(prims::faint(S::DismissHint.text(language)))
+                    .child(
+                        view()
+                            .test_id("agent-edit-hint-dismiss")
+                            .child(prims::faint(S::DismissHint.text(language))),
+                    )
             },
         ))
 }
@@ -170,6 +183,7 @@ fn prompt_bar(state: AppState, language: Language) -> impl IntoElement {
         .gap(px(SPACE_2))
         .child(
             view()
+                .test_id("agent-edit-actions")
                 .flex_row()
                 .flex_wrap()
                 .items_center()
@@ -215,6 +229,7 @@ fn prompt_bar(state: AppState, language: Language) -> impl IntoElement {
         ))
         .child(
             view()
+                .test_id("agent-edit-run-row")
                 .flex_row()
                 .flex_wrap()
                 .items_center()
@@ -224,7 +239,11 @@ fn prompt_bar(state: AppState, language: Language) -> impl IntoElement {
                     i18n::t(language, Key::AgentEditRun).to_owned(),
                     move || run_state.start_agent_edit(AgentEditAction::Custom),
                 ))
-                .child(prims::faint(S::ScopeHint.text(language))),
+                .child(
+                    view()
+                        .test_id("agent-edit-scope-hint")
+                        .child(prims::faint(S::ScopeHint.text(language))),
+                ),
         )
 }
 
@@ -405,3 +424,5 @@ fn field_height() -> f32 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wrap_tests;

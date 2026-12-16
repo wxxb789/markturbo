@@ -1,6 +1,6 @@
 # Goal 27 — Seamless Direct Manual Editing & Safe Save on Large Files
 
-Status: archived — merged in `9b69f2c` (PR #156, 2026-12-16); live-desktop manual editing, per-tab Undo/Redo & explicit safe-save verified in [Goal 29 live-desktop evidence](../../goal-29-live-desktop-e2e.md)
+Status: archived — merged in `9b69f2c` (PR #156, 2026-12-16); functional live-desktop manual editing, per-tab Undo/Redo & explicit safe-save verified in [Goal 29 live-desktop evidence](../../goal-29-live-desktop-e2e.md); ≥60 Hz typing frame-cost probe tracked in [Goal 24](../24-gui-e2e-verification.md#6-deferred-60-hz-motion--frame-cost-checks-from-goals-2628)
 
 **Prerequisite:** [Goal 25](25-instruction-skill-discovery-and-fullscreen-reading.md) merged (`09feeff`, PR #153 — unified artifact discovery and full-screen reading surface in place). Can run in parallel with or immediately after [Goal 26](26-side-by-side-bilingual-translation.md); if Goal 26 is already merged when Goal 27 runs, manual edits must also mark touched bilingual blocks stale without blocking keystrokes or triggering network calls.
 

@@ -24,23 +24,33 @@ use super::wire::AgentEditReplacement;
 
 /// Every built-in image the product ships.
 ///
-/// A digest belongs here only after the real-image conformance run recorded
-/// against that exact image passed. Unlisted digests fail closed as
-/// [`ImageNotApproved`] rather than trusting a version range or unverified
-/// install.
+/// The manifest must never be filled from an unverified local install or a
+/// guessed hash: every entry must cite both its verified upstream release
+/// artifact (URL + published checksum/signature check) and a recorded
+/// real-image conformance run against that exact digest. Unlisted digests fail
+/// closed as [`ImageNotApproved`] rather than trusting a version range or an
+/// unverified install.
 ///
 /// Verified images:
 /// - `pi v1.10.0` (Windows x64): SHA-256
 ///   `84d431913f858e8493d77455da540ab5dda8a95b27e1db65cf8cf28b6b64b35c`,
-///   conformance verified on 2026-12-16 against `docs/goal-29-live-desktop-e2e.md`
-///   (exact Goal 28 argv, `--agent-dir` + `PI_CODING_AGENT_DIR` + default-deny
-///   env isolation, JSON stdin envelope whitespace preservation, and JSONL
-///   `message_end`/`agent_settled` wire schema across `openai-completions`,
-///   `openai-responses`, and `anthropic-messages`).
+///   extracted from the official upstream GitHub release archive
+///   `https://github.com/earendil-works/pi/releases/download/v1.10.0/pi-windows-x64.zip`
+///   (archive SHA-256
+///   `ebfb395df6253aebf410f1efb27c8bc763d126b525f6a6b0adef6b952e5761cb`,
+///   verified against upstream `SHA256SUMS` at
+///   `https://github.com/earendil-works/pi/releases/download/v1.10.0/SHA256SUMS`;
+///   upstream does not Authenticode-sign `pi.exe`). Conformance verified on
+///   2026-12-16 via `crates/mt-core/tests/agent_edit_conformance.rs` and
+///   recorded in `docs/goal-29-live-desktop-e2e.md` (exact Goal 28 argv,
+///   planted `~/.pi/agent/models.json` command hook & context-file isolation,
+///   lossless whitespace JSON stdin envelope, and JSONL `message_end` /
+///   `agent_settled` across `openai-completions`, `openai-responses`, and
+///   `anthropic-messages` for both `stop` and `length`).
 ///
 /// [`ImageNotApproved`]: AgentEditError::ImageNotApproved
 const BUILT_IN_IMAGES: &[TrustedImage] = &[
-    // pi v1.10.0 (Windows x64): 84d431913f858e8493d77455da540ab5dda8a95b27e1db65cf8cf28b6b64b35c
+    // Upstream release: earendil-works/pi v1.10.0 pi-windows-x64.zip -> pi.exe
     TrustedImage::new([
         0x84, 0xd4, 0x31, 0x91, 0x3f, 0x85, 0x8e, 0x84, 0x93, 0xd7, 0x74, 0x55, 0xda, 0x54, 0x0a,
         0xb5, 0xdd, 0xa8, 0xa9, 0x5b, 0x27, 0xe1, 0xdb, 0x65, 0xcf, 0x8c, 0xf2, 0x8b, 0x6b, 0x64,
@@ -112,6 +122,11 @@ impl TrustedReleaseManifest {
         self.images
             .iter()
             .find(|image| image.sha256 == sha256 && image.profile_version == PROFILE_VERSION)
+    }
+
+    /// Every conformance-verified image entry in this manifest.
+    pub fn entries(&self) -> &[TrustedImage] {
+        &self.images
     }
 }
 

@@ -261,7 +261,7 @@ Measured on integrated post-Goal-28 head (`1d3b2b54`, `--profile release`):
 - `cargo test --profile release -p mt-core --test performance -- --ignored --nocapture`:
   **PASS** (`3 passed; 0 failed; 2 filtered out`, wall time **105.12 s**).
 
-**Check 2 — Frame-cost gate on `main` (`1d3b2b54`) and post-manifest build (`c8f98735`): MEASURED ON ~32 Hz RDP (not a ≥60 Hz gate pass)**
+**Check 2 — Frame-cost gate on `main` (`1d3b2b54`) and post-manifest build (`c8f98735` from pre-commit `1d3b2b54` + `BUILT_IN_IMAGES` manifest update): MEASURED ON ~32 Hz RDP (not a ≥60 Hz gate pass)**
 
 Run 1 — `main` `1d3b2b54` (`markturbo.exe` SHA-256
 `1c3907d28cdcb9133e84dbbe90760cd632868b5c1f1150a582cc9c4b0710216e`, composition
@@ -276,7 +276,9 @@ lines, view: split`, `presented: true`, `incomplete: 0`, `intervals: 629`):
 | `card-enter` | 20/20 | 160 | 31.23 | 31.89 | 41.84 | 21.65 / 27.80 / 32.85 |
 | `card-exit` | 20/20 | 138 | 31.24 | 32.01 | 32.91 | 21.76 / 25.79 / 26.54 |
 
-Run 2 — Post-manifest release build (`markturbo.exe` SHA-256
+Run 2 — Post-manifest release build built from `1d3b2b54` plus the `pi v1.10.0`
+`BUILT_IN_IMAGES` manifest entry (prior to the subsequent `ui/agent_edit.rs`
+wrap fix in `5b4b6efd`; `markturbo.exe` SHA-256
 `c8f987350d6ad8a1ffe435d875cf37f0ca842728aaeca0c546c318a67fa2f588`, composition
 median `31.29 ms`, `layout: wide`, `window_pt: [1280, 800]`, `document: 10000
 lines, view: split`, `presented: true`, `incomplete: 0`, `intervals: 619`):
@@ -295,6 +297,13 @@ Honest assessment (why Goal 21 Done when 6 and Goal 24 remain **pending**):
   p95 regression bound (`banner-reveal` −0.18 ms, `sidebar-collapse` −1.42 ms,
   `sidebar-expand` −3.36 ms, `card-enter` +0.06 ms, `card-exit` +0.29 ms vs.
   `a6f6d46` `before`).
+- On Run 2 (`c8f98735`), two scenarios **exceed** the relative `before` p95
+  + 1 ms bound (`sidebar-collapse` 38.26 vs. 36.98 ms = **+1.28 ms**;
+  `card-enter` 33.14 vs. 31.83 ms = **+1.31 ms**), and `card-exit` shows an
+  elevated `first_frame_ms` p95 of **94.77 ms** (3 skipped ~32 Hz compositor
+  ticks on RDP). Because Run 2 only changed a static byte slice in
+  `mt-core::agent_edit::trust`, this run-to-run variance further illustrates
+  that ~32 Hz RDP composition jitter corrupts the frame-cost signal.
 - However, the active RDP compositor is capped at ~32 Hz (`DwmFlush` median
   `31.22–31.29 ms`), leaving <1.8 ms of jitter headroom under the 33 ms absolute
   ceiling, so 4/5 scenarios on Run 1 (`33.52–41.84 ms`) and 5/5 scenarios on

@@ -304,11 +304,15 @@ frozen snapshot and disk stamp both when the proposal arrives and again when
 Accept is pressed (any intervening edit, not only one inside the selection,
 refuses), and presents a single-span
 `RevisionProposal`; Accept writes only those bytes through the ledger and one
-ordinary undo step, Reject writes nothing. The shipped manifest lists no image
-until a real-image conformance run against that exact digest is recorded, so
-the adapter fails closed rather than trusting an install location — a locally
-installed `pi v1.10.0` is a discovery hint only and reports `ImageNotApproved`
-until such evidence exists. The inline field's open state and notice are
+ordinary undo step, Reject writes nothing. The shipped manifest lists only
+upstream-verified, conformance-tested release digests (currently `pi v1.10.0`
+Windows x64, SHA-256
+`84d431913f858e8493d77455da540ab5dda8a95b27e1db65cf8cf28b6b64b35c`, verified
+against `earendil-works/pi` release `v1.10.0` `pi-windows-x64.zip` /
+`SHA256SUMS` and `crates/mt-core/tests/agent_edit_conformance.rs`); any
+unlisted binary digest on any platform still fails closed as
+`ImageNotApproved` rather than trusting an install location. The inline field's
+open state and notice are
 per-tab, and Escape follows the room's one layer stack for preparation, run,
 proposal and bar close.
 
