@@ -239,6 +239,81 @@ its own comparison: after `p95 ≤ before p95 + 1 ms`, and no frame above 33 ms
 inside an after-build animation window. Done when 7 stays pending until the
 live foreground desktop walk-through and `720×480` floor pass completely.
 
+#### Goal 24 re-verification on integrated post-Goal-28 head, 2026-12-16 (Check 5 PASS; `720×480` Settings overflow CLOSED; Checks 1–2 remain RDP ~32 Hz composition-capped & `SPI_GETCLIENTAREAANIMATION = False`)
+
+Host: Windows 11 x64 (`10.0.26300`, 125% / 120 DPI), active restored RDP
+session (`quser` STATE `Active`), `SPI_GETCLIENTAREAANIMATION = False` (OS
+reduced motion active).
+
+**Entry condition (`DwmFlush` preflight, 80 waits):**
+
+- Median **31.27 ms**, p95 **31.98 ms**, max **32.38 ms** (~32 Hz RDP refresh).
+  Passes `mt.py probe frame`'s `< 33 ms` preflight guard, but remains an
+  RDP-throttled ~32 Hz clock (~31.25 ms nominal refresh) rather than a ≥60 Hz
+  local display refresh.
+
+**Check 5 — Large-document performance probes (Done when 6 first half): PASS**
+
+Measured on integrated post-Goal-28 head (`1d3b2b54`, `--profile release`):
+
+- `cargo test --profile release -p mt-core --test performance -- --nocapture`:
+  **PASS** (`2 passed; 0 failed; 3 ignored`, wall time **4.32 s**).
+- `cargo test --profile release -p mt-core --test performance -- --ignored --nocapture`:
+  **PASS** (`3 passed; 0 failed; 2 filtered out`, wall time **105.12 s**).
+
+**Check 2 — Frame-cost gate on `main` (`1d3b2b54`) and post-manifest build (`c8f98735`): MEASURED ON ~32 Hz RDP (not a ≥60 Hz gate pass)**
+
+Run 1 — `main` `1d3b2b54` (`markturbo.exe` SHA-256
+`1c3907d28cdcb9133e84dbbe90760cd632868b5c1f1150a582cc9c4b0710216e`, composition
+median `31.22 ms`, `layout: wide`, `window_pt: [1280, 800]`, `document: 10000
+lines, view: split`, `presented: true`, `incomplete: 0`, `intervals: 629`):
+
+| Scenario | Windows | Frames | p50 ms | p95 ms | max ms | First frame p50 / p95 / max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `banner-reveal` | 20/20 | 165 | 31.27 | 31.82 | 33.52 | 15.28 / 25.42 / 26.16 |
+| `sidebar-collapse` | 20/20 | 138 | 30.74 | 35.56 | 37.40 | 19.21 / 35.21 / 41.15 |
+| `sidebar-expand` | 20/20 | 128 | 31.18 | 32.02 | 37.40 | 44.29 / 52.98 / 53.12 |
+| `card-enter` | 20/20 | 160 | 31.23 | 31.89 | 41.84 | 21.65 / 27.80 / 32.85 |
+| `card-exit` | 20/20 | 138 | 31.24 | 32.01 | 32.91 | 21.76 / 25.79 / 26.54 |
+
+Run 2 — Post-manifest release build (`markturbo.exe` SHA-256
+`c8f987350d6ad8a1ffe435d875cf37f0ca842728aaeca0c546c318a67fa2f588`, composition
+median `31.29 ms`, `layout: wide`, `window_pt: [1280, 800]`, `document: 10000
+lines, view: split`, `presented: true`, `incomplete: 0`, `intervals: 619`):
+
+| Scenario | Windows | Frames | p50 ms | p95 ms | max ms | First frame p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `banner-reveal` | 20/20 | 161 | 31.20 | 32.24 | 41.55 | 27.77 |
+| `sidebar-collapse` | 20/20 | 138 | 30.40 | 38.26 | 40.24 | 45.60 |
+| `sidebar-expand` | 20/20 | 125 | 31.10 | 32.36 | 38.55 | 56.44 |
+| `card-enter` | 20/20 | 162 | 31.09 | 33.14 | 45.29 | 26.02 |
+| `card-exit` | 20/20 | 117 | 31.04 | 32.39 | 34.35 | 94.77 |
+
+Honest assessment (why Goal 21 Done when 6 and Goal 24 remain **pending**):
+
+- On Run 1 (`1d3b2b54`), all 5 scenarios remain within the relative `before`
+  p95 regression bound (`banner-reveal` −0.18 ms, `sidebar-collapse` −1.42 ms,
+  `sidebar-expand` −3.36 ms, `card-enter` +0.06 ms, `card-exit` +0.29 ms vs.
+  `a6f6d46` `before`).
+- However, the active RDP compositor is capped at ~32 Hz (`DwmFlush` median
+  `31.22–31.29 ms`), leaving <1.8 ms of jitter headroom under the 33 ms absolute
+  ceiling, so 4/5 scenarios on Run 1 (`33.52–41.84 ms`) and 5/5 scenarios on
+  Run 2 (`34.35–45.29 ms`) exceed 33 ms on single frames. Furthermore,
+  `SPI_GETCLIENTAREAANIMATION` was `False`, so full spatial animations were
+  substituted by reduced-motion fallbacks.
+- Goal 21 Done when 6 and Done when 7 therefore stay **pending** (and Goal 21
+  and Goal 24 stay **unarchived**) until measured on a ≥60 Hz presenting
+  display with OS Animation effects enabled.
+
+**Check 4 — `720×480` Settings overflow defect: CLOSED (PASS in light & dark)**
+
+- Re-verified on the live release window at `720×480` DIP (`900×600`+ client /
+  `918×647` outer px at 120 DPI) in both **light** and **dark** modes via UIA
+  bounding-box audit and visual screenshot inspection (`PrintWindow`):
+  `choice_row` `.flex_wrap()` (landed in `9584a34`, PR #131) wraps `OpenAI
+  Responses` cleanly onto a second line with **0 overflowing UIA controls** in
+  both appearances.
+
 ## Detection coverage
 
 Not a substitute for the numbers above: the probe's window bookkeeping (a

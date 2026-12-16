@@ -171,6 +171,7 @@ fn prompt_bar(state: AppState, language: Language) -> impl IntoElement {
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap(px(SPACE_3))
                 .child(prims::quiet_action(
@@ -215,6 +216,7 @@ fn prompt_bar(state: AppState, language: Language) -> impl IntoElement {
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap(px(SPACE_2))
                 .child(prims::primary_action(
@@ -316,12 +318,16 @@ fn status(state: AppState) -> impl IntoElement {
         .test_id("agent-edit-status")
         .flex_row()
         .items_center()
+        .w_full()
+        .min_w(px(0.0))
         .child(
             prims::rest(
                 state
                     .agent_edit_status
                     .with(|status| status.clone().unwrap_or_default()),
             )
+            .flex_1()
+            .min_w(px(0.0))
             .text_color(move || {
                 if error.get() {
                     tokens::palette().danger

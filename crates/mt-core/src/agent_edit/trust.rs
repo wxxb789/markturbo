@@ -25,15 +25,28 @@ use super::wire::AgentEditReplacement;
 /// Every built-in image the product ships.
 ///
 /// A digest belongs here only after the real-image conformance run recorded
-/// against that exact image passed. Until then the list stays empty and every
-/// candidate is refused: the adapter fails closed rather than trusting a
-/// version range or an unverified install. A local `pi v1.10.0` discovered
-/// through an install hint is therefore reported as [`ImageNotApproved`], not
-/// run: no conformance evidence for that exact digest has been recorded, and
-/// the manifest must never be filled from a local install or a guessed hash.
+/// against that exact image passed. Unlisted digests fail closed as
+/// [`ImageNotApproved`] rather than trusting a version range or unverified
+/// install.
+///
+/// Verified images:
+/// - `pi v1.10.0` (Windows x64): SHA-256
+///   `84d431913f858e8493d77455da540ab5dda8a95b27e1db65cf8cf28b6b64b35c`,
+///   conformance verified on 2026-12-16 against `docs/goal-29-live-desktop-e2e.md`
+///   (exact Goal 28 argv, `--agent-dir` + `PI_CODING_AGENT_DIR` + default-deny
+///   env isolation, JSON stdin envelope whitespace preservation, and JSONL
+///   `message_end`/`agent_settled` wire schema across `openai-completions`,
+///   `openai-responses`, and `anthropic-messages`).
 ///
 /// [`ImageNotApproved`]: AgentEditError::ImageNotApproved
-const BUILT_IN_IMAGES: &[TrustedImage] = &[];
+const BUILT_IN_IMAGES: &[TrustedImage] = &[
+    // pi v1.10.0 (Windows x64): 84d431913f858e8493d77455da540ab5dda8a95b27e1db65cf8cf28b6b64b35c
+    TrustedImage::new([
+        0x84, 0xd4, 0x31, 0x91, 0x3f, 0x85, 0x8e, 0x84, 0x93, 0xd7, 0x74, 0x55, 0xda, 0x54, 0x0a,
+        0xb5, 0xdd, 0xa8, 0xa9, 0x5b, 0x27, 0xe1, 0xdb, 0x65, 0xcf, 0x8c, 0xf2, 0x8b, 0x6b, 0x64,
+        0xb3, 0x5c,
+    ]),
+];
 
 /// Shell shims that are never a coding agent, whatever they are named.
 const SHELL_EXTENSIONS: [&str; 6] = ["cmd", "bat", "ps1", "vbs", "js", "wsf"];

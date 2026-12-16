@@ -4,9 +4,9 @@
 
 This document holds the cross-goal invariants shared by
 [Goal 25](../goals/archive/25-instruction-skill-discovery-and-fullscreen-reading.md) (merged in `09feeff`, PR #153),
-[Goal 26](../goals/26-side-by-side-bilingual-translation.md),
-[Goal 27](../goals/27-direct-manual-editing-and-safe-save.md), and
-[Goal 28](../goals/28-inline-agent-assisted-editing.md). Each goal links here
+[Goal 26](../goals/archive/26-side-by-side-bilingual-translation.md) (merged in `2c1d8c9`, PR #155),
+[Goal 27](../goals/archive/27-direct-manual-editing-and-safe-save.md) (merged in `9b69f2c`, PR #156), and
+[Goal 28](../goals/archive/28-inline-agent-assisted-editing.md) (merged in `1d3b2b5`, PR #157). Each goal links here
 instead of repeating or drifting from these contracts.
 
 ## Product Direction

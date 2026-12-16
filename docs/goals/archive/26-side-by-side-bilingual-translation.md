@@ -1,10 +1,10 @@
 # Goal 26 — Aligned Side-by-Side Bilingual Translation
 
-Status: ready
+Status: archived — merged in `2c1d8c9` (PR #155, 2026-12-16); live-desktop bilingual E2E & SQLite cache verified in [Goal 29 live-desktop evidence](../../goal-29-live-desktop-e2e.md)
 
-**Prerequisite:** [Goal 25](archive/25-instruction-skill-discovery-and-fullscreen-reading.md) merged (`09feeff`, PR #153 — unified `agent_artifacts::inventory` discovery and `state/reading.rs` / `ui/reading.rs` full-screen reading surface are in place).
+**Prerequisite:** [Goal 25](25-instruction-skill-discovery-and-fullscreen-reading.md) merged (`09feeff`, PR #153 — unified `agent_artifacts::inventory` discovery and `state/reading.rs` / `ui/reading.rs` full-screen reading surface are in place).
 
-**Core Design:** [Goals 25–28 Core Design](../design/goals-25-28-core-design.md).
+**Core Design:** [Goals 25–28 Core Design](../../design/goals-25-28-core-design.md).
 
 ## Purpose & Intended Advance
 
