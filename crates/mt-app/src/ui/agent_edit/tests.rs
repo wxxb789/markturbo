@@ -230,10 +230,10 @@ fn the_consent_card_discloses_the_verified_image_argv_and_bytes() {
         app.shows(&current_observation().digest),
         "the exact image digest"
     );
-    assert!(
-        app.shows(&current_observation().exe.to_string_lossy()),
-        "the verified executable path"
-    );
+    let exe = std::fs::canonicalize(current_observation().exe).expect("the stub's final path");
+    let exe = exe.to_string_lossy().into_owned();
+    let exe = exe.strip_prefix(r"\\?\").unwrap_or(&exe);
+    assert!(app.shows(exe), "the verified executable path");
     assert!(
         app.shows(&format!("{} B", SELECTION.len())),
         "the exact selected byte count"
