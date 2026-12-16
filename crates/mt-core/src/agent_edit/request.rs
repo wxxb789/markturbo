@@ -267,8 +267,8 @@ pub fn enclosing_context(
     Some((context_start, context_end))
 }
 
-/// A cap-sized window of whole lines around the selection, preferring lines
-/// before and after it in equal measure.
+/// A cap-sized window of whole lines around the selection, growing before and
+/// after it in turn so neither side is preferred when the cap is reached.
 fn window_around(
     lines: &[(usize, usize)],
     first_line: usize,
@@ -278,11 +278,19 @@ fn window_around(
 ) -> Option<(usize, usize)> {
     let mut first = first_line;
     let mut last = last_line;
-    while last + 1 < lines.len() && lines[last + 1].1 - lines[first].0 <= cap {
-        last += 1;
-    }
-    while first > 0 && lines[last].1 - lines[first - 1].0 <= cap {
-        first -= 1;
+    loop {
+        let mut grew = false;
+        if last + 1 < lines.len() && lines[last + 1].1 - lines[first].0 <= cap {
+            last += 1;
+            grew = true;
+        }
+        if first > 0 && lines[last].1 - lines[first - 1].0 <= cap {
+            first -= 1;
+            grew = true;
+        }
+        if !grew {
+            break;
+        }
     }
     if lines[last].1 - lines[first].0 < selection_len {
         return None;

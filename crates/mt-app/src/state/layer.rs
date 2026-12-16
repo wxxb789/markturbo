@@ -190,7 +190,7 @@ const LAYERS: [Layer; 20] = [
         focus: LayerFocus::Editor,
     },
     Layer {
-        up: |state| state.agent_edit_view_tracked().is_some(),
+        up: |state| state.agent_edit_active_view().is_some(),
         escape: |state| {
             state.reject_agent_edit();
             Some(ClosedLayer::AgentEdit)

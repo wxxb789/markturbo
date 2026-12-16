@@ -98,10 +98,6 @@ impl AppState {
                 .with(|preparing| *preparing == Some(active))
     }
 
-    pub(crate) fn agent_edit_view_tracked(&self) -> Option<AgentEditView> {
-        self.agent_edit_view.with(Clone::clone)
-    }
-
     /// The shown proposal when it belongs to `tab_id`.
     pub(crate) fn agent_edit_view_for(&self, tab_id: u64) -> Option<AgentEditView> {
         self.agent_edit_view
@@ -513,13 +509,9 @@ impl AppState {
     /// ordinary undo step so `Mod+Z` restores the reviewed text.
     pub fn accept_agent_edit(&self) -> bool {
         let language = self.settings.get().language;
-        let Some(view) = self.agent_edit_view_tracked() else {
+        let Some(view) = self.agent_edit_active_view() else {
             return false;
         };
-        if self.active_id_untracked() != Some(view.tab_id) {
-            self.set_agent_edit_status(flow_copy::S::AgentEditOtherTab.text(language), true);
-            return false;
-        }
         let Some(tab) = self.tab(view.tab_id) else {
             return false;
         };
@@ -577,6 +569,9 @@ impl AppState {
 
     /// Discard the proposal. The buffer and its dirty state are untouched.
     pub fn reject_agent_edit(&self) {
+        if self.agent_edit_active_view().is_none() {
+            return;
+        }
         self.clear_agent_edit_proposal();
         self.clear_agent_edit_status();
     }

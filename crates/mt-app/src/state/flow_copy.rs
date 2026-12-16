@@ -45,7 +45,6 @@ pub(crate) enum S {
     AgentEditCancelled,
     AgentEditConsentRejected,
     AgentEditBusy,
-    AgentEditOtherTab,
     AgentEditCannotApply,
     AgentEditFailed,
 }
@@ -203,10 +202,6 @@ impl S {
             (S::AgentEditConsentRejected, Language::Chinese) => "内联智能体编辑授权被拒绝",
             (S::AgentEditBusy, Language::English) => "An inline agent edit is already running.",
             (S::AgentEditBusy, Language::Chinese) => "已有内联智能体编辑正在运行。",
-            (S::AgentEditOtherTab, Language::English) => {
-                "This inline agent edit belongs to another document."
-            }
-            (S::AgentEditOtherTab, Language::Chinese) => "此内联智能体编辑属于另一个文档。",
             (S::AgentEditCannotApply, Language::English) => {
                 "Can't apply — this selection was edited since the proposal."
             }

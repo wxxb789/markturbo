@@ -163,3 +163,27 @@ fn a_long_section_is_windowed_within_the_cap() {
     assert!(context_end - context_start <= 256);
     assert!(context_end - context_start > end - start);
 }
+
+#[test]
+fn a_windowed_section_keeps_the_selection_near_its_middle() {
+    let source = (0..40).map(|_| "aaaaaaa\n").collect::<String>();
+    let start = 20 * 8;
+    let end = start + 7;
+    let (context_start, context_end) =
+        enclosing_context(&source, start, end, 80).expect("a 10-line window");
+    let first_line = source[..context_start].matches('\n').count();
+    let last_line = source[..context_end].matches('\n').count();
+    let before = 20 - first_line;
+    let after = last_line - 20;
+    assert!(context_start <= start && end <= context_end);
+    assert!(context_end - context_start <= 80);
+    assert_eq!(last_line - first_line + 1, 10, "the whole cap is used");
+    assert!(
+        before >= 4 && after >= 4,
+        "both sides grow: {before} before, {after} after"
+    );
+    assert!(
+        before.abs_diff(after) <= 1,
+        "the window is centered: {before} before, {after} after"
+    );
+}

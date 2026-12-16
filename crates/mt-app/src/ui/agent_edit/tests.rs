@@ -39,6 +39,7 @@ struct Observed {
     status: String,
     pending: bool,
     proposal: bool,
+    proposal_stored: bool,
     scope_empty: String,
     scope_whole: String,
     context_bytes: u64,
@@ -129,7 +130,8 @@ fn observe(state: &AppState) {
             .agent_edit_status
             .with(|status| status.clone().unwrap_or_default().to_string());
         let pending = state.pending_consent_kind() == Some(RequestKind::AgentEdit);
-        let proposal = state.agent_edit_view.with(|view| view.is_some());
+        let proposal = state.agent_edit_active_view().is_some();
+        let proposal_stored = state.agent_edit_view.with(|view| view.is_some());
         publish(|observed| {
             observed.path = path;
             observed.text = text;
@@ -137,6 +139,7 @@ fn observe(state: &AppState) {
             observed.status = status;
             observed.pending = pending;
             observed.proposal = proposal;
+            observed.proposal_stored = proposal_stored;
         });
     });
 }
@@ -842,4 +845,77 @@ fn escape_rejects_a_shown_proposal_without_touching_the_buffer() {
     let observed = current_observation();
     assert_eq!(observed.text, TEXT, "the buffer is byte-identical");
     assert!(!observed.dirty, "a clean tab stays clean");
+}
+
+#[component]
+fn InactiveProposalProbe() -> impl IntoElement {
+    let state = new_document_state("echo", false);
+    observe(&state);
+    let owner = state.active.get().expect("the document");
+    let begin = state.clone();
+    let started = signal(false);
+    effect(move || {
+        if begin.active_tab().is_some() && !started.get() {
+            started.set(true);
+            let (start, end) = selection();
+            begin.begin_agent_edit_for_test(start, end, AgentEditAction::Rewrite);
+        }
+    });
+    let send = state.clone();
+    effect(move || {
+        if send.pending_consent_kind() == Some(RequestKind::AgentEdit) {
+            send.send_agent_edit();
+        }
+    });
+    let field_state = state.clone();
+    let field_condition = state.clone();
+    let other = state.clone();
+    let back = state.clone();
+    view()
+        .w(px(1_200.0))
+        .h(px(900.0))
+        .child(when(
+            move || field_condition.agent_edit_field_open(),
+            move || field(field_state.clone(), Language::English),
+        ))
+        .child(
+            view()
+                .test_id("probe-other")
+                .focusable(false)
+                .on_press(move |_: &PressEvent| other.new_document())
+                .child(prims::rest("other")),
+        )
+        .child(
+            view()
+                .test_id("probe-back")
+                .focusable(false)
+                .on_press(move |_: &PressEvent| back.set_active(owner))
+                .child(prims::rest("back")),
+        )
+}
+
+#[test]
+fn escape_and_keys_on_another_tab_leave_the_inactive_proposal_alone() {
+    let _serial = serial();
+    let mut app = start::<InactiveProposalProbe>();
+    app.wait_for_within("id:agent-edit-proposal", Duration::from_secs(30))
+        .expect("the proposal on its own tab");
+    app.press("id:probe-other").expect("another tab");
+    app.wait_for_gone("id:agent-edit-field", Duration::from_secs(10))
+        .expect("the other tab shows no inline field");
+    app.press_key("escape").expect("escape elsewhere");
+    app.press_key("a").expect("accept elsewhere");
+    app.press_key("r").expect("reject elsewhere");
+    let observed = current_observation();
+    assert_eq!(observed.text, "", "the new tab is untouched");
+    assert!(!observed.proposal, "no proposal is shown on this tab");
+    assert!(
+        observed.proposal_stored,
+        "the inactive tab's proposal was not rejected"
+    );
+    app.press("id:probe-back").expect("back to the owner");
+    app.wait_for_within("id:agent-edit-proposal", Duration::from_secs(10))
+        .expect("the proposal returns with its tab");
+    let observed = current_observation();
+    assert_eq!(observed.text, TEXT, "the owner tab is untouched");
 }

@@ -13,17 +13,23 @@
 //! together. A descendant that independently calls `setsid` leaves that group
 //! and is outside POSIX process-group scope.
 
+#[cfg(target_os = "linux")]
 use std::fs::{File, OpenOptions};
+#[cfg(target_os = "linux")]
 use std::io::Read as _;
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
 use sha2::{Digest as _, Sha256};
 
 use super::{LaunchSpec, command, contained};
 use crate::agent_edit::AgentEditError;
+#[cfg(target_os = "linux")]
 use crate::fs_primitives::{O_CLOEXEC, O_NOFOLLOW, O_NONBLOCK};
 
 const SIGKILL: i32 = 9;
@@ -46,6 +52,10 @@ const F_SEAL_WRITE: i32 = 0x0008;
 unsafe extern "C" {
     fn setpgid(pid: i32, pgid: i32) -> i32;
     fn kill(pid: i32, signal: i32) -> i32;
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
     fn fcntl(fd: i32, command: i32, ...) -> i32;
 }
 
@@ -57,6 +67,7 @@ unsafe extern "C" {
 
 /// The verified image: a sealed descriptor holding exactly the hashed bytes.
 pub(crate) struct FrozenImage {
+    #[cfg(target_os = "linux")]
     fd: OwnedFd,
     canonical: PathBuf,
     digest: [u8; 32],
@@ -245,7 +256,7 @@ fn sealed_copy(source: &mut File, path: &Path) -> Result<(OwnedFd, [u8; 32]), Ag
     Ok((fd, hasher.finalize().into()))
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
 impl FrozenImage {
     /// A duplicate of the sealed descriptor, so a test can prove the seals
     /// refuse mutation.

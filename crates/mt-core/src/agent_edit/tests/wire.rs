@@ -66,6 +66,23 @@ fn the_last_assistant_message_before_settlement_wins_after_a_retry() {
 }
 
 #[test]
+fn a_duplicate_settlement_is_refused() {
+    for second in [settled(false), settled(true)] {
+        let stream = [
+            assistant(&[&replacement("x")], "stop"),
+            settled(false),
+            second,
+        ]
+        .join("\n");
+        assert_eq!(
+            decode_stream(&stream).unwrap_err(),
+            AgentEditError::WireMalformed,
+            "one terminal settlement only"
+        );
+    }
+}
+
+#[test]
 fn text_blocks_are_concatenated_and_edge_whitespace_is_untouched() {
     let stream = [
         assistant(&["{", "\"replacement\":\" \\t\\n\\\"x"], "stop"),

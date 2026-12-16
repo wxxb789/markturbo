@@ -98,6 +98,9 @@ pub fn decode_stream(stdout: &str) -> Result<AgentEditReplacement, AgentEditErro
                 }
             }
             "agent_settled" => {
+                if settled {
+                    return Err(AgentEditError::WireMalformed);
+                }
                 aborted = object
                     .get("aborted")
                     .and_then(Value::as_bool)
