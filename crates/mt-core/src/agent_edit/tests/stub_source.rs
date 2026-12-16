@@ -142,8 +142,9 @@ fn stub_mode(exe: &std::path::Path) -> String {
             .chars()
             .filter(|character| character.is_ascii_alphanumeric() || *character == '-')
             .collect();
+        let mode = mode.strip_prefix("stub-").unwrap_or(&mode);
         if !mode.is_empty() {
-            return mode;
+            return mode.to_owned();
         }
     }
     stem.strip_prefix("stub-").unwrap_or("echo").to_owned()
