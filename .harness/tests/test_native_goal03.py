@@ -14,7 +14,7 @@ from typing import Any
 from unittest import mock
 
 from markturbo_tools.native import goal03 as HARNESS, selectors, win32 as native_win32
-from markturbo_tools.native import app as native_app, runtime, win32 as native_win32
+from markturbo_tools.native import app as native_app, runtime
 
 from ._native_support import (
     FakeControl,

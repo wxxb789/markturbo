@@ -15,7 +15,7 @@ from unittest import mock
 
 from markturbo_tools.native import app as native_app, evidence as shared_evidence, win32 as native_win32
 from markturbo_tools.native import goal06 as HARNESS
-from markturbo_tools.native import app as native_app, runtime, win32 as native_win32
+from markturbo_tools.native import runtime
 
 from ._native_support import (
     GOAL06_DOCUMENT_PRINT as DOCUMENT_PRINT,

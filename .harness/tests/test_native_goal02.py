@@ -13,7 +13,7 @@ from typing import Any
 from unittest import mock
 
 from markturbo_tools.native import app as native_app, goal02 as HARNESS, win32 as native_win32
-from markturbo_tools.native import app as native_app, runtime, win32 as native_win32
+from markturbo_tools.native import runtime
 
 from ._native_support import (
     RECORD_NAME,
