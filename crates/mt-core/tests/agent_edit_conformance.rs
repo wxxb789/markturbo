@@ -360,22 +360,26 @@ fn plant_isolation_traps(work_dir: &Path, agent_dir: &Path) -> PathBuf {
     )
     .expect("write planted CLAUDE.md");
 
-    // 1. Happy path: stopReason == "stop", lossless whitespace, no tools, verified digest
-    let (base_url, captured, handle) = spawn_mock_openai_completions("stop", None);
-    let provider = AgentEditProvider::new(
-        AgentEditApi::OpenAiCompletions,
-        &base_url,
-        "conformance-model",
-        "conformance-dummy-key",
-    )
-    .expect("provider");
+    hook_sentinel
+}
+
+fn run_conformance_case(
+    request: &AgentEditRequest,
+    api: AgentEditApi,
+    finish: FinishKind,
+    expected_replacement: &str,
+) {
+    let (base_url, captured, handle) = spawn_mock_llm(api, finish);
+    let provider =
+        AgentEditProvider::new(api, &base_url, "conformance-model", "conformance-dummy-key")
+            .expect("provider");
     let runtime = AgentEditRuntime::new(provider);
     let prepared = runtime
         .prepare(request, None)
         .expect("real Windows x64 pi v1.10.0 is discovered and approved by BUILT_IN_IMAGES");
     assert_eq!(
         prepared.disclosure().image().digest_hex(),
-        "84d431913f858e8493d77455da540ab5dda8a95b27e1db65cf8cf28b6b64b35c"
+        PI_WIN_X64_SHA256
     );
 
     let hook_sentinel = plant_isolation_traps(prepared.work_dir(), prepared.agent_dir());
