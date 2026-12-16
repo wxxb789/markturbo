@@ -44,7 +44,7 @@ impl RoomKeys {
 
 /// The room's own keys, one table. None of them is a text input's key, so
 /// they fire from the editor too.
-const ROOM_KEYS: [RoomKey; 10] = [
+const ROOM_KEYS: [RoomKey; 11] = [
     RoomKey {
         key: "mod+o",
         action: |state, _| welcome::choose_folder(state.clone()),
@@ -114,6 +114,11 @@ const ROOM_KEYS: [RoomKey; 10] = [
     RoomKey {
         key: "shift+mod+r",
         action: |state, _| state.toggle_fullscreen_reading(),
+        in_settings: false,
+    },
+    RoomKey {
+        key: "shift+mod+e",
+        action: |state, _| state.open_agent_edit(),
         in_settings: false,
     },
 ];

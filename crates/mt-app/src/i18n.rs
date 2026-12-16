@@ -219,6 +219,17 @@ pub enum Key {
     UsageDurationOneToFive,
     UsageDurationFiveToFifteen,
     UsageDurationFifteenPlus,
+    AgentEditTitle,
+    AgentEditTighten,
+    AgentEditRewrite,
+    AgentEditTranslate,
+    AgentEditInstruction,
+    AgentEditInstructionHint,
+    AgentEditRun,
+    AgentEditAccept,
+    AgentEditReject,
+    AgentEditClose,
+    AgentEditWaiting,
 }
 
 /// The string for `key` in the language the user picked.
@@ -454,6 +465,17 @@ fn english(key: Key) -> &'static str {
         Key::UsageDurationOneToFive => "Review duration 1–5 minutes",
         Key::UsageDurationFiveToFifteen => "Review duration 5–15 minutes",
         Key::UsageDurationFifteenPlus => "Review duration 15 minutes or more",
+        Key::AgentEditTitle => "Inline agent edit",
+        Key::AgentEditTighten => "Tighten",
+        Key::AgentEditRewrite => "Rewrite",
+        Key::AgentEditTranslate => "Translate",
+        Key::AgentEditInstruction => "Instruction",
+        Key::AgentEditInstructionHint => "e.g. make this one sentence",
+        Key::AgentEditRun => "Run",
+        Key::AgentEditAccept => "Accept",
+        Key::AgentEditReject => "Reject",
+        Key::AgentEditClose => "Close inline agent edit",
+        Key::AgentEditWaiting => "Running the local agent…",
     }
 }
 
@@ -661,5 +683,16 @@ fn chinese(key: Key) -> &'static str {
         Key::UsageDurationOneToFive => "审查耗时 1–5 分钟",
         Key::UsageDurationFiveToFifteen => "审查耗时 5–15 分钟",
         Key::UsageDurationFifteenPlus => "审查耗时至少 15 分钟",
+        Key::AgentEditTitle => "内联智能体编辑",
+        Key::AgentEditTighten => "精简",
+        Key::AgentEditRewrite => "重写",
+        Key::AgentEditTranslate => "翻译",
+        Key::AgentEditInstruction => "指令",
+        Key::AgentEditInstructionHint => "例如：合并为一句",
+        Key::AgentEditRun => "运行",
+        Key::AgentEditAccept => "接受",
+        Key::AgentEditReject => "拒绝",
+        Key::AgentEditClose => "关闭内联智能体编辑",
+        Key::AgentEditWaiting => "正在运行本地智能体…",
     }
 }

@@ -46,6 +46,23 @@ pub(super) fn card_body(
     waiting: &Waiting,
     ring: &Rc<CardFocus>,
 ) -> AnyElement {
+    if let Some(agent) = waiting.agent.as_ref() {
+        let total = agent.selection_bytes() + agent.context_bytes();
+        hold.rebuild(None, total);
+        return view()
+            .flex_col()
+            .gap(px(tokens::SPACE_4))
+            .child(agent_body(language, agent, total))
+            .child(buttons(
+                state.clone(),
+                waiting.kind,
+                language,
+                hold.clone(),
+                total,
+                ring.clone(),
+            ))
+            .into_element();
+    }
     let manifest_rows = waiting
         .consent
         .as_ref()
@@ -81,6 +98,109 @@ pub(super) fn card_body(
             .text_color(move || tokens::palette().ink_rest)
             .into_element(),
     }
+}
+
+/// What one local CLI run discloses: the verified image, the profile's
+/// read-only flags, the exact byte counts, and the remote-forwarding notice.
+fn agent_body(
+    language: Language,
+    agent: &mt_core::agent_edit::AgentEditDisclosure,
+    total: u64,
+) -> impl IntoElement {
+    let row = |term: &'static str, value: String| {
+        view()
+            .flex_row()
+            .items_start()
+            .child(term_view(term))
+            .child(
+                text(SharedString::from(value))
+                    .font_family(tokens::FONT_SOURCE)
+                    .text_size(px(tokens::TYPE_UI))
+                    .line_height(px(tokens::TYPE_UI_LINE))
+                    .text_color(move || tokens::palette().ink)
+                    .flex_1()
+                    .min_w(px(0.0)),
+            )
+    };
+    let identity = agent.image();
+    let mut list = view()
+        .test_id("consent-agent")
+        .flex_col()
+        .gap(px(tokens::SPACE_1));
+    list = list.child(row(
+        S::AgentExecutable.text(language),
+        identity.path().to_string_lossy().into_owned(),
+    ));
+    list = list.child(view().test_id("consent-agent-digest").child(row(
+        S::AgentDigest.text(language),
+        identity.digest_hex().to_owned(),
+    )));
+    list = list.child(
+        view()
+            .test_id("consent-agent-model")
+            .child(row(S::AgentModel.text(language), agent.model().to_owned())),
+    );
+    list = list.child(view().test_id("consent-agent-endpoint").child(row(
+        S::AgentEndpoint.text(language),
+        agent.endpoint().to_owned(),
+    )));
+    list = list.child(view().test_id("consent-agent-argv").child(row(
+        S::AgentArguments.text(language),
+        agent.argv().join(" "),
+    )));
+    list = list.child(row(
+        S::AgentProfile.text(language),
+        format!("{} {}", identity.profile(), identity.profile_version()),
+    ));
+    list = list.child(view().test_id("consent-agent-flags").child(row(
+        S::AgentFlags.text(language),
+        agent.mandatory_flags().join(" "),
+    )));
+    list = list.child(view().test_id("consent-agent-selection").child(row(
+        S::AgentSelection.text(language),
+        bytes_label(agent.selection_bytes()),
+    )));
+    list = list.child(if agent.context_bytes() > 0 {
+        row(
+            S::AgentContext.text(language),
+            bytes_label(agent.context_bytes()),
+        )
+        .into_element()
+    } else {
+        row(
+            S::AgentContext.text(language),
+            S::AgentNoContext.text(language).to_owned(),
+        )
+        .into_element()
+    });
+    list.child(
+        view()
+            .test_id("consent-agent-total")
+            .flex_col()
+            .gap(px(tokens::SPACE_2))
+            .child(prims::hairline())
+            .child(total_row(language, total))
+            .child(
+                view()
+                    .test_id("consent-agent-boundary")
+                    .child(prims::rest(S::AgentBoundary.text(language))),
+            ),
+    )
+}
+
+fn total_row(language: Language, total: u64) -> impl IntoElement {
+    view()
+        .test_id("consent-total")
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::SPACE_2))
+        .child(view().flex_1().child(prims::rest(S::Total.text(language))))
+        .child(
+            tokens::mono_count(text(SharedString::from(bytes_label(total))))
+                .text_size(px(tokens::TYPE_UI))
+                .line_height(px(tokens::TYPE_UI_LINE))
+                .text_color(move || tokens::palette().ink),
+        )
 }
 
 fn disclosure_body(
@@ -119,20 +239,7 @@ fn disclosure_body(
                 .flex_col()
                 .gap(px(tokens::SPACE_2))
                 .child(prims::hairline())
-                .child(
-                    view()
-                        .test_id("consent-total")
-                        .flex_row()
-                        .items_center()
-                        .gap(px(tokens::SPACE_2))
-                        .child(view().flex_1().child(prims::rest(S::Total.text(language))))
-                        .child(
-                            tokens::mono_count(text(SharedString::from(bytes_label(total))))
-                                .text_size(px(tokens::TYPE_UI))
-                                .line_height(px(tokens::TYPE_UI_LINE))
-                                .text_color(move || tokens::palette().ink),
-                        ),
-                )
+                .child(total_row(language, total))
                 .child(framing_section(language, loopback)),
         )
         .child(prims::rest(S::Boundary.text(language)))

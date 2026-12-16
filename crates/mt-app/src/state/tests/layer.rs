@@ -57,3 +57,36 @@ fn escape_closes_one_layer_top_first_including_the_review_field() {
         "the second Escape closed the review's field, not its result"
     );
 }
+
+static AGENT_BAR_LAYER: std::sync::Mutex<Option<(bool, bool)>> = std::sync::Mutex::new(None);
+
+#[component]
+fn AgentBarLayerProbe() -> impl IntoElement {
+    let state = AppState::new();
+    state.new_document();
+    state.open_agent_edit();
+    state.review_open.set(true);
+    let closed = state.escape_top_layer();
+    *AGENT_BAR_LAYER.lock().expect("the outcome") = Some((
+        closed == Some(ClosedLayer::AgentEdit),
+        !state.agent_edit_bar_open.get() && state.review_open.get(),
+    ));
+    view()
+}
+
+#[test]
+fn escape_closes_the_inline_agent_bar_before_the_review_field() {
+    let mut app =
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            AgentBarLayerProbe,
+        >()))
+        .expect("start the probe");
+    app.first_render().expect("render the probe");
+    let (closed_agent, review_kept) = AGENT_BAR_LAYER
+        .lock()
+        .expect("the outcome")
+        .take()
+        .expect("the probe ran");
+    assert!(closed_agent, "the top field closed");
+    assert!(review_kept, "the Review field under it stayed open");
+}

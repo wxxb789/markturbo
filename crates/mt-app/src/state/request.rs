@@ -82,6 +82,7 @@ pub(crate) enum RequestKind {
     Review,
     Revision,
     Translation,
+    AgentEdit,
 }
 
 /// One model request's phase: idle, waiting for consent, or in flight. The
@@ -223,6 +224,8 @@ enum RequestPayload {
         bound: PreparedRevisionRequest,
     },
     Translation(PendingTranslation),
+    /// One prepared local CLI run waiting behind the card.
+    AgentEdit(PendingAgentEdit),
     /// A payload taken for its send. It is never observed: the pending value
     /// is cleared in the same step.
     Taken,
@@ -280,6 +283,15 @@ impl PendingConsent {
             disclosure,
             manifest: Some(manifest),
             payload: Rc::new(RefCell::new(RequestPayload::Translation(pending))),
+        }
+    }
+
+    pub(super) fn agent_edit(pending: PendingAgentEdit, disclosure: SharedString) -> Self {
+        Self {
+            kind: RequestKind::AgentEdit,
+            disclosure,
+            manifest: None,
+            payload: Rc::new(RefCell::new(RequestPayload::AgentEdit(pending))),
         }
     }
 
@@ -410,6 +422,20 @@ impl AppState {
         }
     }
 
+    /// Take the waiting inline agent run, when an inline agent edit is what
+    /// waits.
+    pub(super) fn take_pending_agent_edit(&self) -> Option<PendingAgentEdit> {
+        if !self.pending_payload_is(RequestKind::AgentEdit, |payload| {
+            matches!(payload, RequestPayload::AgentEdit(_))
+        }) {
+            return None;
+        }
+        match self.take_pending_payload()? {
+            (_, RequestPayload::AgentEdit(pending)) => Some(pending),
+            _ => None,
+        }
+    }
+
     /// Whether the waiting consent is `kind` and its payload has the shape a
     /// send for that kind consumes.
     fn pending_payload_is(
@@ -457,6 +483,23 @@ impl AppState {
             }
             match &*slot.payload.borrow() {
                 RequestPayload::Revision { tab_id, bound } => Some(f(*tab_id, bound)),
+                _ => None,
+            }
+        })
+    }
+
+    /// Read the waiting inline agent run without taking it.
+    pub(super) fn with_pending_agent_edit<R>(
+        &self,
+        f: impl FnOnce(&PendingAgentEdit) -> R,
+    ) -> Option<R> {
+        self.pending_consent.with(|slot| {
+            let slot = slot.as_ref()?;
+            if slot.kind != RequestKind::AgentEdit {
+                return None;
+            }
+            match &*slot.payload.borrow() {
+                RequestPayload::AgentEdit(pending) => Some(f(pending)),
                 _ => None,
             }
         })
@@ -546,6 +589,15 @@ impl AppState {
             RequestKind::Translation => {
                 self.translation_request_slot().begin((), None);
             }
+            RequestKind::AgentEdit => {
+                self.agent_edit_request.begin(
+                    AgentEditOrigin {
+                        tab_id,
+                        snapshot: SourceSnapshot::new(0, 0),
+                    },
+                    Some(Arc::new(AtomicBool::new(false))),
+                );
+            }
         }
     }
 
@@ -566,6 +618,9 @@ impl AppState {
             RequestKind::Translation => {
                 self.translation_request_slot().finish_any();
             }
+            RequestKind::AgentEdit => {
+                self.agent_edit_request.finish_any();
+            }
         }
     }
 
@@ -581,6 +636,7 @@ impl AppState {
             RequestKind::Review => self.review_request_slot().in_flight(),
             RequestKind::Revision => self.revision_request_slot().in_flight(),
             RequestKind::Translation => self.translation_request_slot().in_flight(),
+            RequestKind::AgentEdit => self.agent_edit_request.in_flight(),
         };
         if in_flight {
             RequestPhase::InFlight
@@ -596,6 +652,7 @@ impl AppState {
             RequestKind::Review => self.review_request_slot().ticket(),
             RequestKind::Revision => self.revision_request_slot().ticket(),
             RequestKind::Translation => self.translation_request_slot().ticket(),
+            RequestKind::AgentEdit => self.agent_edit_request.ticket(),
         }
     }
 
@@ -607,6 +664,7 @@ impl AppState {
             RequestKind::Review => !self.review_request_slot().owns(Ticket(ticket)),
             RequestKind::Revision => !self.revision_request_slot().owns(Ticket(ticket)),
             RequestKind::Translation => !self.translation_request_slot().owns(Ticket(ticket)),
+            RequestKind::AgentEdit => !self.agent_edit_request.owns(Ticket(ticket)),
         }
     }
 }

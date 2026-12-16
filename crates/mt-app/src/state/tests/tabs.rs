@@ -352,3 +352,59 @@ fn a_tab_meets_another_spelling_of_its_path() {
          through an 8.3 short path meets its tab"
     );
 }
+
+static AGENT_EDIT_PER_TAB: std::sync::Mutex<Option<(bool, bool, bool)>> =
+    std::sync::Mutex::new(None);
+
+#[component]
+fn AgentEditPerTabProbe() -> impl IntoElement {
+    let state = AppState::new();
+    state.new_document();
+    let a = state.active.get().expect("A");
+    state.open_agent_edit();
+    state.start_agent_edit(mt_core::agent_edit::AgentEditAction::Tighten);
+    let a_status = state
+        .agent_edit_status
+        .with(|status| status.clone().unwrap_or_default().to_string());
+    let a_open = state.agent_edit_field_open();
+    state.new_document();
+    let b = state.active.get().expect("B");
+    let b_clean =
+        !state.agent_edit_field_open() && state.agent_edit_status.with(|status| status.is_none());
+    state.set_active(a);
+    let a_restored = state.agent_edit_field_open()
+        && state.agent_edit_status.with(|status| {
+            status
+                .clone()
+                .unwrap_or_default()
+                .to_string()
+                .contains("Select the text")
+        });
+    state.set_active(b);
+    let b_again_clean =
+        !state.agent_edit_field_open() && state.agent_edit_status.with(|status| status.is_none());
+    *AGENT_EDIT_PER_TAB.lock().expect("the outcome") = Some((
+        a_open && a_status.contains("Select the text"),
+        b_clean,
+        a_restored && b_again_clean,
+    ));
+    view()
+}
+
+#[test]
+fn the_inline_agent_field_and_notice_stay_with_their_tab() {
+    let mut app =
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            AgentEditPerTabProbe,
+        >()))
+        .expect("start the probe");
+    app.first_render().expect("render the probe");
+    let (a_own, b_clean, restored) = AGENT_EDIT_PER_TAB
+        .lock()
+        .expect("the outcome")
+        .take()
+        .expect("the probe ran");
+    assert!(a_own, "A opened the field and kept its own notice");
+    assert!(b_clean, "B does not inherit A's field or notice");
+    assert!(restored, "returning to each tab restores its own state");
+}

@@ -32,6 +32,21 @@ pub(crate) enum S {
     CancelledNothingApplied,
     ReviewSkillWhole,
     ReviewSelectionNeeded,
+    AgentEditSelectionNeeded,
+    AgentEditWholeFile,
+    AgentEditUnavailable,
+    AgentEditPreparing,
+    AgentEditPrepareFailed,
+    AgentEditReady,
+    AgentEditNoChange,
+    AgentEditStale,
+    AgentEditDiskChanged,
+    AgentEditApplied,
+    AgentEditCancelled,
+    AgentEditConsentRejected,
+    AgentEditBusy,
+    AgentEditCannotApply,
+    AgentEditFailed,
 }
 
 impl S {
@@ -129,6 +144,72 @@ impl S {
                 "Select text in the source to review a selection."
             }
             (S::ReviewSelectionNeeded, Language::Chinese) => "请在源文中选择要审查的文本。",
+            (S::AgentEditSelectionNeeded, Language::English) => {
+                "Select the text to edit with the local agent."
+            }
+            (S::AgentEditSelectionNeeded, Language::Chinese) => "请选择要由本地智能体编辑的文本。",
+            (S::AgentEditWholeFile, Language::English) => {
+                "Inline agent editing is selection-scoped: it never replaces a whole document."
+            }
+            (S::AgentEditWholeFile, Language::Chinese) => {
+                "内联智能体编辑仅针对选区：绝不会替换整个文档。"
+            }
+            (S::AgentEditUnavailable, Language::English) => {
+                "No verified local coding agent is available. Check the model and API key in Settings."
+            }
+            (S::AgentEditUnavailable, Language::Chinese) => {
+                "没有可用的已验证本地编程智能体。请在设置中检查模型和 API 密钥。"
+            }
+            (S::AgentEditPreparing, Language::English) => {
+                "Verifying the local agent and freezing the selection…"
+            }
+            (S::AgentEditPreparing, Language::Chinese) => "正在验证本地智能体并冻结选区…",
+            (S::AgentEditPrepareFailed, Language::English) => {
+                "The inline agent edit could not be prepared"
+            }
+            (S::AgentEditPrepareFailed, Language::Chinese) => "无法准备内联智能体编辑",
+            (S::AgentEditReady, Language::English) => {
+                "Proposed change ready — accept it into the buffer or reject it. Nothing is saved."
+            }
+            (S::AgentEditReady, Language::Chinese) => {
+                "建议的修改已就绪——接受写入缓冲区或拒绝。不会自动保存。"
+            }
+            (S::AgentEditNoChange, Language::English) => "The local agent proposed no change.",
+            (S::AgentEditNoChange, Language::Chinese) => "本地智能体未提出任何修改。",
+            (S::AgentEditStale, Language::English) => {
+                "The document changed while the local agent ran — nothing was applied."
+            }
+            (S::AgentEditStale, Language::Chinese) => {
+                "本地智能体运行期间文档已更改——未应用任何内容。"
+            }
+            (S::AgentEditDiskChanged, Language::English) => {
+                "The file changed on disk while the local agent ran — nothing was applied."
+            }
+            (S::AgentEditDiskChanged, Language::Chinese) => {
+                "本地智能体运行期间磁盘上的文件已更改——未应用任何内容。"
+            }
+            (S::AgentEditApplied, Language::English) => {
+                "The proposed text replaced the selection — press {mod+S} to save to disk."
+            }
+            (S::AgentEditApplied, Language::Chinese) => {
+                "建议文本已替换选区——按 {mod+S} 保存到磁盘。"
+            }
+            (S::AgentEditCancelled, Language::English) => "Cancelled — nothing was applied.",
+            (S::AgentEditCancelled, Language::Chinese) => "已取消——未应用任何内容。",
+            (S::AgentEditConsentRejected, Language::English) => {
+                "The inline agent edit consent was rejected"
+            }
+            (S::AgentEditConsentRejected, Language::Chinese) => "内联智能体编辑授权被拒绝",
+            (S::AgentEditBusy, Language::English) => "An inline agent edit is already running.",
+            (S::AgentEditBusy, Language::Chinese) => "已有内联智能体编辑正在运行。",
+            (S::AgentEditCannotApply, Language::English) => {
+                "Can't apply — this selection was edited since the proposal."
+            }
+            (S::AgentEditCannotApply, Language::Chinese) => {
+                "无法应用——此选区在生成建议后已被修改。"
+            }
+            (S::AgentEditFailed, Language::English) => "The inline agent edit failed",
+            (S::AgentEditFailed, Language::Chinese) => "内联智能体编辑失败",
         }
     }
 }
@@ -253,10 +334,16 @@ pub(crate) fn translation_from_cache(language: Language, blocks: usize) -> Strin
 }
 
 pub(crate) fn revision_applied(language: Language) -> String {
+    with_save_shortcut(S::RevisionApplied, language)
+}
+
+pub(crate) fn agent_edit_applied(language: Language) -> String {
+    with_save_shortcut(S::AgentEditApplied, language)
+}
+
+fn with_save_shortcut(copy: S, language: Language) -> String {
     let shortcut = shortcut(false, "S");
-    S::RevisionApplied
-        .text(language)
-        .replace("{mod+S}", &shortcut)
+    copy.text(language).replace("{mod+S}", &shortcut)
 }
 
 #[cfg(test)]

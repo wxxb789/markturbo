@@ -381,18 +381,19 @@ impl Hold {
         } else {
             HoldLabel::Sent
         });
-        self.state.notify_count_at(
-            crate::state::StatusSurface::Review,
-            crate::state::StatusKind::Success,
-            format!("{} · ", S::Sent.text(self.language)),
-            bytes_label(self.total.get()),
-        );
-        if self.kind == ConsentKind::Revision {
-            self.state.send_revision();
-        } else if self.kind == ConsentKind::Translation {
-            self.state.send_translation();
-        } else {
-            self.state.send_review();
+        if self.kind != ConsentKind::AgentEdit {
+            self.state.notify_count_at(
+                crate::state::StatusSurface::Review,
+                crate::state::StatusKind::Success,
+                format!("{} · ", S::Sent.text(self.language)),
+                bytes_label(self.total.get()),
+            );
+        }
+        match self.kind {
+            ConsentKind::Revision => self.state.send_revision(),
+            ConsentKind::Translation => self.state.send_translation(),
+            ConsentKind::AgentEdit => self.state.send_agent_edit(),
+            ConsentKind::Review => self.state.send_review(),
         }
     }
 

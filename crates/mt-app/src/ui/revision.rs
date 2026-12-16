@@ -61,7 +61,7 @@ pub fn column_decorations(state: &AppState, tab: &Tab) -> Vec<EditorDecoration> 
     })
 }
 
-fn removed_style() -> Style {
+pub(crate) fn removed_style() -> Style {
     let lines = TextDecoration {
         underline: true,
         line_through: true,

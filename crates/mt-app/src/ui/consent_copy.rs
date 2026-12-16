@@ -9,6 +9,7 @@ pub(super) enum S {
     HeadlineReview,
     HeadlineRevision,
     HeadlineTranslation,
+    HeadlineAgentEdit,
     To,
     Transport,
     Api,
@@ -55,6 +56,17 @@ pub(super) enum S {
     Sent,
     HoldToSend,
     OrHold,
+    AgentExecutable,
+    AgentDigest,
+    AgentProfile,
+    AgentModel,
+    AgentEndpoint,
+    AgentFlags,
+    AgentArguments,
+    AgentSelection,
+    AgentContext,
+    AgentNoContext,
+    AgentBoundary,
 }
 
 impl S {
@@ -64,6 +76,7 @@ impl S {
                 S::HeadlineReview => "Send for review?",
                 S::HeadlineRevision => "Ask for a revision?",
                 S::HeadlineTranslation => "Send for translation?",
+                S::HeadlineAgentEdit => "Run the local coding agent?",
                 S::To => "To",
                 S::Transport => "Transport",
                 S::Api => "API",
@@ -110,11 +123,25 @@ impl S {
                 S::Sent => "Sent",
                 S::HoldToSend => "Hold to send",
                 S::OrHold => "or hold",
+                S::AgentExecutable => "Executable",
+                S::AgentDigest => "SHA-256",
+                S::AgentProfile => "Profile",
+                S::AgentModel => "Model",
+                S::AgentEndpoint => "Endpoint",
+                S::AgentFlags => "Read-only flags",
+                S::AgentArguments => "Full arguments",
+                S::AgentSelection => "Selected bytes",
+                S::AgentContext => "Surrounding context",
+                S::AgentNoContext => "Selection only",
+                S::AgentBoundary => {
+                    "The local agent is configured with your model endpoint and may forward these bytes to a remote model."
+                }
             },
             Language::Chinese => match self {
                 S::HeadlineReview => "发送以进行审查？",
                 S::HeadlineRevision => "请求修订？",
                 S::HeadlineTranslation => "发送以进行翻译？",
+                S::HeadlineAgentEdit => "运行本地编程智能体？",
                 S::To => "发送至",
                 S::Transport => "传输",
                 S::Api => "API",
@@ -161,6 +188,19 @@ impl S {
                 S::Sent => "已发送",
                 S::HoldToSend => "按住发送",
                 S::OrHold => "或按住",
+                S::AgentExecutable => "可执行文件",
+                S::AgentDigest => "SHA-256",
+                S::AgentProfile => "适配配置",
+                S::AgentModel => "模型",
+                S::AgentEndpoint => "端点",
+                S::AgentFlags => "只读参数",
+                S::AgentArguments => "完整参数",
+                S::AgentSelection => "选中字节数",
+                S::AgentContext => "周围上下文",
+                S::AgentNoContext => "仅选区",
+                S::AgentBoundary => {
+                    "本地智能体使用你的模型端点配置，可能将这些字节转发给远程模型。"
+                }
             },
         }
     }

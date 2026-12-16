@@ -36,6 +36,7 @@ Goal 23 organized the app by feature slice. Each slice keeps its state, UI, copy
 | Consent | `state/manifest.rs` | `ui/consent.rs`, `consent_hold.rs`, `consent_copy.rs` | The outbound manifest one card discloses, and the hold-to-send card with its charge and copy |
 | Review | `state/review.rs` | `ui/review.rs`, `review_session.rs`, `review_copy.rs`, `glow.rs` | Preparing, disclosing, sending and reopening a Review; the field, its session, focus and copy; finding decorations |
 | Revision | `state/revision.rs`, `revision_ledger.rs` | `ui/revision.rs` | The hunk decision stack, applying edits, and where every live hunk sits in the text |
+| Inline agent edit | `state/agent_edit.rs` (core: `mt-core::agent_edit`) | `ui/agent_edit.rs` | One frozen selection-scoped request, the built-in read-only `pi` profile and its execution-free image trust, the contained subprocess run, and the single-span proposal with Accept/Reject |
 | Bilingual translation | `state/translation.rs`, `state/bilingual.rs` (+ `bilingual/scroll.rs`) | `ui/bilingual.rs`, `ui/bilingual/pane.rs` | Cache-first block preparation, one request in flight app-wide, results bound to their origin tab and revision; the aligned reading panes, block-anchor scroll sync, Copy, and the local cache controls |
 | Effective Agent Context | `state/context.rs` | `ui/context.rs` | Resolving, refreshing and closing the context panel |
 | Instructions and skills | `state/artifacts.rs` | `ui/artifacts/` | Workspace and user-level instruction/skill discovery, the sidebar artifact section and the file switcher's artifact rows |
@@ -279,6 +280,37 @@ after a Revision as it does on open. `Done` discards the ledger, keeps the
 decisions as written, and reports undecided hunks as not applied; `Copy` reads
 the tab's current text without changing it. Nothing is saved. The paragraphs
 below describe the retired GPUI flow and remain as history.
+
+An inline agent edit reuses that ledger for one span. `mt-core::agent_edit`
+owns the boundary: a frozen `AgentEditRequest` refuses empty and whole-document
+selections, the built-in `pi v1.10.0` profile supplies a hard-coded read-only
+flag set enforced by an exact argv allowlist (unknown, extra or repeated
+switches are refused) and an isolated scratch tree, and the candidate image is verified
+without executing it — canonical path, shell-shim and workspace refusals, a
+share-locked handle hash checked against the built-in release manifest, and
+the platform image binding (a frozen Win32 namespace of
+`FILE_LIST_DIRECTORY` ancestor handles plus a 128-bit `FileIdInfo` leaf
+identity, rechecked immediately before `CreateProcessW`, with a non-breakaway
+Job Object, or a sealed Linux `memfd` executed from its opened descriptor with
+`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`). The request travels on stdin as JSON, never
+in argv; stdout is read incrementally under caps and parsed through the
+terminal `agent_settled` event, and only an assistant `message_end` whose
+`message.stopReason` is `stop` yields a replacement. `state/agent_edit.rs`
+validates the selection synchronously and moves image discovery, hashing,
+scratch creation and argv verification onto a worker task under a superseding
+ticket; the one-use consent card discloses the verified image, full argv,
+model and endpoint, and the CLI itself runs off the UI thread. It rechecks the
+frozen snapshot and disk stamp both when the proposal arrives and again when
+Accept is pressed (any intervening edit, not only one inside the selection,
+refuses), and presents a single-span
+`RevisionProposal`; Accept writes only those bytes through the ledger and one
+ordinary undo step, Reject writes nothing. The shipped manifest lists no image
+until a real-image conformance run against that exact digest is recorded, so
+the adapter fails closed rather than trusting an install location — a locally
+installed `pi v1.10.0` is a discovery hint only and reports `ImageNotApproved`
+until such evidence exists. The inline field's open state and notice are
+per-tab, and Escape follows the room's one layer stack for preparation, run,
+proposal and bar close.
 
 The app's `workspace::recovery::RecoveryFlow` is the single owner of the
 optional store handle, startup identity and scan readiness, the per-document
@@ -1020,8 +1052,14 @@ directory handles opened with sharing-checked `FILE_LIST_DIRECTORY` access
 (volume root to leaf parent without `FILE_SHARE_DELETE` and zero reparse
 points) / an OS-protected non-user-writable install dir, never path-string
 comparison alone, terminating via `TerminateProcess` whenever proof fails;
+the same `FILE_ID_INFO` identity and held namespace are rechecked immediately
+before the suspended launch;
 Unix:
-sealed immutable image such as Linux `memfd_create` with `F_SEAL_*` or
+the canonical spelling is derived from the opened descriptor (never a second
+path walk), the descriptor must be a regular executable opened with
+`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, and the sealed immutable image such as
+Linux `memfd_create` with `F_SEAL_*` is executed through its kept-CLOEXEC
+descriptor (no clear/restore `fcntl` window); or
 fail-closed refusal where immutability cannot be guaranteed). Each run isolates
 `current_dir` and agent config
 (`PI_CODING_AGENT_DIR` / `--agent-dir`) to an empty per-invocation temp root
@@ -1031,8 +1069,8 @@ wall-clock timeout and stdout/stderr byte caps with pre-execution stable-Rust
 Windows non-breakaway Job Object attachment (`CREATE_NO_WINDOW` +
 `CREATE_SUSPENDED` / `ChildExt::main_thread_handle` or direct Win32
 `CreateProcessW` + `PROC_THREAD_ATTRIBUTE_JOB_LIST`) or Unix process-group
-kill, and re-verifies `SourceSnapshot` and disk stamp before offering inline
-diff application. Arbitrary user executables, full-file selection replacement,
+kill, and re-verifies `SourceSnapshot` and disk stamp both before offering the
+inline diff and again when Accept is pressed. Arbitrary user executables, full-file selection replacement,
 and silent per-session trust bypasses are refused.
 
 Transport and adapter failures are converted to content-free diagnostics;

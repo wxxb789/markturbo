@@ -241,6 +241,12 @@ impl PreparedReview {
         self.credential.source()
     }
 
+    /// The resolved credential, for a local subprocess that receives it
+    /// through its environment. Never log, display or persist it.
+    pub fn credential_secret(&self) -> &str {
+        self.credential.secret()
+    }
+
     /// Create a disclosure only for an allowed scope. Named context requires
     /// the frozen document request binding before consent can be created.
     pub fn disclosure(&self, scope: OutboundScope) -> Result<ModelRequestDisclosure, ReviewError> {
