@@ -389,14 +389,11 @@ impl Hold {
                 bytes_label(self.total.get()),
             );
         }
-        if self.kind == ConsentKind::Revision {
-            self.state.send_revision();
-        } else if self.kind == ConsentKind::Translation {
-            self.state.send_translation();
-        } else if self.kind == ConsentKind::AgentEdit {
-            self.state.send_agent_edit();
-        } else {
-            self.state.send_review();
+        match self.kind {
+            ConsentKind::Revision => self.state.send_revision(),
+            ConsentKind::Translation => self.state.send_translation(),
+            ConsentKind::AgentEdit => self.state.send_agent_edit(),
+            ConsentKind::Review => self.state.send_review(),
         }
     }
 

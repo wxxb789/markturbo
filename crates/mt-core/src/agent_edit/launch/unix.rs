@@ -94,8 +94,7 @@ impl FrozenImage {
         }
         let canonical =
             std::fs::canonicalize(path).map_err(|_| AgentEditError::ImageAccessDenied)?;
-        let fd = sealed_copy(&mut source, path)?;
-        let digest = file_digest(&fd)?;
+        let (fd, digest) = sealed_copy(&mut source, path)?;
         let exec_path = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
         if !Path::new("/proc/self/fd").is_dir() {
             return Err(AgentEditError::ImageIdentityUnavailable);
@@ -201,7 +200,7 @@ fn set_cloexec(fd: RawFd, enabled: bool) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn sealed_copy(source: &mut File, path: &Path) -> Result<OwnedFd, AgentEditError> {
+fn sealed_copy(source: &mut File, path: &Path) -> Result<(OwnedFd, [u8; 32]), AgentEditError> {
     // The image's own name travels with the memfd, so the executed program can
     // still tell which release image it is once `/proc/self/exe` names the
     // anonymous inode rather than a file path.
@@ -228,7 +227,8 @@ fn sealed_copy(source: &mut File, path: &Path) -> Result<OwnedFd, AgentEditError
     }
     // SAFETY: memfd_create returned a new owned descriptor.
     let fd = unsafe { OwnedFd::from_raw_fd(descriptor) };
-    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut buffer = [0_u8; 16 * 1024];
+    let mut hasher = Sha256::new();
     loop {
         let read = source
             .read(&mut buffer)
@@ -236,6 +236,7 @@ fn sealed_copy(source: &mut File, path: &Path) -> Result<OwnedFd, AgentEditError
         if read == 0 {
             break;
         }
+        hasher.update(&buffer[..read]);
         let mut written = 0;
         while written < read {
             // SAFETY: the destination fd is a live memfd and the pointer
@@ -258,33 +259,7 @@ fn sealed_copy(source: &mut File, path: &Path) -> Result<OwnedFd, AgentEditError
     if unsafe { fcntl(fd.as_raw_fd(), F_ADD_SEALS, seals) } < 0 {
         return Err(AgentEditError::ImageIdentityUnavailable);
     }
-    Ok(fd)
-}
-
-/// The digest of the sealed image's bytes, read back from the descriptor the
-/// child will execute.
-#[cfg(target_os = "linux")]
-fn file_digest(fd: &OwnedFd) -> Result<[u8; 32], AgentEditError> {
-    use std::os::unix::fs::FileExt as _;
-
-    let file = File::from(
-        fd.try_clone()
-            .map_err(|_| AgentEditError::ImageIdentityUnavailable)?,
-    );
-    let mut hasher = Sha256::new();
-    let mut offset = 0_u64;
-    let mut buffer = vec![0_u8; 64 * 1024];
-    loop {
-        let read = file
-            .read_at(&mut buffer, offset)
-            .map_err(|_| AgentEditError::ImageIdentityUnavailable)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-        offset += read as u64;
-    }
-    Ok(hasher.finalize().into())
+    Ok((fd, hasher.finalize().into()))
 }
 
 #[cfg(any(test, feature = "test-support"))]

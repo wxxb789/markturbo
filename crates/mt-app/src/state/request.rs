@@ -225,7 +225,7 @@ enum RequestPayload {
     },
     Translation(PendingTranslation),
     /// One prepared local CLI run waiting behind the card.
-    AgentEdit(Rc<RefCell<Option<PendingAgentEdit>>>),
+    AgentEdit(PendingAgentEdit),
     /// A payload taken for its send. It is never observed: the pending value
     /// is cleared in the same step.
     Taken,
@@ -291,9 +291,7 @@ impl PendingConsent {
             kind: RequestKind::AgentEdit,
             disclosure,
             manifest: None,
-            payload: Rc::new(RefCell::new(RequestPayload::AgentEdit(Rc::new(
-                RefCell::new(Some(pending)),
-            )))),
+            payload: Rc::new(RefCell::new(RequestPayload::AgentEdit(pending))),
         }
     }
 
@@ -433,7 +431,7 @@ impl AppState {
             return None;
         }
         match self.take_pending_payload()? {
-            (_, RequestPayload::AgentEdit(pending)) => pending.borrow_mut().take(),
+            (_, RequestPayload::AgentEdit(pending)) => Some(pending),
             _ => None,
         }
     }
@@ -501,7 +499,7 @@ impl AppState {
                 return None;
             }
             match &*slot.payload.borrow() {
-                RequestPayload::AgentEdit(pending) => pending.borrow().as_ref().map(f),
+                RequestPayload::AgentEdit(pending) => Some(f(pending)),
                 _ => None,
             }
         })

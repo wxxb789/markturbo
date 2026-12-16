@@ -58,14 +58,14 @@ fn report(stubs: &Stubs) -> Report {
             in_stdin = true;
         } else if let Some(rest) = line.strip_prefix("cwd=") {
             cwd = rest.to_owned();
-        } else if let Some(rest) = line.strip_prefix("argv") {
-            if let Some((_, value)) = rest.split_once('=') {
-                argv.push(value.to_owned());
-            }
-        } else if let Some(rest) = line.strip_prefix("env.") {
-            if let Some((key, value)) = rest.split_once('=') {
-                environment.insert(key.to_owned(), value.to_owned());
-            }
+        } else if let Some(rest) = line.strip_prefix("argv")
+            && let Some((_, value)) = rest.split_once('=')
+        {
+            argv.push(value.to_owned());
+        } else if let Some(rest) = line.strip_prefix("env.")
+            && let Some((key, value)) = rest.split_once('=')
+        {
+            environment.insert(key.to_owned(), value.to_owned());
         }
     }
     // The report appends one terminating newline after the stdin payload.

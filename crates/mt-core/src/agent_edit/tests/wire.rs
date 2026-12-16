@@ -6,10 +6,6 @@ use super::super::{
     AgentEditError, ENVELOPE_SCHEMA, REPLY_FRAMING, decode_stream, request_envelope,
 };
 
-fn reply_text(payload: &str) -> String {
-    payload.to_owned()
-}
-
 fn assistant(text_blocks: &[&str], stop_reason: &str) -> String {
     json!({
         "type": "message_end",
@@ -56,15 +52,12 @@ fn the_envelope_carries_the_exact_selection_and_the_reply_framing() {
 
 #[test]
 fn the_last_assistant_message_before_settlement_wins_after_a_retry() {
-    let first = assistant(&[&reply_text(&replacement("first try"))], "error");
+    let first = assistant(&[&replacement("first try")], "error");
     let stream = [
         json!({"type":"message_end","message":{"role":"user","content":"go"}}).to_string(),
         first,
         json!({"type":"agent_end","messages":[],"willRetry":true}).to_string(),
-        assistant(
-            &[&reply_text(&replacement("\n  alpha\tbeta  \n\t"))],
-            "stop",
-        ),
+        assistant(&[&replacement("\n  alpha\tbeta  \n\t")], "stop"),
         settled(false),
     ]
     .join("\n");
@@ -75,13 +68,7 @@ fn the_last_assistant_message_before_settlement_wins_after_a_retry() {
 #[test]
 fn text_blocks_are_concatenated_and_edge_whitespace_is_untouched() {
     let stream = [
-        assistant(
-            &[
-                &reply_text("{"),
-                &reply_text("\"replacement\":\" \\t\\n\\\"x"),
-            ],
-            "stop",
-        ),
+        assistant(&["{", "\"replacement\":\" \\t\\n\\\"x"], "stop"),
         settled(false),
     ]
     .join("\n");
@@ -105,22 +92,14 @@ fn text_blocks_are_concatenated_and_edge_whitespace_is_untouched() {
 #[test]
 fn every_non_terminal_answer_is_refused() {
     for reason in ["length", "error", "aborted", "pending", "toolUse"] {
-        let stream = [
-            assistant(&[&reply_text(&replacement("x"))], reason),
-            settled(false),
-        ]
-        .join("\n");
+        let stream = [assistant(&[&replacement("x")], reason), settled(false)].join("\n");
         assert_eq!(
             decode_stream(&stream).unwrap_err(),
             AgentEditError::AssistantStopped,
             "stopReason {reason}"
         );
     }
-    let stream = [
-        assistant(&[&reply_text(&replacement("x"))], "stop"),
-        settled(true),
-    ]
-    .join("\n");
+    let stream = [assistant(&[&replacement("x")], "stop"), settled(true)].join("\n");
     assert_eq!(
         decode_stream(&stream).unwrap_err(),
         AgentEditError::RunAborted
@@ -129,7 +108,7 @@ fn every_non_terminal_answer_is_refused() {
 
 #[test]
 fn a_stream_without_settlement_or_an_answer_is_refused() {
-    let no_settled = assistant(&[&reply_text(&replacement("x"))], "stop");
+    let no_settled = assistant(&[&replacement("x")], "stop");
     assert_eq!(
         decode_stream(&no_settled).unwrap_err(),
         AgentEditError::WireMissingSettled
@@ -187,7 +166,7 @@ fn malformed_records_and_replies_fail_closed() {
         ("wrong type", json!({"replacement":7}).to_string()),
         ("empty", String::new()),
     ] {
-        let stream = [assistant(&[&reply_text(&payload)], "stop"), settled(false)].join("\n");
+        let stream = [assistant(&[payload.as_str()], "stop"), settled(false)].join("\n");
         assert_eq!(
             decode_stream(&stream).unwrap_err(),
             AgentEditError::ReplacementMalformed,
@@ -198,11 +177,7 @@ fn malformed_records_and_replies_fail_closed() {
 
 #[test]
 fn an_answer_after_settlement_is_refused() {
-    let stream = [
-        settled(false),
-        assistant(&[&reply_text(&replacement("x"))], "stop"),
-    ]
-    .join("\n");
+    let stream = [settled(false), assistant(&[&replacement("x")], "stop")].join("\n");
     assert_eq!(
         decode_stream(&stream).unwrap_err(),
         AgentEditError::WireMalformed
@@ -213,7 +188,7 @@ fn an_answer_after_settlement_is_refused() {
 fn carriage_returns_and_blank_lines_are_framing_only() {
     let stream = format!(
         "{}\r\n\r\n{}\r\n",
-        assistant(&[&reply_text(&replacement("\nkept\t"))], "stop"),
+        assistant(&[&replacement("\nkept\t")], "stop"),
         settled(false)
     );
     assert_eq!(

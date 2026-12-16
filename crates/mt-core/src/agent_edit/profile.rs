@@ -177,7 +177,7 @@ impl PiProfile {
 
     /// The full argument list (without the program) for one run.
     pub fn argv(self, agent_dir: &Path, provider: &AgentEditProvider) -> Vec<String> {
-        let mut argv = vec![
+        vec![
             "--print".to_owned(),
             "--mode".to_owned(),
             "json".to_owned(),
@@ -196,38 +196,28 @@ impl PiProfile {
             PROVIDER_ID.to_owned(),
             "--model".to_owned(),
             provider.model().to_owned(),
-        ];
-        argv.shrink_to_fit();
-        argv
+        ]
     }
 
     /// Refuse any argv that is not exactly the profile's safe shape.
     pub fn verify_argv(self, argv: &[String], agent_dir: &Path) -> Result<(), AgentEditError> {
+        let flag_value = |flag: &str| {
+            argv.windows(2)
+                .find(|pair| pair[0] == flag)
+                .map(|pair| pair[1].as_str())
+        };
         for flag in MANDATORY_FLAGS {
             if flag != "--mode" && !argv.iter().any(|token| token == flag) {
                 return Err(AgentEditError::MandatoryFlagMissing);
             }
         }
-        let mode = argv
-            .windows(2)
-            .find(|pair| pair[0] == "--mode")
-            .map(|pair| pair[1].as_str());
-        if mode != Some("json") {
+        if flag_value("--mode") != Some("json") {
             return Err(AgentEditError::MandatoryFlagMissing);
         }
-        let dir = argv
-            .windows(2)
-            .find(|pair| pair[0] == "--agent-dir")
-            .map(|pair| pair[1].as_str());
-        if dir != Some(agent_dir.to_string_lossy().as_ref()) {
+        if flag_value("--agent-dir") != Some(agent_dir.to_string_lossy().as_ref()) {
             return Err(AgentEditError::ForbiddenFlag);
         }
-        if !matches!(
-            argv.windows(2)
-                .find(|pair| pair[0] == "--provider")
-                .map(|pair| pair[1].as_str()),
-            Some(PROVIDER_ID)
-        ) {
+        if flag_value("--provider") != Some(PROVIDER_ID) {
             return Err(AgentEditError::ForbiddenFlag);
         }
         for token in argv {
@@ -248,26 +238,22 @@ impl PiProfile {
         temp: &Path,
         provider: &AgentEditProvider,
     ) -> Result<Vec<(String, String)>, AgentEditError> {
-        let mut env = Vec::with_capacity(8);
+        let mut env = Vec::with_capacity(10);
+        let temp = temp.to_string_lossy().into_owned();
+        let home = home.to_string_lossy().into_owned();
         #[cfg(windows)]
         {
             let system_root = std::env::var("SystemRoot")
                 .or_else(|_| std::env::var("WINDIR"))
                 .map_err(|_| AgentEditError::HostEnvironmentUnavailable)?;
-            env.push(("SYSTEMROOT".to_owned(), system_root.clone()));
-            env.push(("WINDIR".to_owned(), system_root.clone()));
             env.push(("PATH".to_owned(), format!("{system_root}\\System32")));
-            env.push(("TEMP".to_owned(), temp.to_string_lossy().into_owned()));
-            env.push(("TMP".to_owned(), temp.to_string_lossy().into_owned()));
-            env.push((
-                "USERPROFILE".to_owned(),
-                home.to_string_lossy().into_owned(),
-            ));
-            env.push((
-                "LOCALAPPDATA".to_owned(),
-                home.to_string_lossy().into_owned(),
-            ));
-            env.push(("APPDATA".to_owned(), home.to_string_lossy().into_owned()));
+            env.push(("SYSTEMROOT".to_owned(), system_root.clone()));
+            env.push(("WINDIR".to_owned(), system_root));
+            env.push(("TEMP".to_owned(), temp.clone()));
+            env.push(("TMP".to_owned(), temp));
+            env.push(("USERPROFILE".to_owned(), home.clone()));
+            env.push(("LOCALAPPDATA".to_owned(), home.clone()));
+            env.push(("APPDATA".to_owned(), home));
         }
         #[cfg(unix)]
         {
@@ -275,8 +261,8 @@ impl PiProfile {
                 "PATH".to_owned(),
                 "/usr/bin:/bin:/usr/sbin:/sbin".to_owned(),
             ));
-            env.push(("TMPDIR".to_owned(), temp.to_string_lossy().into_owned()));
-            env.push(("HOME".to_owned(), home.to_string_lossy().into_owned()));
+            env.push(("TMPDIR".to_owned(), temp));
+            env.push(("HOME".to_owned(), home));
         }
         env.push((
             "PI_CODING_AGENT_DIR".to_owned(),

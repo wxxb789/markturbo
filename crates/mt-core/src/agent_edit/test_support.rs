@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 
 use sha2::{Digest as _, Sha256};
 
@@ -16,6 +17,17 @@ use super::trust::{AgentEditRuntime, TrustedImage};
 
 /// The stub program's source.
 pub const STUB_SOURCE: &str = include_str!("tests/stub_source.rs");
+
+static SHARED_STUB: LazyLock<(tempfile::TempDir, PathBuf)> = LazyLock::new(|| {
+    let directory = tempfile::tempdir().expect("a shared stub directory");
+    let compiled = compile_stub(directory.path()).expect("the stub compiles");
+    (directory, compiled)
+});
+
+/// The stub compiled once per test process.
+pub fn compiled_stub() -> &'static Path {
+    &SHARED_STUB.1
+}
 
 /// Compile the stub into `directory` and return the image path.
 pub fn compile_stub(directory: &Path) -> std::io::Result<PathBuf> {
@@ -42,9 +54,9 @@ pub fn compile_stub(directory: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// Copy the compiled stub to a mode-selecting file name.
-pub fn stub_copy(compiled: &Path, directory: &Path, mode: &str) -> std::io::Result<PathBuf> {
+pub fn stub_copy(directory: &Path, mode: &str) -> std::io::Result<PathBuf> {
     let copy = directory.join(stub_executable_name(&format!("stub-{mode}")));
-    std::fs::copy(compiled, &copy)?;
+    std::fs::copy(compiled_stub(), &copy)?;
     Ok(copy)
 }
 

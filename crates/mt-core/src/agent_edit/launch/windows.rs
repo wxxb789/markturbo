@@ -221,7 +221,7 @@ fn open_error(error: std::io::Error) -> AgentEditError {
 fn digest_of(file: &File) -> Result<[u8; 32], AgentEditError> {
     let mut hasher = Sha256::new();
     let mut offset = 0_u64;
-    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut buffer = [0_u8; 16 * 1024];
     loop {
         let read = file
             .seek_read(&mut buffer, offset)

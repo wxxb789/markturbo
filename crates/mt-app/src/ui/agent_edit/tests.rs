@@ -91,10 +91,8 @@ fn sentinels(dir: &std::path::Path) -> Vec<String> {
 /// the directory alive for the process.
 fn trust_stub(state: &AppState, mode: &str, approved: bool) {
     let directory = tempfile::tempdir().expect("a stub directory");
-    let compiled = mt_core::agent_edit::test_support::compile_stub(directory.path())
-        .expect("the stub compiles");
-    let copy = mt_core::agent_edit::test_support::stub_copy(&compiled, directory.path(), mode)
-        .expect("a stub copy");
+    let copy =
+        mt_core::agent_edit::test_support::stub_copy(directory.path(), mode).expect("a stub copy");
     let exe = copy.clone();
     let image = mt_core::agent_edit::test_support::trusted_image(&copy).expect("a digest");
     let images = if approved { vec![image] } else { Vec::new() };
@@ -156,6 +154,20 @@ fn new_document_state(mode: &str, dirty: bool) -> AppState {
         tab.dirty.set(dirty);
     }
     trust_stub(&state, mode, true);
+    state
+}
+
+fn auto_send_state(mode: &str, dirty: bool) -> AppState {
+    let state = new_document_state(mode, dirty);
+    observe(&state);
+    let (start, end) = selection();
+    state.begin_agent_edit_for_test(start, end, AgentEditAction::Rewrite);
+    let send_state = state.clone();
+    effect(move || {
+        if send_state.pending_consent_kind() == Some(RequestKind::AgentEdit) {
+            send_state.send_agent_edit();
+        }
+    });
     state
 }
 
@@ -395,6 +407,7 @@ fn BarProbe() -> impl IntoElement {
 fn the_bar_opens_and_dismisses_without_disclosing_anything() {
     let _serial = serial();
     let mut app = start::<BarProbe>();
+    app.wait_for("id:probe-open").expect("probe rendered");
     app.wait_for_gone("id:agent-edit-field", Duration::from_secs(2))
         .expect("closed at first");
     app.press("id:probe-open").expect("open");
@@ -407,16 +420,7 @@ fn the_bar_opens_and_dismisses_without_disclosing_anything() {
 
 #[component]
 fn RunProbe() -> impl IntoElement {
-    let state = new_document_state("echo", false);
-    observe(&state);
-    let (start, end) = selection();
-    state.begin_agent_edit_for_test(start, end, AgentEditAction::Rewrite);
-    let send_state = state.clone();
-    effect(move || {
-        if send_state.pending_consent_kind() == Some(RequestKind::AgentEdit) {
-            send_state.send_agent_edit();
-        }
-    });
+    let state = auto_send_state("echo", false);
     state.source_editor_focused.set(true);
     room::bind_editor_history(&state);
     view()
@@ -451,16 +455,7 @@ fn accepting_replaces_only_the_selection_and_undo_restores_it() {
 
 #[component]
 fn DirtyProbe() -> impl IntoElement {
-    let state = new_document_state("echo", true);
-    observe(&state);
-    let (start, end) = selection();
-    state.begin_agent_edit_for_test(start, end, AgentEditAction::Rewrite);
-    let send_state = state.clone();
-    effect(move || {
-        if send_state.pending_consent_kind() == Some(RequestKind::AgentEdit) {
-            send_state.send_agent_edit();
-        }
-    });
+    let state = auto_send_state("echo", true);
     view()
         .w(px(1_200.0))
         .h(px(900.0))
@@ -493,16 +488,7 @@ fn rejecting_a_clean_tab_keeps_it_clean() {
 
 #[component]
 fn EditThenAcceptProbe() -> impl IntoElement {
-    let state = new_document_state("echo", false);
-    observe(&state);
-    let (start, end) = selection();
-    state.begin_agent_edit_for_test(start, end, AgentEditAction::Rewrite);
-    let send_state = state.clone();
-    effect(move || {
-        if send_state.pending_consent_kind() == Some(RequestKind::AgentEdit) {
-            send_state.send_agent_edit();
-        }
-    });
+    let state = auto_send_state("echo", false);
     let edit = state.clone();
     view()
         .w(px(1_200.0))
@@ -549,16 +535,7 @@ fn editing_the_selection_while_the_proposal_is_shown_refuses_accept() {
 
 #[component]
 fn StaleProbe() -> impl IntoElement {
-    let state = new_document_state("slow", false);
-    observe(&state);
-    let (start, end) = selection();
-    state.begin_agent_edit_for_test(start, end, AgentEditAction::Rewrite);
-    let send_state = state.clone();
-    effect(move || {
-        if send_state.pending_consent_kind() == Some(RequestKind::AgentEdit) {
-            send_state.send_agent_edit();
-        }
-    });
+    let state = auto_send_state("slow", false);
     let edit = state.clone();
     view()
         .w(px(1_200.0))
@@ -606,16 +583,7 @@ fn an_edit_during_the_run_refuses_the_proposal() {
 
 #[component]
 fn EscapeProbe() -> impl IntoElement {
-    let state = new_document_state("sleep", false);
-    observe(&state);
-    let (start, end) = selection();
-    state.begin_agent_edit_for_test(start, end, AgentEditAction::Rewrite);
-    let send_state = state.clone();
-    effect(move || {
-        if send_state.pending_consent_kind() == Some(RequestKind::AgentEdit) {
-            send_state.send_agent_edit();
-        }
-    });
+    let state = auto_send_state("sleep", false);
     view()
         .w(px(1_200.0))
         .h(px(900.0))
@@ -629,6 +597,18 @@ fn escape_cancels_the_run_and_discards_late_output() {
     app.wait_for("id:agent-edit-busy").expect("the run started");
     #[cfg(windows)]
     let dir = current_observation().dir;
+    #[cfg(windows)]
+    {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !sentinels(&dir).iter().any(|name| name == "spawned-sleep") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stub never started: {:?}",
+                sentinels(&dir)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     app.catch_up();
     app.press_key("escape").expect("escape");
     app.wait_for_within("id:agent-edit-status", Duration::from_secs(10))

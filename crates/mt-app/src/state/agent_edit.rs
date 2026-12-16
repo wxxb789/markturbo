@@ -83,13 +83,6 @@ impl AppState {
             .is_some_and(|origin| self.active_id() == Some(origin.tab_id))
     }
 
-    /// An inline agent edit is in flight on another tab.
-    pub fn agent_edit_busy_elsewhere(&self) -> bool {
-        self.agent_edit_request
-            .owner_tracked()
-            .is_some_and(|origin| self.active_id() != Some(origin.tab_id))
-    }
-
     pub(crate) fn agent_edit_view_tracked(&self) -> Option<AgentEditView> {
         self.agent_edit_view.with(Clone::clone)
     }
@@ -146,22 +139,22 @@ impl AppState {
             self.set_agent_edit_status(flow_copy::S::AgentEditSelectionNeeded.text(language), true);
             return;
         };
-        self.begin_agent_edit(tab, &text, start, end, action, instruction, language);
+        self.begin_agent_edit(tab, &text, (start, end), action, instruction, language);
     }
 
-    /// Freeze `start..end` of `text` and prepare one adapter run. Split from
+    /// Freeze `range` of `text` and prepare one adapter run. Split from
     /// [`start_agent_edit_with`](Self::start_agent_edit_with) so a headless
     /// test can drive the same path without a mounted editor.
     pub(crate) fn begin_agent_edit(
         &self,
         tab: Tab,
         text: &str,
-        start: usize,
-        end: usize,
+        range: (usize, usize),
         action: AgentEditAction,
         instruction: &str,
         language: Language,
     ) {
+        let (start, end) = range;
         let snapshot = SourceSnapshot::new(tab.revision.get(), 0);
         let include_context = self.agent_edit_include_context.get();
         let request = match AgentEditRequest::new(
@@ -181,8 +174,8 @@ impl AppState {
         };
         let runtime = match self.agent_edit_runtime() {
             Ok(runtime) => runtime,
-            Err(error) => {
-                self.set_agent_edit_status(agent_edit_runtime_text(language, error), true);
+            Err(_) => {
+                self.set_agent_edit_status(flow_copy::S::AgentEditUnavailable.text(language), true);
                 return;
             }
         };
@@ -199,7 +192,6 @@ impl AppState {
             tab_id: tab.id,
             snapshot,
         };
-        let range = (start, end);
         let selection = request.selection().to_owned();
         let disclosure = SharedString::from(format!(
             "{} {}",
@@ -383,10 +375,7 @@ impl AppState {
         *self.agent_edit_ledger.borrow_mut() = Some(RevisionLedger::new(view.tab_id, &proposal));
         *self.agent_edit_stamp.borrow_mut() = call.stamp;
         self.agent_edit_view.set(Some(view));
-        self.agent_edit_status_error.set(false);
-        self.agent_edit_status.set(Some(SharedString::from(
-            flow_copy::S::AgentEditReady.text(language),
-        )));
+        self.set_agent_edit_status(flow_copy::S::AgentEditReady.text(language), false);
     }
 
     /// Replace exactly the proposed bytes in memory. Never saves; records one
@@ -403,16 +392,9 @@ impl AppState {
         let Some(tab) = self.tab(view.tab_id) else {
             return false;
         };
-        if !tab.untitled {
-            let stamp = self.agent_edit_stamp.borrow();
-            if stamp
-                .as_ref()
-                .is_some_and(|stamp| !stamp.matches(&tab.path))
-            {
-                drop(stamp);
-                self.set_agent_edit_status(flow_copy::S::AgentEditDiskChanged.text(language), true);
-                return false;
-            }
+        if !tab.untitled && agent_edit_disk_changed(&tab, self.agent_edit_stamp.borrow().as_ref()) {
+            self.set_agent_edit_status(flow_copy::S::AgentEditDiskChanged.text(language), true);
+            return false;
         }
         let current = tab.text.get_untracked().to_string();
         let next = {
@@ -438,20 +420,16 @@ impl AppState {
             self.clear_agent_edit_proposal();
             return true;
         };
-        let text = SharedString::from(next.clone());
+        let text = SharedString::from(next);
         batch(|| {
             tab.text.set(text.clone());
             tab.revision.update(|revision| *revision += 1);
             tab.dirty.set(true);
         });
-        self.record_edit(view.tab_id, &current, &next);
+        self.record_edit(view.tab_id, &current, &text);
         self.note_edit(view.tab_id);
         self.clear_agent_edit_proposal();
-        self.agent_edit_status_error.set(false);
-        self.agent_edit_status
-            .set(Some(SharedString::from(flow_copy::agent_edit_applied(
-                language,
-            ))));
+        self.set_agent_edit_status(flow_copy::agent_edit_applied(language), false);
         true
     }
 
@@ -530,7 +508,7 @@ impl AppState {
         };
         let text = tab.text.get().to_string();
         let language = self.settings.get().language;
-        self.begin_agent_edit(tab, &text, start, end, action, "", language);
+        self.begin_agent_edit(tab, &text, (start, end), action, "", language);
         self.pending_consent_kind() == Some(RequestKind::AgentEdit)
     }
 }
@@ -554,13 +532,6 @@ fn agent_edit_scope_text(language: Language, error: AgentEditError) -> &'static 
         AgentEditError::SelectionEmpty => flow_copy::S::AgentEditSelectionNeeded.text(language),
         AgentEditError::SelectionWholeDocument => flow_copy::S::AgentEditWholeFile.text(language),
         _ => flow_copy::S::AgentEditSelectionNeeded.text(language),
-    }
-}
-
-fn agent_edit_runtime_text(language: Language, error: AgentEditError) -> &'static str {
-    match error {
-        AgentEditError::ProviderConfigInvalid => flow_copy::S::AgentEditUnavailable.text(language),
-        _ => flow_copy::S::AgentEditUnavailable.text(language),
     }
 }
 

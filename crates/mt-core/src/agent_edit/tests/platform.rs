@@ -62,9 +62,8 @@ fn a_junction_on_the_path_is_refused() {
     let real = directory.path().join("real");
     fs::create_dir(&real).expect("a real directory");
     let stubs = Stubs::new();
-    let compiled = stubs.compiled.clone();
     let stub = real.join("stub-echo.exe");
-    fs::copy(&compiled, &stub).expect("a stub copy");
+    fs::copy(stubs.compiled(), &stub).expect("a stub copy");
     let link = directory.path().join("link");
     let status = std::process::Command::new("cmd")
         .args(["/c", "mklink", "/J"])

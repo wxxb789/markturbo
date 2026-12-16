@@ -231,8 +231,6 @@ fn proposal(state: AppState, language: Language, heat: Heat) -> AnyElement {
     let Some(shown) = state.agent_edit_active_view() else {
         return view().into_element();
     };
-    let before = shown.before.clone();
-    let after = shown.after.clone();
     let accept_state = state.clone();
     let reject_state = state.clone();
     let accept_heat = heat.clone();
@@ -258,7 +256,7 @@ fn proposal(state: AppState, language: Language, heat: Heat) -> AnyElement {
                                 .w_full()
                                 .flex_col()
                                 .child(
-                                    text(SharedString::from(before))
+                                    text(SharedString::from(shown.before))
                                         .font_family(tokens::FONT_SOURCE)
                                         .text_size(px(TYPE_SOURCE))
                                         .line_height(px(TYPE_SOURCE_LINE))
@@ -277,7 +275,7 @@ fn proposal(state: AppState, language: Language, heat: Heat) -> AnyElement {
                                 .flex_col()
                                 .bg(move || tokens::palette().added_plate)
                                 .child(
-                                    text(SharedString::from(after))
+                                    text(SharedString::from(shown.after))
                                         .font_family(tokens::FONT_SOURCE)
                                         .text_size(px(TYPE_SOURCE))
                                         .line_height(px(TYPE_SOURCE_LINE))

@@ -19,6 +19,9 @@ mod scope;
 mod trust;
 mod wire;
 
+#[cfg(windows)]
+use std::path::Path;
+
 /// A document whose selection carries edge spaces, a tab and a trailing
 /// newline, so whitespace loss is observable.
 const SOURCE: &str = "Title\n\n  alpha\tbeta  \n\nEnding\n";
@@ -71,25 +74,26 @@ fn the_probe_selection_is_the_paragraph_with_its_edges() {
 /// One test's compiled stub and every trusted copy it made.
 struct Stubs {
     directory: TempDir,
-    compiled: PathBuf,
     images: Vec<TrustedImage>,
 }
 
 impl Stubs {
     fn new() -> Self {
         let directory = tempfile::tempdir().expect("a stub directory");
-        let compiled = test_support::compile_stub(directory.path()).expect("the stub compiles");
         Self {
             directory,
-            compiled,
             images: Vec::new(),
         }
     }
 
+    #[cfg(windows)]
+    fn compiled(&self) -> &Path {
+        test_support::compiled_stub()
+    }
+
     /// Copy the stub to a mode-selecting name and trust that copy's digest.
     fn mode(&mut self, mode: &str) -> PathBuf {
-        let copy = test_support::stub_copy(&self.compiled, self.directory.path(), mode)
-            .expect("a stub copy");
+        let copy = test_support::stub_copy(self.directory.path(), mode).expect("a stub copy");
         self.images
             .push(test_support::trusted_image(&copy).expect("the copy hashes"));
         copy

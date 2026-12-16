@@ -398,7 +398,7 @@ impl AgentEditRuntime {
             scratch.temp(),
             &self.provider,
         )?;
-        let binding = bind(&request, &identity, &argv, &self.provider, &approved);
+        let binding = bind(request, &identity, &argv, &self.provider, &approved);
         Ok(PreparedAgentEdit {
             request: request.clone(),
             identity,
@@ -524,14 +524,14 @@ fn path_within(candidate: &Path, root: &Path) -> bool {
 }
 
 fn comparison_path(path: &Path) -> String {
-    let long = crate::workspace::long_path(path);
+    let path = crate::workspace::comparison_path(&crate::workspace::long_path(path));
     #[cfg(windows)]
     {
-        long.to_string_lossy().replace('/', "\\").to_lowercase()
+        path.to_string_lossy().replace('/', "\\").to_lowercase()
     }
     #[cfg(not(windows))]
     {
-        long.to_string_lossy().into_owned()
+        path.to_string_lossy().into_owned()
     }
 }
 

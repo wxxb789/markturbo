@@ -166,26 +166,28 @@ fn agent_body(
             .flex_col()
             .gap(px(tokens::SPACE_2))
             .child(prims::hairline())
-            .child(
-                view()
-                    .test_id("consent-total")
-                    .flex_row()
-                    .items_center()
-                    .gap(px(tokens::SPACE_2))
-                    .child(view().flex_1().child(prims::rest(S::Total.text(language))))
-                    .child(
-                        tokens::mono_count(text(SharedString::from(bytes_label(total))))
-                            .text_size(px(tokens::TYPE_UI))
-                            .line_height(px(tokens::TYPE_UI_LINE))
-                            .text_color(move || tokens::palette().ink),
-                    ),
-            )
+            .child(total_row(language, total))
             .child(
                 view()
                     .test_id("consent-agent-boundary")
                     .child(prims::rest(S::AgentBoundary.text(language))),
             ),
     )
+}
+
+fn total_row(language: Language, total: u64) -> impl IntoElement {
+    view()
+        .test_id("consent-total")
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::SPACE_2))
+        .child(view().flex_1().child(prims::rest(S::Total.text(language))))
+        .child(
+            tokens::mono_count(text(SharedString::from(bytes_label(total))))
+                .text_size(px(tokens::TYPE_UI))
+                .line_height(px(tokens::TYPE_UI_LINE))
+                .text_color(move || tokens::palette().ink),
+        )
 }
 
 fn disclosure_body(
@@ -224,20 +226,7 @@ fn disclosure_body(
                 .flex_col()
                 .gap(px(tokens::SPACE_2))
                 .child(prims::hairline())
-                .child(
-                    view()
-                        .test_id("consent-total")
-                        .flex_row()
-                        .items_center()
-                        .gap(px(tokens::SPACE_2))
-                        .child(view().flex_1().child(prims::rest(S::Total.text(language))))
-                        .child(
-                            tokens::mono_count(text(SharedString::from(bytes_label(total))))
-                                .text_size(px(tokens::TYPE_UI))
-                                .line_height(px(tokens::TYPE_UI_LINE))
-                                .text_color(move || tokens::palette().ink),
-                        ),
-                )
+                .child(total_row(language, total))
                 .child(framing_section(language, loopback)),
         )
         .child(prims::rest(S::Boundary.text(language)))

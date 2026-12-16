@@ -226,13 +226,10 @@ pub enum Key {
     AgentEditInstruction,
     AgentEditInstructionHint,
     AgentEditRun,
-    AgentEditIncludeContext,
     AgentEditAccept,
     AgentEditReject,
     AgentEditClose,
     AgentEditWaiting,
-    AgentEditProposed,
-    AgentEditSelected,
 }
 
 /// The string for `key` in the language the user picked.
@@ -475,13 +472,10 @@ fn english(key: Key) -> &'static str {
         Key::AgentEditInstruction => "Instruction",
         Key::AgentEditInstructionHint => "e.g. make this one sentence",
         Key::AgentEditRun => "Run",
-        Key::AgentEditIncludeContext => "Include the surrounding section",
         Key::AgentEditAccept => "Accept",
         Key::AgentEditReject => "Reject",
         Key::AgentEditClose => "Close inline agent edit",
         Key::AgentEditWaiting => "Running the local agent…",
-        Key::AgentEditProposed => "Proposed text",
-        Key::AgentEditSelected => "Selected text",
     }
 }
 
@@ -696,12 +690,9 @@ fn chinese(key: Key) -> &'static str {
         Key::AgentEditInstruction => "指令",
         Key::AgentEditInstructionHint => "例如：合并为一句",
         Key::AgentEditRun => "运行",
-        Key::AgentEditIncludeContext => "包含周围段落",
         Key::AgentEditAccept => "接受",
         Key::AgentEditReject => "拒绝",
         Key::AgentEditClose => "关闭内联智能体编辑",
         Key::AgentEditWaiting => "正在运行本地智能体…",
-        Key::AgentEditProposed => "建议文本",
-        Key::AgentEditSelected => "选中的文本",
     }
 }

@@ -334,17 +334,16 @@ pub(crate) fn translation_from_cache(language: Language, blocks: usize) -> Strin
 }
 
 pub(crate) fn revision_applied(language: Language) -> String {
-    let shortcut = shortcut(false, "S");
-    S::RevisionApplied
-        .text(language)
-        .replace("{mod+S}", &shortcut)
+    with_save_shortcut(S::RevisionApplied, language)
 }
 
 pub(crate) fn agent_edit_applied(language: Language) -> String {
+    with_save_shortcut(S::AgentEditApplied, language)
+}
+
+fn with_save_shortcut(copy: S, language: Language) -> String {
     let shortcut = shortcut(false, "S");
-    S::AgentEditApplied
-        .text(language)
-        .replace("{mod+S}", &shortcut)
+    copy.text(language).replace("{mod+S}", &shortcut)
 }
 
 #[cfg(test)]
