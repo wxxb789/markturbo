@@ -16,11 +16,14 @@ from pathlib import Path
 from unittest import mock
 
 from lib import (
+    eol_hygiene,
     install_gitleaks,
     lockfile_hygiene,
     proc,
+    python_static,
     result,
     secrets as gitleaks_secrets,
+    source_loc,
     worktree,
 )
 from markturbo_tools import checks, cli, privacy, win32_core
@@ -146,7 +149,6 @@ class SecretsAndLockfileTests(unittest.TestCase):
             repo = base / "repo"
             repo.mkdir()
             subprocess.run(["git", "init", "--quiet"], cwd=repo, check=True)
-            escape = repo / "escape.txt"
             with (
                 mock.patch.object(worktree, "list_working_tree_paths", return_value=(["escape.txt"], None)),
                 mock.patch.object(worktree, "canonical_path", side_effect=lambda p: str(outside) if Path(p).name == "escape.txt" else os.path.realpath(str(p))),
@@ -212,6 +214,164 @@ class SecretsAndLockfileTests(unittest.TestCase):
     def test_repo_lockfiles_pass_hygiene_check(self) -> None:
         res = lockfile_hygiene.run(result.CheckContext(root=checks.ROOT, ci=False))
         self.assertEqual(res.status, "PASS", res.lines)
+
+    def test_lockfile_hygiene_rejects_ms_feed_domain_in_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            lock = root / "uv.lock"
+            lock.write_text(
+                'source = { registry = "https://ms-feed.example.invalid/pypi/simple/" }\n',
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "uv.lock"], cwd=root, check=True)
+            res = lockfile_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res.status, "FAIL")
+            joined = "\n".join(res.lines)
+            self.assertIn("corporate feed ms-feed.example.invalid", joined)
+            self.assertNotIn("non-public registry URL", joined)
+
+
+class SourceLocGuardTests(unittest.TestCase):
+    def test_boundary_1000_passes_and_1001_fails_including_workflows_and_skips_vendor(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            (root / "src").mkdir()
+            (root / "vendor" / "third_party").mkdir(parents=True)
+            (root / ".github" / "workflows").mkdir(parents=True)
+
+            # Exactly 1,000 lines passes; vendor > 1,000 lines is skipped.
+            (root / "src" / "exact.py").write_text("x = 1\n" * 1000, encoding="utf-8")
+            (root / "vendor" / "third_party" / "big.rs").write_text("// ok\n" * 1500, encoding="utf-8")
+            (root / ".github" / "workflows" / "ci.yml").write_text("name: ci\n" * 1000, encoding="utf-8")
+            res_ok = source_loc.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res_ok.status, "PASS", res_ok.lines)
+
+            # 1,001 lines in a Python file must fail.
+            (root / "src" / "over.py").write_text("x = 1\n" * 1001, encoding="utf-8")
+            res_py = source_loc.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res_py.status, "FAIL")
+            self.assertIn("src/over.py: 1001 lines", "\n".join(res_py.lines))
+            (root / "src" / "over.py").unlink()
+
+            # 1,001 lines in a GitHub workflow YAML must also fail.
+            (root / ".github" / "workflows" / "ci.yml").write_text("name: ci\n" * 1001, encoding="utf-8")
+            res_yml = source_loc.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res_yml.status, "FAIL")
+            self.assertIn(".github/workflows/ci.yml: 1001 lines", "\n".join(res_yml.lines))
+
+    def test_repo_handwritten_sources_are_within_1000_loc(self) -> None:
+        res = source_loc.run(result.CheckContext(root=checks.ROOT, ci=False))
+        self.assertEqual(res.status, "PASS", res.lines)
+
+
+class EolHygieneGuardTests(unittest.TestCase):
+    def test_rejects_crlf_and_raw_cr_in_i_none_file_and_skips_fixtures_and_binaries(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+            (root / ".gitattributes").write_text(
+                "* text=auto eol=lf\nfixtures/** -text\n*.bin binary\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            (root / "fixtures").mkdir()
+            (root / "fixtures" / "crlf.md").write_bytes(b"line1\r\nline2\r\n")
+            (root / "asset.bin").write_bytes(b"\x00\x01\r\n\x02")
+            (root / "clean.py").write_bytes(b"a = 1\nb = 2\n")
+            (root / "single_line.txt").write_bytes(b"no-newline-ok")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            res_ok = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res_ok.status, "PASS", res_ok.lines)
+
+            # Working-tree CRLF must fail.
+            (root / "clean.py").write_bytes(b"a = 1\r\nb = 2\r\n")
+            res_crlf = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res_crlf.status, "FAIL")
+            self.assertIn("clean.py", "\n".join(res_crlf.lines))
+            (root / "clean.py").write_bytes(b"a = 1\nb = 2\n")
+
+            # Raw CR inside an `i/none` single-line file must also fail.
+            (root / "single_line.txt").write_bytes(b"bare-cr\rinside")
+            res_cr = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res_cr.status, "FAIL")
+            self.assertIn("single_line.txt", "\n".join(res_cr.lines))
+
+    def test_allows_tracked_file_deleted_in_working_tree_while_checking_index(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+            (root / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8", newline="\n")
+            deleted = root / "deleted.py"
+            deleted.write_bytes(b"a = 1\nb = 2\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            # Delete without staging so git ls-files --eol reports `i/lf w/`.
+            deleted.unlink()
+            res = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res.status, "PASS", res.lines)
+
+    def test_rejects_bare_cr_text_staged_under_text_auto_despite_git_i_minus_text(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+            (root / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8", newline="\n")
+            # Genuine binary file without binary gitattribute must still be skipped (NUL byte).
+            (root / "opaque.dat").write_bytes(b"\x00\x01\r\n\x02")
+            # Bare-CR text file: Git classifies this as `i/-text w/-text` under `* text=auto eol=lf`.
+            bare_cr = root / "bare_cr.py"
+            bare_cr.write_bytes(b"x=1\ry=2\r")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            res = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res.status, "FAIL")
+            joined = "\n".join(res.lines)
+            self.assertIn("bare_cr.py", joined)
+            self.assertNotIn("opaque.dat", joined)
+
+    def test_rejects_bare_cr_in_non_ascii_filename_via_nul_delimited_eol_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+            subprocess.run(["git", "config", "core.quotepath", "true"], cwd=root, check=True)
+            (root / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8", newline="\n")
+            non_ascii = root / "中文.py"
+            non_ascii.write_bytes(b"x=1\ny=2\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            res_ok = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res_ok.status, "PASS", res_ok.lines)
+
+            # Bare CR in working tree and after staging must both be caught despite core.quotepath=true.
+            non_ascii.write_bytes(b"x=1\ry=2\r")
+            res_wt = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res_wt.status, "FAIL")
+            self.assertIn("中文.py", "\n".join(res_wt.lines))
+
+            subprocess.run(["git", "add", "中文.py"], cwd=root, check=True)
+            res_idx = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res_idx.status, "FAIL")
+            self.assertIn("中文.py", "\n".join(res_idx.lines))
+
+    def test_repo_tracked_text_files_pass_eol_hygiene(self) -> None:
+        res = eol_hygiene.run(result.CheckContext(root=checks.ROOT, ci=False))
+        self.assertEqual(res.status, "PASS", res.lines)
+
+
+class PythonStaticGuardTests(unittest.TestCase):
+    def test_ruff_and_pyright_pass_on_repo_harness(self) -> None:
+        ruff_res = python_static.run_ruff(result.CheckContext(root=checks.ROOT, ci=False))
+        self.assertEqual(ruff_res.status, "PASS", ruff_res.lines)
+        pyright_res = python_static.run_pyright(result.CheckContext(root=checks.ROOT, ci=False))
+        self.assertEqual(pyright_res.status, "PASS", pyright_res.lines)
+
+    def test_ruff_fails_closed_when_missing(self) -> None:
+        with mock.patch.object(python_static, "_resolve_tool", return_value=None):
+            res = python_static.run_ruff(result.CheckContext(root=checks.ROOT, ci=False))
+        self.assertEqual(res.status, "FAIL")
+        self.assertTrue(res.setup_error)
 
 
 class GitleaksInstallerTests(unittest.TestCase):
@@ -287,7 +447,20 @@ class RunnerContractTests(unittest.TestCase):
         self.assertEqual(payload["schema_version"], 1)
         self.assertEqual(payload["groups"], list(checks.CHECKS))
         ids = {entry["id"] for entry in payload["checks"]}
-        self.assertTrue({"diff-whitespace", "lockfile-hygiene", "secrets", "tooling-tests", "rustfmt"} <= ids)
+        self.assertTrue(
+            {
+                "diff-whitespace",
+                "eol-hygiene",
+                "source-loc",
+                "lockfile-hygiene",
+                "python-lint",
+                "python-typecheck",
+                "secrets",
+                "tooling-tests",
+                "rustfmt",
+            }
+            <= ids
+        )
 
     def test_required_skip_rewrites_to_fail_and_optional_skip_emits_partial(self) -> None:
         ctx = result.CheckContext(root=checks.ROOT)

@@ -14,11 +14,11 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from markturbo_tools.native import app as native_app, app as native_app, runtime, win32 as native_win32, win32 as native_win32
+from markturbo_tools.native import app as native_app, runtime, win32 as native_win32
 
 from ._native_support import HASH, minimal_pe
 
-from ._native_support import HASH, OwnedKernel, launch_owned, minimal_pe, owned_harness
+from ._native_support import OwnedKernel, launch_owned, owned_harness
 
 
 class ClipboardOpenRetryTests(unittest.TestCase):

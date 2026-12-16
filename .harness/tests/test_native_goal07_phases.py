@@ -13,6 +13,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -101,17 +102,17 @@ class PhaseTests(unittest.TestCase):
 
         from markturbo_tools.native import visual
 
-        calls: list[str] = []
+        seen_calls: list[str] = []
         app = mock.Mock(hwnd=73)
         app.window = object()
         win32 = mock.Mock()
         harness = bare_harness(win32=win32)
         window = mock.Mock()
-        window.webview_rect.side_effect = lambda _timeout: calls.append("rect") or (10, 20, 50, 60)
+        window.webview_rect.side_effect = lambda _timeout: seen_calls.append("rect") or (10, 20, 50, 60)
         image = Image.new("RGB", (100, 90), (255, 255, 255))
 
         def capture(_hwnd: int) -> Any:
-            calls.append("capture")
+            seen_calls.append("capture")
             return image
 
         with (
@@ -121,7 +122,7 @@ class PhaseTests(unittest.TestCase):
         ):
             results = harness.read_fixture_cell_results(app)
 
-        self.assertEqual(calls, ["rect", "capture"])
+        self.assertEqual(seen_calls, ["rect", "capture"])
         self.assertEqual(results, PIXEL_CELL_RESULTS)
         self.assertEqual(detect.call_args.args[0].size, (40, 40))
 

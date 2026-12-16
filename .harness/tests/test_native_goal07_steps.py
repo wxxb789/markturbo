@@ -13,6 +13,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit

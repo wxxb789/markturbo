@@ -13,7 +13,7 @@ from typing import Any
 from unittest import mock
 
 from markturbo_tools.native import app as native_app, goal02 as HARNESS, win32 as native_win32
-from markturbo_tools.native import app as native_app, runtime, win32 as native_win32
+from markturbo_tools.native import runtime
 
 from ._native_support import (
     RECORD_NAME,
@@ -516,7 +516,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, code)
 
     def test_one_session_restarts_only_for_the_interruption(self) -> None:
-        observations, desk = self.run_session()
+        session_observations, desk = self.run_session()
 
         self.assertEqual(len(desk.launches), 2)
         alt_f4 = (
@@ -556,8 +556,8 @@ class ScenarioTests(unittest.TestCase):
             ],
         )
         self.assertEqual(desk.document.read_bytes(), HARNESS.WINDOW_EDIT.encode("utf-8"))
-        self.assertLessEqual(observations["checkpoint_ms"], 10_000)
-        HARNESS.validate_evidence(evidence_with(observations))
+        self.assertLessEqual(session_observations["checkpoint_ms"], 10_000)
+        HARNESS.validate_evidence(evidence_with(session_observations))
 
     def test_external_modification_overwrites_only_after_the_guard_confirms(self) -> None:
         for options, code in (
