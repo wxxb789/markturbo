@@ -299,6 +299,38 @@ class EolHygieneGuardTests(unittest.TestCase):
             self.assertEqual(res_cr.status, "FAIL")
             self.assertIn("single_line.txt", "\n".join(res_cr.lines))
 
+    def test_allows_tracked_file_deleted_in_working_tree_while_checking_index(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+            (root / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8", newline="\n")
+            deleted = root / "deleted.py"
+            deleted.write_bytes(b"a = 1\nb = 2\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            # Delete without staging so git ls-files --eol reports `i/lf w/`.
+            deleted.unlink()
+            res = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res.status, "PASS", res.lines)
+
+    def test_rejects_bare_cr_text_staged_under_text_auto_despite_git_i_minus_text(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+            (root / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8", newline="\n")
+            # Genuine binary file without binary gitattribute must still be skipped (NUL byte).
+            (root / "opaque.dat").write_bytes(b"\x00\x01\r\n\x02")
+            # Bare-CR text file: Git classifies this as `i/-text w/-text` under `* text=auto eol=lf`.
+            bare_cr = root / "bare_cr.py"
+            bare_cr.write_bytes(b"x=1\ry=2\r")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            res = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res.status, "FAIL")
+            joined = "\n".join(res.lines)
+            self.assertIn("bare_cr.py", joined)
+            self.assertNotIn("opaque.dat", joined)
+
     def test_repo_tracked_text_files_pass_eol_hygiene(self) -> None:
         res = eol_hygiene.run(result.CheckContext(root=checks.ROOT, ci=False))
         self.assertEqual(res.status, "PASS", res.lines)

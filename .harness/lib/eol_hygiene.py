@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
-from .proc import run_cmd
+from .proc import creation_flags, run_cmd
 from .result import CheckContext, CheckResult
 
 GIT_TIMEOUT_SECS = 120.0
@@ -15,14 +16,57 @@ EXCLUDED_PREFIXES: tuple[str, ...] = (
     "docs/evidence/",
 )
 
+# Known binary extensions skipped without invoking git cat-file on `i/-text`.
+BINARY_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".ico",
+        ".icns",
+        ".webp",
+        ".ttf",
+        ".otf",
+        ".woff",
+        ".woff2",
+        ".zip",
+        ".gz",
+        ".tar",
+        ".7z",
+        ".pdf",
+        ".exe",
+        ".dll",
+        ".so",
+        ".dylib",
+        ".wasm",
+    }
+)
+
 
 def _is_excluded(relpath: str, attr: str) -> bool:
     normalized = relpath.replace("\\", "/")
     if any(normalized.startswith(prefix) for prefix in EXCLUDED_PREFIXES):
         return True
+    if Path(normalized).suffix.lower() in BINARY_EXTENSIONS:
+        return True
     # Explicit `-text` or `binary` attribute in .gitattributes marks non-normalized assets.
     tokens = attr.split()
     return "-text" in tokens or "binary" in tokens
+
+
+def _read_index_bytes(root: Path, relpath: str) -> bytes | None:
+    """Read raw staged blob bytes for ``relpath`` without CR/LF normalization."""
+    completed = subprocess.run(
+        ["git", "cat-file", "-p", f":{relpath}"],
+        cwd=root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=GIT_TIMEOUT_SECS,
+        creationflags=creation_flags(),
+        check=False,
+    )
+    return completed.stdout if completed.returncode == 0 else None
 
 
 def scan_eol(root: Path) -> tuple[list[str], int, str | None]:
@@ -52,26 +96,40 @@ def scan_eol(root: Path) -> tuple[list[str], int, str | None]:
         attr = " ".join(parts[2:])
         attr = attr.removeprefix("attr/")
 
-        # Skip binary files reported by Git or explicitly excluded paths/attributes.
-        if index_eol == "i/-text":
-            continue
         if _is_excluded(relpath, attr):
             continue
 
+        # Git's heuristic classifies bare-CR text files as `i/-text` even without a
+        # binary gitattribute or NUL byte. Distinguish genuine binaries (NUL byte)
+        # from bare-CR text by inspecting the staged blob before skipping.
+        if index_eol == "i/-text":
+            index_bytes = _read_index_bytes(root, relpath)
+            if index_bytes is None or b"\x00" in index_bytes[:8192]:
+                continue
+            if b"\r" in index_bytes:
+                scanned += 1
+                findings.append(f"{relpath}: index contains raw CR (0x0d) byte")
+                continue
+
         scanned += 1
         flagged = False
-        if index_eol not in {"i/lf", "i/none"}:
+        if index_eol not in {"i/lf", "i/none", "i/-text"}:
             findings.append(f"{relpath}: index EOL is {index_eol} (expected i/lf or i/none)")
             flagged = True
-        if work_eol not in {"w/lf", "w/none", "w/-text"}:
-            findings.append(f"{relpath}: working-tree EOL is {work_eol} (expected w/lf or w/none)")
+
+        target = root / relpath
+        # Skip working-tree checks when a tracked file is absent on disk (`w/`).
+        work_absent = work_eol == "w/" or not target.exists()
+        if not work_absent and work_eol not in {"w/lf", "w/none", "w/-text"}:
+            findings.append(
+                f"{relpath}: working-tree EOL is {work_eol} (expected w/lf or w/none)"
+            )
             flagged = True
 
         # Raw CR scan catches bare '\r' and single-line files (`i/none`) containing CR.
         # Also inspects `w/-text` files whose index is text (`i/lf`/`i/none`) so a
         # bare CR in the working tree cannot masquerade as binary to skip the guard.
-        if not flagged:
-            target = root / relpath
+        if not flagged and not work_absent:
             if target.is_file() and not target.is_symlink():
                 data = target.read_bytes()
                 if b"\x00" not in data[:8192] and b"\r" in data:
