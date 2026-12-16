@@ -106,7 +106,7 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
         .child(when(
             move || {
                 busy_condition.agent_edit_busy()
-                    && !busy_condition.agent_edit_view.with(|view| view.is_some())
+                    && busy_condition.agent_edit_active_view().is_none()
             },
             move || {
                 let cancel_state = busy_state.clone();
@@ -129,8 +129,7 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
         ))
         .child(when(
             move || {
-                bar_condition.agent_edit_view.with(|view| view.is_none())
-                    && !bar_condition.agent_edit_busy()
+                bar_condition.agent_edit_active_view().is_none() && !bar_condition.agent_edit_busy()
             },
             move || prompt_bar(bar_state.clone(), language),
         ))

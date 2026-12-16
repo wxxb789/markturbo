@@ -64,7 +64,6 @@ impl AppState {
             self.agent_edit_prepare.supersede();
             self.agent_edit_preparing.set(None);
         }
-        self.clear_agent_edit_proposal();
         self.agent_edit_bar_open.set(false);
         self.clear_agent_edit_status();
     }

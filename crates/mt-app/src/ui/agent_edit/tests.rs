@@ -871,6 +871,7 @@ fn InactiveProposalProbe() -> impl IntoElement {
     let field_condition = state.clone();
     let other = state.clone();
     let back = state.clone();
+    let open = state.clone();
     view()
         .w(px(1_200.0))
         .h(px(900.0))
@@ -892,6 +893,13 @@ fn InactiveProposalProbe() -> impl IntoElement {
                 .on_press(move |_: &PressEvent| back.set_active(owner))
                 .child(prims::rest("back")),
         )
+        .child(
+            view()
+                .test_id("probe-open")
+                .focusable(false)
+                .on_press(move |_: &PressEvent| open.open_agent_edit())
+                .child(prims::rest("open")),
+        )
 }
 
 #[test]
@@ -912,6 +920,17 @@ fn escape_and_keys_on_another_tab_leave_the_inactive_proposal_alone() {
     assert!(
         observed.proposal_stored,
         "the inactive tab's proposal was not rejected"
+    );
+    app.press("id:probe-open")
+        .expect("open inline editing on this tab");
+    app.wait_for("id:agent-edit-bar")
+        .expect("the other tab's prompt bar opens over its own empty proposal");
+    app.press_key("escape").expect("close this tab's bar");
+    app.wait_for_gone("id:agent-edit-bar", Duration::from_secs(10))
+        .expect("this tab's bar closed");
+    assert!(
+        current_observation().proposal_stored,
+        "closing this tab's bar did not reject the inactive proposal"
     );
     app.press("id:probe-back").expect("back to the owner");
     app.wait_for_within("id:agent-edit-proposal", Duration::from_secs(10))
