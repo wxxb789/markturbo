@@ -331,6 +331,30 @@ class EolHygieneGuardTests(unittest.TestCase):
             self.assertIn("bare_cr.py", joined)
             self.assertNotIn("opaque.dat", joined)
 
+    def test_rejects_bare_cr_in_non_ascii_filename_via_nul_delimited_eol_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+            subprocess.run(["git", "config", "core.quotepath", "true"], cwd=root, check=True)
+            (root / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8", newline="\n")
+            non_ascii = root / "中文.py"
+            non_ascii.write_bytes(b"x=1\ny=2\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            res_ok = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res_ok.status, "PASS", res_ok.lines)
+
+            # Bare CR in working tree and after staging must both be caught despite core.quotepath=true.
+            non_ascii.write_bytes(b"x=1\ry=2\r")
+            res_wt = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res_wt.status, "FAIL")
+            self.assertIn("中文.py", "\n".join(res_wt.lines))
+
+            subprocess.run(["git", "add", "中文.py"], cwd=root, check=True)
+            res_idx = eol_hygiene.run(result.CheckContext(root=root, ci=False))
+            self.assertEqual(res_idx.status, "FAIL")
+            self.assertIn("中文.py", "\n".join(res_idx.lines))
+
     def test_repo_tracked_text_files_pass_eol_hygiene(self) -> None:
         res = eol_hygiene.run(result.CheckContext(root=checks.ROOT, ci=False))
         self.assertEqual(res.status, "PASS", res.lines)

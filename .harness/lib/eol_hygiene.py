@@ -71,20 +71,20 @@ def _read_index_bytes(root: Path, relpath: str) -> bytes | None:
 
 def scan_eol(root: Path) -> tuple[list[str], int, str | None]:
     """Check tracked text files via ``git ls-files --eol`` and raw ``\\r`` bytes on disk."""
-    outcome = run_cmd(["git", "ls-files", "--eol"], cwd=root, timeout=GIT_TIMEOUT_SECS)
+    outcome = run_cmd(["git", "ls-files", "--eol", "-z"], cwd=root, timeout=GIT_TIMEOUT_SECS)
     if outcome.setup_error:
         return [], 0, outcome.stderr
     if outcome.returncode != 0:
         detail = (
             outcome.timeout_detail
             if outcome.timed_out
-            else f"git ls-files --eol failed (exit {outcome.returncode})"
+            else f"git ls-files --eol -z failed (exit {outcome.returncode})"
         )
         return [], 0, detail
 
     findings: list[str] = []
     scanned = 0
-    for raw_line in outcome.stdout.splitlines():
+    for raw_line in outcome.stdout.split("\0"):
         if not raw_line or "\t" not in raw_line:
             continue
         meta, relpath = raw_line.split("\t", 1)
