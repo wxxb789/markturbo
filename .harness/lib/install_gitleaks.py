@@ -209,7 +209,6 @@ def install(
 ) -> Path:
     asset = asset_for_target(system_name, machine_name)
     target_dir = (dest_dir or default_install_dir()).resolve()
-    target_bin = target_dir / asset.binary_name
 
     with tempfile.TemporaryDirectory(prefix="markturbo-gitleaks-install-") as tmpdir:
         archive_path = Path(tmpdir) / asset.filename

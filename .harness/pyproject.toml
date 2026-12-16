@@ -20,5 +20,20 @@ url = "https://pypi.org/simple"
 
 [dependency-groups]
 dev = [
+    "pyright==1.1.414",
     "pyyaml==6.0.3",
+    "ruff==0.17.6",
 ]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+ignore = ["F401"]
+
+[tool.ruff.lint.per-file-ignores]
+# Entrypoints adjust sys.path / sys.dont_write_bytecode before local imports.
+"mt.py" = ["E402"]
+"**/checks.py" = ["E402"]

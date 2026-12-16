@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from . import privacy
@@ -22,7 +22,15 @@ ROOT = HARNESS.parent
 if str(HARNESS) not in sys.path:
     sys.path.insert(0, str(HARNESS))
 
-from lib import lockfile_hygiene, proc, result as check_result, secrets as gitleaks_secrets
+from lib import (
+    eol_hygiene,
+    lockfile_hygiene,
+    proc,
+    python_static,
+    result as check_result,
+    secrets as gitleaks_secrets,
+    source_loc,
+)
 
 CARGO_FALLBACK = Path.home() / ".cargo" / "bin" / (
     "cargo.exe" if sys.platform == "win32" else "cargo"
@@ -208,17 +216,22 @@ def run_tooling_suite(modules: Iterable[str]) -> None:
 
 
 def diff_range(
-    *, base: str | None = None, head: str | None = None, environment: dict[str, str] | None = None
+    *,
+    base: str | None = None,
+    head: str | None = None,
+    environment: Mapping[str, str] | None = None,
 ) -> tuple[str, str] | None:
     """Resolve an explicit CLI range or the CI `BASE_SHA`/`HEAD_SHA` pair."""
 
     if base is None and head is None:
-        environment = os.environ if environment is None else environment
-        base = environment.get("BASE_SHA")
-        head = environment.get("HEAD_SHA")
-    if (base is None) != (head is None):
+        env: Mapping[str, str] = os.environ if environment is None else environment
+        base = env.get("BASE_SHA")
+        head = env.get("HEAD_SHA")
+    if base is None and head is None:
+        return None
+    if base is None or head is None:
         raise CheckFailure("--base and --head, or BASE_SHA and HEAD_SHA, must be provided together")
-    return None if base is None else (base, head)
+    return (base, head)
 
 
 def check_diff(*, base: str | None = None, head: str | None = None) -> None:
@@ -261,7 +274,7 @@ def _run_tier_specs(
         if failed:
             first = failed[0]
             detail = "\n".join((first.detail, *first.lines)).strip()
-            raise CheckFailure(detail or f"check {first.id} failed")
+            raise CheckFailure(detail or f"check {first.spec.id} failed")
         raise CheckFailure(f"tier {tier!r} failed")
 
 
@@ -284,6 +297,22 @@ def _run_step(fn: object, detail_ok: str) -> check_result.CheckResult:
 
 def _check_lockfile_hygiene_spec(ctx: check_result.CheckContext) -> check_result.CheckResult:
     return lockfile_hygiene.run(ctx)
+
+
+def _check_eol_hygiene_spec(ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return eol_hygiene.run(ctx)
+
+
+def _check_source_loc_spec(ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return source_loc.run(ctx)
+
+
+def _check_python_lint_spec(ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return python_static.run_ruff(ctx)
+
+
+def _check_python_typecheck_spec(ctx: check_result.CheckContext) -> check_result.CheckResult:
+    return python_static.run_pyright(ctx)
 
 
 def _check_secrets_spec(ctx: check_result.CheckContext) -> check_result.CheckResult:
@@ -341,10 +370,34 @@ CHECK_SPECS: tuple[check_result.CheckSpec, ...] = (
         _check_diff_spec,
     ),
     check_result.CheckSpec(
+        "eol-hygiene",
+        "LF / EOL hygiene over tracked text files (git ls-files --eol + raw CR)",
+        ("fast", "doc", "ci", "full"),
+        _check_eol_hygiene_spec,
+    ),
+    check_result.CheckSpec(
+        "source-loc",
+        "Hand-written source/config files <= 1,000 LOC",
+        ("fast", "doc", "ci", "full"),
+        _check_source_loc_spec,
+    ),
+    check_result.CheckSpec(
         "lockfile-hygiene",
         "Lockfiles free of corporate feeds and sha1- hashes",
         ("fast", "doc", "ci", "full"),
         _check_lockfile_hygiene_spec,
+    ),
+    check_result.CheckSpec(
+        "python-lint",
+        "Python static lint (ruff) over .harness/",
+        ("fast", "doc", "ci", "full"),
+        _check_python_lint_spec,
+    ),
+    check_result.CheckSpec(
+        "python-typecheck",
+        "Python static typecheck (pyright) over core .harness/ modules",
+        ("fast", "doc", "ci", "full"),
+        _check_python_typecheck_spec,
     ),
     check_result.CheckSpec(
         "secrets",

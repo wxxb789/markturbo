@@ -18,6 +18,7 @@ FEED_HOST = re.compile(
         | artifacts\.dev\.azure\.com
         | microsoft\.io
         | [a-z0-9_-]*packagefeedproxy[a-z0-9_-]*(?:\.[a-z0-9_-]+)*
+        | [a-z0-9_-]*ms-feed[a-z0-9_-]*(?:\.[a-z0-9_-]+)*
         | (?:visualstudio\.com|dev\.azure\.com)
           (?=(?::[0-9]+)?/(?:[^\s"'<>?#]*/)?_packaging(?:[/\s"'<>?#]|$))
     )

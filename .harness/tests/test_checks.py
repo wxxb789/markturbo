@@ -109,7 +109,11 @@ class ValidationBoundaryTests(unittest.TestCase):
         ok = checks.check_result.CheckResult("PASS", "ok")
         with (
             mock.patch.object(checks, "check_diff"),
+            mock.patch.object(checks.eol_hygiene, "run", return_value=ok),
+            mock.patch.object(checks.source_loc, "run", return_value=ok),
             mock.patch.object(checks.lockfile_hygiene, "run", return_value=ok),
+            mock.patch.object(checks.python_static, "run_ruff", return_value=ok),
+            mock.patch.object(checks.python_static, "run_pyright", return_value=ok),
             mock.patch.object(checks.gitleaks_secrets, "run", return_value=ok),
             mock.patch.object(checks, "run_tooling_suite"),
             mock.patch.object(checks, "format_check"),
@@ -129,7 +133,11 @@ class RustCheckTests(unittest.TestCase):
         ok = checks.check_result.CheckResult("PASS", "ok")
         with (
             mock.patch.object(checks, "check_diff"),
+            mock.patch.object(checks.eol_hygiene, "run", return_value=ok),
+            mock.patch.object(checks.source_loc, "run", return_value=ok),
             mock.patch.object(checks.lockfile_hygiene, "run", return_value=ok),
+            mock.patch.object(checks.python_static, "run_ruff", return_value=ok),
+            mock.patch.object(checks.python_static, "run_pyright", return_value=ok),
             mock.patch.object(checks.gitleaks_secrets, "run", return_value=ok),
             mock.patch.object(checks, "run_tooling_suite"),
             mock.patch.object(checks, "format_check"),
@@ -165,7 +173,11 @@ class ReleaseArtifactTests(unittest.TestCase):
             with (
                 mock.patch.object(checks, "ROOT", root),
                 mock.patch.object(checks, "check_diff"),
+                mock.patch.object(checks.eol_hygiene, "run", return_value=ok),
+                mock.patch.object(checks.source_loc, "run", return_value=ok),
                 mock.patch.object(checks.lockfile_hygiene, "run", return_value=ok),
+                mock.patch.object(checks.python_static, "run_ruff", return_value=ok),
+                mock.patch.object(checks.python_static, "run_pyright", return_value=ok),
                 mock.patch.object(checks.gitleaks_secrets, "run", return_value=ok),
                 mock.patch.object(checks, "run_tooling_suite"),
                 mock.patch.object(checks, "format_check"),
@@ -182,7 +194,11 @@ class ReleaseArtifactTests(unittest.TestCase):
         ok = checks.check_result.CheckResult("PASS", "ok")
         with (
             mock.patch.object(checks, "check_diff"),
+            mock.patch.object(checks.eol_hygiene, "run", return_value=ok),
+            mock.patch.object(checks.source_loc, "run", return_value=ok),
             mock.patch.object(checks.lockfile_hygiene, "run", return_value=ok),
+            mock.patch.object(checks.python_static, "run_ruff", return_value=ok),
+            mock.patch.object(checks.python_static, "run_pyright", return_value=ok),
             mock.patch.object(checks.gitleaks_secrets, "run", return_value=ok),
             mock.patch.object(checks, "run_tooling_suite"),
             mock.patch.object(checks, "format_check"),
