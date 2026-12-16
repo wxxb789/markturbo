@@ -173,6 +173,24 @@ Available Skills remain separate unless the profile establishes that they were i
 The exact subset of a proposed change that the user accepts after inspecting its local diff.
 Only an Approved Revision may become document source; an unapplied proposal remains inert.
 
+### Inline Agent Edit
+A request to a local coding agent to rewrite one selected proper sub-range of an open
+document, reviewed as a local diff before it can touch the buffer. It is never a whole-file
+operation, never automatic, and never saved by the app. The agent's model configuration is
+the app's own endpoint, so the disclosed bytes may still be forwarded by that agent to a
+remote model.
+
+### Adapter Profile
+The built-in, non-overridable argv, environment and isolation contract of one local coding
+agent CLI (currently `pi v1.10.0`). A profile exists only as a trusted release image bound
+to an exact digest; arbitrary executables and free-form argv templates are not profiles.
+
+### Built-in Release Manifest
+The compiled table of conformance-verified adapter image digests. A digest is added only
+after a real-image conformance run against that exact image, so an unlisted or replaced
+binary fails closed at preparation instead of being trusted by install location or version
+range.
+
 ## View
 
 ### Layout

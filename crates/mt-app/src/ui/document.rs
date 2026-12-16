@@ -24,7 +24,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     state::{AppState, Tab},
-    ui::{glow, motion, notices, revision, settings, titlebar, tokens},
+    ui::{agent_edit, glow, motion, notices, revision, settings, titlebar, tokens},
 };
 
 /// How far the new text arrives from on a clean reload ("about 6 px", Goal 22
@@ -202,6 +202,10 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
                                 &decorations_tab,
                             ));
                             decorations.extend(revision::column_decorations(
+                                &decorations_state,
+                                &decorations_tab,
+                            ));
+                            decorations.extend(agent_edit::column_decorations(
                                 &decorations_state,
                                 &decorations_tab,
                             ));

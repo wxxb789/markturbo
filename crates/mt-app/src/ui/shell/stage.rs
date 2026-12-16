@@ -9,7 +9,8 @@ use nsh_core::{Points, TouchEvent, TouchPhase, prelude::*};
 use crate::{
     state::{AppState, FieldSurface, StatusSurface, View as DocumentView},
     ui::{
-        context, document, motion, notices, preview, reading, review, revision, settings,
+        agent_edit, context, document, motion, notices, preview, reading, review, revision,
+        settings,
         shell::{
             banner_slot, client_width_now, copy_region, field_overlays_source, sidebar_width_now,
             stage_width, surface_pointer,
@@ -778,6 +779,7 @@ fn field_body(
             },
         ));
     for want in [
+        FieldSurface::AgentEdit,
         FieldSurface::Revision,
         FieldSurface::Review,
         FieldSurface::Context,
@@ -853,6 +855,7 @@ fn preview_banners(state: AppState, language: Language) -> impl IntoElement {
 fn draw_field(state: AppState, language: Language, want: FieldSurface) -> AnyElement {
     match want {
         FieldSurface::Revision => revision::field(state, language).into_element(),
+        FieldSurface::AgentEdit => agent_edit::field(state, language).into_element(),
         FieldSurface::Review => review::field(state, language).into_element(),
         FieldSurface::Context => context::field(state, language).into_element(),
         FieldSurface::Preview | FieldSurface::None => unreachable!("not a docked field surface"),

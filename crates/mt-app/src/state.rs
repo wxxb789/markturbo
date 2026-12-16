@@ -78,6 +78,7 @@ use nsh_core::{
 
 use crate::{companion::Companion, ui::motion};
 
+mod agent_edit;
 mod artifacts;
 mod bilingual;
 mod context;
@@ -106,6 +107,8 @@ mod undo;
 mod view;
 mod workspace;
 
+pub use agent_edit::AgentEditView;
+pub(crate) use agent_edit::{AgentEditOrigin, PendingAgentEdit};
 #[cfg(test)]
 pub(crate) use bilingual::set_translation_service_for_test;
 pub use bilingual::{BilingualBlockView, BilingualView};
@@ -272,6 +275,15 @@ pub struct AppState {
     pub(crate) revision_decisions: Signal<RevisionDecisions>,
     /// The one Revision request in flight and the tab its answer will write.
     pub(crate) revision_request: RequestSlot<u64>,
+    /// The docked inline agent surface: the quick-action bar, the single-span
+    /// proposal, and the one CLI run in flight.
+    pub agent_edit_bar_open: Signal<bool>,
+    pub agent_edit_instruction: Signal<String>,
+    pub agent_edit_include_context: Signal<bool>,
+    pub(crate) agent_edit_view: Signal<Option<AgentEditView>>,
+    pub agent_edit_status: Signal<Option<SharedString>>,
+    pub(crate) agent_edit_status_error: Signal<bool>,
+    pub(crate) agent_edit_request: RequestSlot<AgentEditOrigin>,
     /// How many hunks the last `Done` discarded undecided (never written);
     /// zero when there is nothing to report.
     pub revision_not_applied: Signal<usize>,
@@ -315,6 +327,13 @@ pub struct AppState {
     /// Where the live proposal's hunks sit in its tab's text: the one
     /// authority that writes an accepted change, or takes one back.
     revision_ledger: Rc<RefCell<Option<RevisionLedger>>>,
+    agent_edit_ledger: Rc<RefCell<Option<RevisionLedger>>>,
+    /// The disk stamp the shown proposal was validated against: a change on
+    /// disk between presentation and Accept refuses the write.
+    agent_edit_stamp: Rc<RefCell<Option<FileStamp>>>,
+    #[cfg(test)]
+    pub(crate) agent_edit_runtime_for_test:
+        Rc<RefCell<Option<mt_core::agent_edit::AgentEditRuntime>>>,
     recovery: Option<Rc<RecoveryStore>>,
     /// One core-owned checkpoint schedule per dirty tab: the 2 s idle and
     /// 10 s loss-window timing lives in mt-core; the app reports edits and
@@ -520,6 +539,13 @@ impl AppState {
             revision_decisions: signal(RevisionDecisions::default()),
             revision_request: RequestSlot::new(),
             revision_not_applied: signal(0),
+            agent_edit_bar_open: signal(false),
+            agent_edit_instruction: signal(String::new()),
+            agent_edit_include_context: signal(false),
+            agent_edit_view: signal_with(None, SignalEquals::Never),
+            agent_edit_status: signal(None),
+            agent_edit_status_error: signal(false),
+            agent_edit_request: RequestSlot::new(),
             vault,
             guard: signal(None),
             conflict_compare: signal(None),
@@ -541,6 +567,10 @@ impl AppState {
             revision_context: Rc::new(RefCell::new(None)),
             review_snapshot: Rc::new(RefCell::new(None)),
             revision_ledger: Rc::new(RefCell::new(None)),
+            agent_edit_ledger: Rc::new(RefCell::new(None)),
+            agent_edit_stamp: Rc::new(RefCell::new(None)),
+            #[cfg(test)]
+            agent_edit_runtime_for_test: Rc::new(RefCell::new(None)),
             recovery,
             recovery_tracks: Rc::new(RefCell::new(HashMap::new())),
             quit_discarded: Rc::new(Cell::new(false)),

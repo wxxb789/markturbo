@@ -10,7 +10,7 @@
 //! surface at a time:
 //!
 //! ```text
-//! revision  >  review  >  context  >  preview  >  nothing
+//! agent edit  >  revision  >  review  >  context  >  preview  >  nothing
 //! ```
 //!
 //! State chooses which surface is on screen (`AppState::surface`) and each
@@ -24,6 +24,7 @@
 //! the emitters in [`prims`]); everything else is ambient ink. Local actions
 //! never glow.
 
+pub mod agent_edit;
 pub mod artifacts;
 pub mod bilingual;
 pub mod cjk_optics;

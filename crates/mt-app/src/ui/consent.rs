@@ -105,6 +105,7 @@ pub(crate) enum ConsentKind {
     Review,
     Revision,
     Translation,
+    AgentEdit,
 }
 
 impl ConsentKind {
@@ -113,6 +114,7 @@ impl ConsentKind {
             RequestKind::Review => Self::Review,
             RequestKind::Revision => Self::Revision,
             RequestKind::Translation => Self::Translation,
+            RequestKind::AgentEdit => Self::AgentEdit,
         }
     }
 }
@@ -134,6 +136,7 @@ fn kind_of_untracked(state: &AppState) -> Option<ConsentKind> {
 struct Waiting {
     kind: ConsentKind,
     consent: Option<OutboundConsent>,
+    agent: Option<mt_core::agent_edit::AgentEditDisclosure>,
     fallback: SharedString,
     offers_selection: bool,
     offers_context: bool,
@@ -144,6 +147,7 @@ fn waiting(state: &AppState) -> Waiting {
         Some(ConsentKind::Revision) => Waiting {
             kind: ConsentKind::Revision,
             consent: state.pending_consent_manifest(),
+            agent: None,
             fallback: state.pending_consent_disclosure().unwrap_or_default(),
             offers_selection: false,
             offers_context: false,
@@ -151,6 +155,15 @@ fn waiting(state: &AppState) -> Waiting {
         Some(ConsentKind::Translation) => Waiting {
             kind: ConsentKind::Translation,
             consent: state.pending_consent_manifest(),
+            agent: None,
+            fallback: state.pending_consent_disclosure().unwrap_or_default(),
+            offers_selection: false,
+            offers_context: false,
+        },
+        Some(ConsentKind::AgentEdit) => Waiting {
+            kind: ConsentKind::AgentEdit,
+            consent: None,
+            agent: state.pending_agent_edit_disclosure(),
             fallback: state.pending_consent_disclosure().unwrap_or_default(),
             offers_selection: false,
             offers_context: false,
@@ -158,6 +171,7 @@ fn waiting(state: &AppState) -> Waiting {
         _ => Waiting {
             kind: ConsentKind::Review,
             consent: state.pending_consent_manifest(),
+            agent: None,
             fallback: state.pending_consent_disclosure().unwrap_or_default(),
             offers_selection: state.review_consent_offers_selection(),
             offers_context: state.review_consent_offers_context(),
@@ -366,6 +380,7 @@ pub fn card(state: AppState, language: Language) -> impl IntoElement {
                 ConsentKind::Review => S::HeadlineReview.text(language),
                 ConsentKind::Revision => S::HeadlineRevision.text(language),
                 ConsentKind::Translation => S::HeadlineTranslation.text(language),
+                ConsentKind::AgentEdit => S::HeadlineAgentEdit.text(language),
             })
             .font_family(tokens::FONT_MEDIUM)
             .font_weight(tokens::WEIGHT_MEDIUM)
@@ -401,6 +416,7 @@ fn cancel(state: &AppState, kind: ConsentKind) {
         ConsentKind::Revision => review::cancel_revision(state),
         ConsentKind::Review => state.cancel_review(),
         ConsentKind::Translation => state.cancel_translation(),
+        ConsentKind::AgentEdit => state.cancel_agent_edit(),
     }
     state.focus_editor();
 }

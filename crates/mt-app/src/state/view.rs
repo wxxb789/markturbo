@@ -116,6 +116,8 @@ impl TrackFrames {
 pub(crate) enum FieldSurface {
     /// Nothing: the room is calm and the field is open space.
     None,
+    /// The inline agent bar and its single-span proposal.
+    AgentEdit,
     /// A proposal to accept or reject (revision).
     Revision,
     /// A review: loading, questions, findings, stale, diagnostics.
@@ -171,7 +173,9 @@ impl AppState {
         if self.fullscreen_reading.get() && self.active_tab().is_some() {
             return FieldSurface::Preview;
         }
-        if self.revision_field_open() {
+        if self.agent_edit_field_open() {
+            FieldSurface::AgentEdit
+        } else if self.revision_field_open() {
             FieldSurface::Revision
         } else if self.review_field_open() {
             FieldSurface::Review
@@ -195,7 +199,10 @@ impl AppState {
     /// only then; the context reads a document of its own and never moves
     /// this one.
     pub(crate) fn docked_surfaces(&self) -> bool {
-        self.review_field_open() || self.revision_field_open() || self.compare_is_open()
+        self.review_field_open()
+            || self.revision_field_open()
+            || self.agent_edit_field_open()
+            || self.compare_is_open()
     }
 
     pub fn set_pane(&self, id: u64, pane: Pane) {

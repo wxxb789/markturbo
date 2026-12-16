@@ -36,6 +36,7 @@ Goal 23 organized the app by feature slice. Each slice keeps its state, UI, copy
 | Consent | `state/manifest.rs` | `ui/consent.rs`, `consent_hold.rs`, `consent_copy.rs` | The outbound manifest one card discloses, and the hold-to-send card with its charge and copy |
 | Review | `state/review.rs` | `ui/review.rs`, `review_session.rs`, `review_copy.rs`, `glow.rs` | Preparing, disclosing, sending and reopening a Review; the field, its session, focus and copy; finding decorations |
 | Revision | `state/revision.rs`, `revision_ledger.rs` | `ui/revision.rs` | The hunk decision stack, applying edits, and where every live hunk sits in the text |
+| Inline agent edit | `state/agent_edit.rs` (core: `mt-core::agent_edit`) | `ui/agent_edit.rs` | One frozen selection-scoped request, the built-in read-only `pi` profile and its execution-free image trust, the contained subprocess run, and the single-span proposal with Accept/Reject |
 | Bilingual translation | `state/translation.rs`, `state/bilingual.rs` (+ `bilingual/scroll.rs`) | `ui/bilingual.rs`, `ui/bilingual/pane.rs` | Cache-first block preparation, one request in flight app-wide, results bound to their origin tab and revision; the aligned reading panes, block-anchor scroll sync, Copy, and the local cache controls |
 | Effective Agent Context | `state/context.rs` | `ui/context.rs` | Resolving, refreshing and closing the context panel |
 | Instructions and skills | `state/artifacts.rs` | `ui/artifacts/` | Workspace and user-level instruction/skill discovery, the sidebar artifact section and the file switcher's artifact rows |
@@ -279,6 +280,24 @@ after a Revision as it does on open. `Done` discards the ledger, keeps the
 decisions as written, and reports undecided hunks as not applied; `Copy` reads
 the tab's current text without changing it. Nothing is saved. The paragraphs
 below describe the retired GPUI flow and remain as history.
+
+An inline agent edit reuses that ledger for one span. `mt-core::agent_edit`
+owns the boundary: a frozen `AgentEditRequest` refuses empty and whole-document
+selections, the built-in `pi v1.10.0` profile supplies a hard-coded read-only
+flag set and an isolated scratch tree, and the candidate image is verified
+without executing it — canonical path, shell-shim and workspace refusals, a
+share-locked handle hash checked against the built-in release manifest, and
+the platform image binding (a frozen Win32 namespace with a non-breakaway Job
+Object, or a sealed Linux `memfd`). The request travels on stdin as JSON, never
+in argv; stdout is read incrementally under caps and parsed through the
+terminal `agent_settled` event, and only an assistant `message_end` whose
+`message.stopReason` is `stop` yields a replacement. `state/agent_edit.rs`
+shows the one-use consent card, runs the CLI off the UI thread under a ticket,
+rechecks the frozen snapshot and disk stamp, and presents a single-span
+`RevisionProposal`; Accept writes only those bytes through the ledger and one
+ordinary undo step, Reject writes nothing. The shipped manifest lists no image
+until a real-image conformance run against that exact digest is recorded, so
+the adapter fails closed rather than trusting an install location.
 
 The app's `workspace::recovery::RecoveryFlow` is the single owner of the
 optional store handle, startup identity and scan readiness, the per-document

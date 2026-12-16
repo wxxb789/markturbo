@@ -39,7 +39,7 @@ impl AppState {
     /// The non-empty primary selection the mounted source editor of `tab`
     /// shows now, as byte offsets into `text`. A hidden editor's selection is
     /// not reviewable, and an editor for other text selects nothing.
-    fn selection_in(&self, tab: &Tab, text: &str) -> Option<(usize, usize)> {
+    pub(super) fn selection_in(&self, tab: &Tab, text: &str) -> Option<(usize, usize)> {
         if self.shows_full_preview() {
             return None;
         }
