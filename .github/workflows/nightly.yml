@@ -69,18 +69,15 @@ jobs:
       - name: Check
         run: uv run --locked --project .harness .harness/mt.py check ci
 
-  # The workspace suite and the release-profile app suite on the two platforms
-  # that no longer run them per pull request. The shared keys are the ones the
-  # pull-request jobs restore, so this job also warms the release artifacts the
-  # macOS arm64 job would otherwise rebuild.
+  # The Windows workspace suite and release-profile app suite. The cache key
+  # is the one the pull-request Windows job restores.
   heavy-tests:
     name: heavy tests (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
-            cache: macos-arm64
+          # macOS CI disabled 2026-12-24: GitHub-hosted macOS runner capacity; restore by reverting this line.
           - runner: windows-2025
             cache: windows
     runs-on: ${{ matrix.runner }}

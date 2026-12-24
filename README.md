@@ -505,8 +505,8 @@ uv run --locked --project .harness .harness/mt.py check ci     # + Clippy and wo
 
 Every PR runs the fast preflight, which owns the formatting check. The Rust
 jobs run only on non-draft PRs whose diff touches code: Linux Clippy, mt-core
-and mt-app tests; mt-app and mt-core tests on windows-2025; a macOS arm64
-release build. Tests use
+and mt-app tests; mt-app and mt-core tests on windows-2025. The macOS arm64
+compatibility job is temporarily disabled. Tests use
 the optimized `ci` profile; `check full` keeps the production release profile.
 Test totals are not documented: the command output is the evidence.
 

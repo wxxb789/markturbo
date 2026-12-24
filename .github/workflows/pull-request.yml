@@ -269,7 +269,8 @@ jobs:
   macos-arm64-compatibility:
     name: macOS arm64 compatibility
     needs: [classify, preflight]
-    if: needs.classify.outputs.rust == 'true' && github.event.pull_request.draft == false
+    # macOS CI disabled 2026-12-24: GitHub-hosted macOS runner capacity; restore by reverting this line.
+    if: false
     runs-on: macos-15
     timeout-minutes: 45
     defaults:

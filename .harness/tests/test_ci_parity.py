@@ -132,7 +132,13 @@ def workflow_failures(name: str, document: Any, tier: str) -> list[str]:
             continue
         if "continue-on-error" in job and soft_failure(job["continue-on-error"]):
             failures.append(f"{name}: job {job_id} sets continue-on-error")
-        if "if" in job and disabled(job["if"]):
+        # Allow only the named macOS job's literal pause for runner capacity.
+        paused_macos = (
+            name == "pull-request.yml"
+            and job_id == "macos-arm64-compatibility"
+            and job.get("if") is False
+        )
+        if "if" in job and disabled(job["if"]) and not paused_macos:
             failures.append(f"{name}: job {job_id} is disabled by its if expression")
         steps = job.get("steps", [])
         if not isinstance(steps, list):
