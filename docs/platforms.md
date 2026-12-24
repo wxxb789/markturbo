@@ -29,14 +29,14 @@ deferred in [TODO](TODO.md).
 
 ### macOS arm64 PR compatibility check
 
-The pull-request workflow has a dedicated `macos-15` arm64 job, skipped for a
-documentation-only pull request. It builds the locked `mt-app` release
+The pull-request `macos-15` arm64 job and nightly macOS leg are temporarily
+disabled. When enabled, the PR job builds the locked `mt-app` release
 executable, verifies the Mach-O arm64 slice, and runs the headless `mt-core`
 suite (`cargo nextest run --locked --cargo-profile ci -p mt-core --features
 model-transport,test-support`). The headless `mt-app`
 suite runs per pull request on Linux (`check ci`) and Windows
-(`release-tests`), and on macOS in the nightly workflow, which also runs the
-release-profile `mt-app` suite on Windows. The old GPUI startup-trace launch
+(`release-tests`); the nightly workflow still runs the release-profile
+`mt-app` suite on Windows. The old GPUI startup-trace launch
 check was removed with the GPUI shell; a native first-frame check on the nsh
 backend remains a pending acceptance step.
 
@@ -50,7 +50,7 @@ add a macOS release contract. The reported failure to run a macOS arm64 binary
 on a user's Mac remains undiagnosed; even a passing architecture check would
 not identify that artifact's failure.
 
-The headless `mt-app` start used by the nightly macOS run opens no document, so
+The headless `mt-app` start used by former nightly macOS runs opens no document, so
 it does not construct or navigate a WKWebView. On macOS, failure to obtain
 the window handle or create the child WKWebView is shown persistently in the
 affected Web pane with an explicit Retry button, without exposing document
@@ -64,9 +64,9 @@ Web-preview interaction on a Mac remains unverified by this CI check.
 
 Apple silicon requires a valid executable signature, but the ad-hoc signature
 normally created by the linker is not a Developer ID distribution signature.
-The PR job only reads the Mach-O architecture and never executes the binary, so
-signature integrity is exercised by the macOS app tests the nightly workflow
-runs headlessly and without re-signing; nothing in CI establishes Gatekeeper
+The PR job only reads the Mach-O architecture and never executes the binary. The
+former nightly macOS app tests exercised signature integrity headlessly without
+re-signing; nothing in CI establishes Gatekeeper
 approval for a downloaded file. macOS bundle staging, Developer ID signing,
 notarization and Finder launch are not implemented by
 this Windows-only release pipeline. See [Apple's signing requirement](https://developer.apple.com/documentation/macos-release-notes/macos-big-sur-11_0_1-universal-apps-release-notes)

@@ -48,16 +48,13 @@ test` runner.
 Every heavier job needs `preflight`, so a whitespace or formatting error fails
 in about two minutes instead of after the workspace has compiled. Windows 11 x64 runs the app/UI suite (`cargo nextest
 run --locked --cargo-profile ci -p mt-app --lib --bins --test suite`, plus
-`-p mt-core --features model-transport,test-support`); the separate
-`macos-15` arm64 job
-runs the `mt-core` suite under `cargo nextest`, builds the release executable
-and verifies the Mach-O arm64 slice. The macOS app suites and the
-release-profile app suite no longer run per PR:
+`-p mt-core --features model-transport,test-support`). The macOS arm64
+compatibility job and nightly macOS test leg are temporarily disabled.
 `.github/workflows/nightly.yml` (schedule plus manual dispatch) reruns the
 combined `check ci` on `ubuntu-24.04`, the workspace suites under
 `cargo nextest` and
 `cargo nextest run --locked --cargo-profile release -p mt-app --lib --test
-suite` on `macos-15` and `windows-2025`, as a non-blocking safety net
+suite` on `windows-2025`, as a non-blocking safety net
 rather than a PR gate. `suite` links every `crates/mt-app/tests/*.rs`
 file into one binary, because every test binary links the whole app; plain
 `cargo test` builds it as the crate's one test target (`autotests = false`
