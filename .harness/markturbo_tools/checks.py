@@ -55,6 +55,7 @@ class CheckFailure(RuntimeError):
 TOOLING_TESTS = (
     "tests.test_privacy",
     "tests.test_native_selectors",
+    "tests.test_ui_manifest",
 )
 
 

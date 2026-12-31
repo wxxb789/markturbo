@@ -74,3 +74,8 @@ tempfile.workspace = true
 # The version is the one `nsh-base` already brings into `Cargo.lock`.
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
+
+# Cargo ignores this here and warns. The workspace nsh generates for the UI
+# (`.nsh/rust`) reads `[patch]` only from this manifest, not from the repo root.
+[patch.crates-io]
+ratex-parser = { path = "../../vendor/ratex-parser" }

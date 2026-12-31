@@ -346,3 +346,20 @@ fn loopback_provider() -> LoopbackEndpoint {
         )
     })
 }
+
+#[test]
+fn a_close_press_quits_a_clean_app_and_guards_unsaved_changes() {
+    let fixture = AppFixture::new();
+    let (mut app, _directory) = start(&fixture, None, Os::Windows);
+    app.press_window_close("main").expect("press close");
+    assert!(app.quit(), "a clean app quits");
+
+    let (mut app, _directory) = start(&fixture, None, Os::Windows);
+    app.type_text(EDITOR, "unsaved").expect("dirty the tab");
+    app.settle();
+    app.press_window_close("main").expect("press close");
+    app.wait_for("id:guard-card").expect("the guard");
+    assert!(!app.quit(), "unsaved changes keep the app running");
+    let window = app.window_state("main").expect("the main window");
+    assert!(window.is_some_and(|window| window.visible));
+}

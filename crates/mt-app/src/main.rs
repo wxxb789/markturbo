@@ -2,6 +2,8 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(any(target_os = "windows", test))]
+use mt_app::host::{WEBVIEW2_ARGUMENTS_ENV, WEBVIEW2_NETWORK_BLOCK_ARGUMENTS};
 use nsh_core::access::Capabilities;
 #[cfg(target_os = "linux")]
 use nsh_platform_linux as platform;
@@ -37,6 +39,7 @@ fn run_app() -> impl std::process::Termination {
         std::process::exit(2);
     }
     mt_app::logging::init();
+    mt_app::state::use_platform_credential_store();
     let tokens = mt_app::ui::tokens::theme();
     // The faces travel with the root, so the first frame is already measured
     // with them (the app registers them again at startup for hosts that build
@@ -76,18 +79,6 @@ fn set_webview_environment(name: &str, value: &str) {
     // other threads access the process environment.
     unsafe { std::env::set_var(name, value) }
 }
-
-#[cfg(any(target_os = "windows", test))]
-const WEBVIEW2_ARGUMENTS_ENV: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
-
-// WebView2 reads these browser arguments when its environment is created.
-#[cfg(any(target_os = "windows", test))]
-const WEBVIEW2_NETWORK_BLOCK_ARGUMENTS: &str = concat!(
-    "--host-resolver-rules=\"MAP * ^NOTFOUND\" ",
-    "--proxy-server=http://proxy.invalid:9 ",
-    "--proxy-bypass-list=<-loopback> ",
-    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
-);
 
 #[cfg(any(target_os = "windows", test))]
 fn with_webview_network_block<T>(

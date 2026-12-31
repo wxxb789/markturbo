@@ -103,7 +103,9 @@ verifies; do not treat `codesign --verify` as a notarization check.
 > **Migration note:** everything below this line describes the retired GPUI
 > shell. The current app is an nsh Rust app in `crates/mt-app`; run it with
 > `nsh run crates/mt-app` (or `cargo run -p mt-app`) and package it with
-> `.harness/mt.py release package`. The GPUI runtime, Wry host and
+> `.harness/mt.py release package`. Only the `markturbo` executable opens the
+> platform credential store; under `nsh run` and `nsh test` keys stay in memory,
+> so develop against `cargo run -p mt-app`. The GPUI runtime, Wry host and
 > per-platform GPUI dependency notes below are historical.
 
 ## Where the support comes from

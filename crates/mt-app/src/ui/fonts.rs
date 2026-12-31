@@ -69,7 +69,7 @@ pub fn family_names() -> impl Iterator<Item = &'static str> {
 /// the registration lives as long as the app does.
 ///
 /// Idempotent per process in practice (nsh keeps the faces), but it is only
-/// called from [`crate::app::App`].
+/// called from [`crate::host::state`].
 pub fn register() {
     stored(spawn(async {
         for face in &FACES {
