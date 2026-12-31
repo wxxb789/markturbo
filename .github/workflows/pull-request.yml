@@ -184,6 +184,48 @@ jobs:
       - name: Check
         run: cargo clippy --profile ci --workspace --all-targets --locked
 
+  tsx-check:
+    name: TSX type check (Linux)
+    needs: [classify, preflight]
+    if: needs.classify.outputs.rust == 'true' && github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            .harness/pyproject.toml
+            .harness/uv.lock
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: markturbo-linux
+          save-if: false
+
+      - name: Install Linux build dependencies
+        uses: ./.github/actions/install-linux-deps
+
+      - name: Install pinned nsh CLI
+        run: uv run --locked --project .harness python .harness/lib/install_nsh.py
+
+      - name: Type check the TSX root
+        run: nsh check crates/mt-app/App.tsx
+
   core-tests:
     name: mt-core tests (Linux)
     needs: [classify, preflight]

@@ -1,4 +1,4 @@
-"""The native selector module against the Rust UI source it drives."""
+"""The native selector module against the Rust and TSX UI sources it drives."""
 
 from __future__ import annotations
 
@@ -11,7 +11,11 @@ from typing import Any
 from markturbo_tools import arch_metrics
 from markturbo_tools.native import selectors
 
-UI = Path(__file__).resolve().parents[2] / "crates" / "mt-app" / "src" / "ui"
+APP = Path(__file__).resolve().parents[2] / "crates" / "mt-app"
+UI = APP / "src" / "ui"
+TSX_TEST_ID = re.compile(r"""\btestID=(?:"([^"]+)"|\{\s*(?:"([^"]+)"|'([^']+)'|`([^`]+)`)\s*\})""")
+TSX_COMMENT = re.compile(r"/\*.*?\*/|^\s*//[^\n]*", re.DOTALL | re.MULTILINE)
+TSX_EXPOSURE = re.compile(r"\b(?:role|aria-label|accessibilityLabel|accessible|onPress)\b")
 TEST_ID = re.compile(r'\.test_id\("([^"]+)"\)')
 _MOD_PATH = re.compile(r'path\s*=\s*"([^"]+)"')
 
@@ -171,6 +175,51 @@ def production_sources(root: Path) -> tuple[str, list[str]]:
     return "\n".join(production), stripped
 
 
+def tsx_sources(app: Path) -> list[str]:
+    """Production TSX and TS under `app`, comments removed."""
+    paths = [app / "App.tsx", *(app / "app").rglob("*.ts*")]
+    return [
+        TSX_COMMENT.sub("", path.read_text(encoding="utf-8"))
+        for path in sorted(paths)
+        if path.is_file() and not path.name.endswith((".test.ts", ".test.tsx", ".d.ts"))
+    ]
+
+
+def _tsx_id(match: re.Match[str]) -> str:
+    literal = next(group for group in match.groups() if group is not None)
+    return re.sub(r"\$\{[^}]*\}", "{index}", literal)
+
+
+def tsx_mentions(sources: list[str]) -> str:
+    """Each TSX `testID` as the quoted literal `production_mentions` reads."""
+    return "\n".join(
+        f'"{_tsx_id(match)}"' for source in sources for match in TSX_TEST_ID.finditer(source)
+    )
+
+
+def _opening_tag(source: str, start: int) -> str:
+    depth = 0
+    for at in range(start, len(source)):
+        if source[at] == "{":
+            depth += 1
+        elif source[at] == "}":
+            depth -= 1
+        elif source[at] == ">" and depth == 0:
+            return source[start : at + 1]
+    return source[start:]
+
+
+def plain_tsx_view_ids(sources: list[str]) -> set[str]:
+    """`testID`s on a `<View>` a UIA walk looks through, as in Rust."""
+    hidden: set[str] = set()
+    for source in sources:
+        for tag_start in re.finditer(r"<View\b", source):
+            tag = _opening_tag(source, tag_start.start())
+            if not TSX_EXPOSURE.search(tag):
+                hidden.update(_tsx_id(match) for match in TSX_TEST_ID.finditer(tag))
+    return hidden
+
+
 def selector_ids(module: Any) -> dict[str, str]:
     """Every string this module sends to the UI, keyed by its constant."""
     ids: dict[str, str] = {}
@@ -311,6 +360,7 @@ class SelectorGuardTests(unittest.TestCase):
 
         self.assertTrue(stripped, "the guard must strip at least one inline test module")
         self.assertGreater(len(TEST_ID.findall(production)), 0)
+        production += "\n" + tsx_mentions(tsx_sources(APP))
         for name, value in sorted(selector_ids(selectors).items()):
             with self.subTest(selector=name):
                 self.assertTrue(
@@ -321,7 +371,7 @@ class SelectorGuardTests(unittest.TestCase):
     def test_no_selector_points_at_a_plain_container_view(self) -> None:
         production, _ = production_sources(UI)
 
-        hidden = plain_container_ids(production)
+        hidden = plain_container_ids(production) | plain_tsx_view_ids(tsx_sources(APP))
         offenders = {
             name: value
             for name, value in selector_ids(selectors).items()
@@ -350,6 +400,25 @@ class SelectorGuardTests(unittest.TestCase):
             production, _ = production_sources(root)
 
         self.assertEqual(plain_container_ids(production), {"plain-container", "plain-overlay"})
+
+    def test_tsx_ids_are_read_and_plain_views_are_flagged(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary)
+            (app / "app").mkdir()
+            (app / "App.tsx").write_text(
+                '<View testID="plain"><Text testID={"text"} /></View>\n'
+                '<View testID="pressed" onPress={() => open()} />\n'
+                "<View role=\"button\" testID={`row-${index()}`} />\n"
+                '{/* <View testID="commented" /> */}\n',
+                encoding="utf-8",
+            )
+            (app / "app" / "a.test.tsx").write_text('<View testID="test-only" />', encoding="utf-8")
+            sources = tsx_sources(app)
+
+        self.assertEqual(
+            tsx_mentions(sources).split("\n"), ['"plain"', '"text"', '"pressed"', '"row-{index}"']
+        )
+        self.assertEqual(plain_tsx_view_ids(sources), {"plain"})
 
     def test_the_strip_removes_test_only_ids(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
