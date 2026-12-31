@@ -269,7 +269,7 @@ fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
     app.run_for(Duration::from_millis(300)).expect("held");
 
     // The platform has file dialogs: a request would be recorded.
-    app.on_pick_paths(Vec::new()).expect("file dialogs");
+    app.on_open_dialog(Vec::new()).expect("file dialogs");
     app.press_key("ctrl+o").expect("the folder shortcut");
     wait_for_marker(
         &mut app,
