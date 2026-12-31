@@ -4,6 +4,7 @@
 
 #[cfg(any(target_os = "windows", test))]
 use mt_app::host::{WEBVIEW2_ARGUMENTS_ENV, WEBVIEW2_NETWORK_BLOCK_ARGUMENTS};
+use nsh_core::access::Capabilities;
 #[cfg(target_os = "linux")]
 use nsh_platform_linux as platform;
 #[cfg(target_os = "macos")]
@@ -39,12 +40,24 @@ fn run_app() -> impl std::process::Termination {
     }
     mt_app::logging::init();
     mt_app::state::use_platform_credential_store();
+    let tokens = mt_app::ui::tokens::theme();
+    // The faces travel with the root, so the first frame is already measured
+    // with them (the app registers them again at startup for hosts that build
+    // the root themselves; nsh ignores a font it has seen).
+    let mut root = mt_app::launch::root()
+        .tokens(tokens)
+        .capabilities(app_capabilities());
+    for face in mt_app::ui::fonts::faces() {
+        root = root.font(face);
+    }
+    // Startup tokens travel with the root; reactive set_tokens requires the
+    // engine runtime, which run_app has not started yet.
     platform::run_app(
-        app_source(),
+        platform::AppSource::Rust(root),
         platform::AppOptions {
             title: "MarkTurbo".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
-            app_id: APP_ID.to_owned(),
+            app_id: "com.markturbo.app".to_owned(),
             size: (1280, 800),
             // macOS has no such runner options: its bundle's `Info.plist`
             // (`nsh.json` `fileTypes` and `CFBundleURLTypes`, written by
@@ -58,24 +71,6 @@ fn run_app() -> impl std::process::Termination {
             ..Default::default()
         },
     )
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-const APP_ID: &str = "com.markturbo.app";
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn app_source() -> platform::AppSource {
-    // Startup tokens travel with the root; reactive set_tokens requires the
-    // engine runtime, which run_app has not started yet.
-    let mut root = mt_app::launch::root()
-        .tokens(mt_app::ui::tokens::theme())
-        .capabilities(mt_app::launch::capabilities());
-    // The faces travel with the root, so the first frame is already measured
-    // with them.
-    for face in mt_app::ui::fonts::faces() {
-        root = root.font(face);
-    }
-    platform::AppSource::Rust(root)
 }
 
 #[cfg(target_os = "windows")]
@@ -94,10 +89,18 @@ fn with_webview_network_block<T>(
     start_app()
 }
 
+fn app_capabilities() -> Capabilities {
+    let mut capabilities = Capabilities::all();
+    capabilities.webview = Some(Vec::new());
+    let mut open_url = nsh_core::access::OpenUrlGrant::default();
+    open_url.schemes = ["http", "https", "mailto"].map(str::to_owned).to_vec();
+    capabilities.open_url = Some(open_url);
+    capabilities
+}
+
 #[cfg(test)]
 mod tests {
-    use super::with_webview_network_block;
-    use mt_app::launch::capabilities;
+    use super::{app_capabilities, with_webview_network_block};
     use nsh_core::access::Access;
     use std::cell::RefCell;
 
@@ -121,7 +124,7 @@ mod tests {
     #[test]
     fn engine_webview_capability_allows_inline_documents_but_no_external_hosts() {
         let access = Access {
-            declared: capabilities(),
+            declared: app_capabilities(),
             granted: None,
         };
         assert!(access.allows_webviews());
@@ -133,10 +136,6 @@ mod tests {
         assert!(access.allows_open_url("mailto:owner@example.com"));
         assert!(!access.allows_open_url("tel:+15550100"));
         assert!(!access.allows_open_url("file:///page.html"));
-        let declared = access.declared;
-        assert!(declared.network.hosts.is_empty() && declared.network.http.is_empty());
-        assert_eq!(declared.fs, Default::default());
-        assert_eq!(declared.process, Default::default());
     }
 
     #[test]

@@ -51,13 +51,6 @@ pub fn single_instance() -> bool {
         .unwrap_or(false)
 }
 
-/// What the app may reach (`nsh.json` `capabilities`), for the Rust root and
-/// the TSX bundle alike.
-pub fn capabilities() -> nsh_core::access::Capabilities {
-    nsh_core::access::Capabilities::from_json(&manifest()["capabilities"])
-        .expect("nsh.json capabilities are valid")
-}
-
 /// The app's root for a native host, before the host's own tokens and
 /// capabilities: the app claims the `file` scheme, which the core lets a
 /// file the system opens it with through as (`nsh.json` `fileTypes`). `file`

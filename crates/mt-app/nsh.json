@@ -9,14 +9,6 @@
   "theme": "theme.json",
   "icon": "icon.png",
   "singleInstance": true,
-  "capabilities": {
-    "application": true,
-    "clipboard": true,
-    "openUrl": { "schemes": ["http", "https", "mailto"] },
-    "picker": true,
-    "webview": { "hosts": [] },
-    "windows": true
-  },
   "fileTypes": [
     {
       "name": "Markdown",
