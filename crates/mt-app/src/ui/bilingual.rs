@@ -30,9 +30,6 @@ use self::pane::pane;
 
 mod pane;
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) fn surface(state: AppState, language: Language) -> AnyElement {
     let views = state.bilingual;
     let rows_state = state;

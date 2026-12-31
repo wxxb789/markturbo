@@ -227,11 +227,6 @@ fn diagnostic_html(title: &str, message: &str, original: &str) -> String {
     )
 }
 
-#[cfg(test)]
-pub(super) fn diagnostic_html_for_test(title: &str, message: &str, original: &str) -> String {
-    diagnostic_html(title, message, original)
-}
-
 fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {

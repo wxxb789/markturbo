@@ -20,8 +20,6 @@ use crate::review::{
 
 mod references;
 mod source;
-#[cfg(test)]
-mod tests;
 
 /// Whether Review covers one whole source or an explicit editor selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

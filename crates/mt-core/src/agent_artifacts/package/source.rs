@@ -8,8 +8,6 @@ use std::time::SystemTime;
 
 use sha2::{Digest as _, Sha256};
 
-#[cfg(test)]
-use crate::document::io::SkillOriginRoot;
 use crate::document::io::{self as document_io, FileObjectId, SkillObjectIdentity, SkillOrigin};
 use crate::review::{MAX_SKILL_FILE_BYTES, MAX_SKILL_PACKAGE_BYTES};
 
@@ -242,8 +240,6 @@ pub(super) fn acquire_skill_inventory(
     let root = origin
         .open_root()
         .map_err(|_| ReviewRequestBuildError::AgentSkillSourceChanged)?;
-    #[cfg(test)]
-    crate::test_faults::fire(&crate::test_faults::SKILL_ROOT_VALIDATED, ());
 
     if let Some(byte_size) = dirty_entrypoint_byte_size
         && byte_size > MAX_SKILL_FILE_BYTES
@@ -315,16 +311,6 @@ pub(super) fn acquire_skill_inventory(
         files,
         omissions: walk.omissions,
     })
-}
-
-#[cfg(test)]
-pub(super) fn read_regular_skill_supporting_file(
-    root: &SkillOriginRoot,
-    relative_path: &str,
-) -> Result<SkillSourceFile, ReviewRequestBuildError> {
-    let file = open_skill_file(root, relative_path)
-        .map_err(|_| ReviewRequestBuildError::AgentSkillReadFailed)?;
-    read_opened_skill_supporting_file(file, relative_path)
 }
 
 fn read_opened_skill_supporting_file(

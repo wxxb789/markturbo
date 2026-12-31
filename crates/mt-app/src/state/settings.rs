@@ -31,21 +31,16 @@ impl AppState {
     }
 
     /// Remember the last pane the user chose, so the next tab opens in it.
-    /// The lib-test binary shares one settings dir: a pane choice must not
-    /// follow the next test's state into a different pane.
-    #[cfg(not(test))]
     pub(super) fn remember_document_pane(&self, pane: Pane) {
         self.settings
             .update(|settings| settings.document_pane = pane.stored());
         let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
     }
 
-    /// Remember the sidebar's expanded state; tests keep it in memory.
+    /// Remember the sidebar's expanded state.
     pub(super) fn remember_sidebar_expanded(&self, open: bool) {
         self.settings
             .update(|settings| settings.sidebar_expanded = open);
-        // Tests observe the same setting without writing to the shared test directory.
-        #[cfg(not(test))]
         let _ = self.save_settings_with(&self.settings.get(), SettingsData::try_save_general);
     }
 

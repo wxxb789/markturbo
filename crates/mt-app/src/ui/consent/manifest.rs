@@ -9,9 +9,6 @@ use super::consent_copy::S;
 use crate::state::{OutboundConsent, OutboundItem, OutboundOrigin};
 
 /// Row height the scroll-budget calculation counts with (type plus its gap).
-#[cfg(test)]
-pub(super) const ROW_H: f32 = 22.0;
-#[cfg(not(test))]
 const ROW_H: f32 = 22.0;
 /// Maximum fraction of the window height the card may occupy, and chrome height
 /// reserved around the scrolling rows.

@@ -59,11 +59,6 @@ pub(crate) fn default_cache_location() -> Result<CacheLocation, Refusal> {
     cache_location_in(&dir)
 }
 
-#[cfg(test)]
-pub(crate) fn cache_path_in(dir: &Path) -> Result<PathBuf, Refusal> {
-    Ok(cache_location_in(dir)?.path)
-}
-
 pub(crate) fn cache_location_in(dir: &Path) -> Result<CacheLocation, Refusal> {
     refuse_link_or_junction(dir)?;
     let resolved = resolve_directory(dir)?;

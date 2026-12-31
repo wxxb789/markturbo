@@ -735,6 +735,3 @@ fn stage(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, SaveError
     staged.sync_all().map_err(SaveError::Io)?;
     Ok(staged.into_tempfile())
 }
-
-#[cfg(test)]
-mod tests;

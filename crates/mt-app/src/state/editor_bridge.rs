@@ -107,11 +107,6 @@ impl EditorAnchor {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn caret_visible(&self) -> bool {
-        self.caret_visible
-    }
-
     /// Puts the mounted editor's anchor back once the adopted text is in it,
     /// if that adoption is still the shown one. The new value commits on a
     /// later frame, so a few frames are spent waiting for it; then a caret is

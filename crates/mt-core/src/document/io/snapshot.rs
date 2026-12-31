@@ -66,8 +66,6 @@ impl FileStamp {
 /// equivalent link spellings identify the same on-disk source.
 pub fn paths_match(left: &Path, right: &Path) -> bool {
     crate::workspace::paths_match(left, right) || {
-        #[cfg(any(test, feature = "test-support"))]
-        crate::test_probe::note_path_resolution();
         std::fs::canonicalize(left)
             .ok()
             .zip(std::fs::canonicalize(right).ok())
@@ -130,8 +128,6 @@ fn read_snapshot_once(path: &Path) -> std::io::Result<Option<FileSnapshot>> {
     let object_id = file_object_id(&file)?;
     let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
     file.read_to_end(&mut bytes)?;
-    #[cfg(test)]
-    crate::test_faults::fire(&crate::test_faults::READ_RACE, ());
     let stamp = FileStamp::from_bytes(&metadata, &bytes, object_id);
 
     // An in-place overwrite keeps the object, the length and the modification
@@ -143,8 +139,6 @@ fn read_snapshot_once(path: &Path) -> std::io::Result<Option<FileSnapshot>> {
     if Sha256::digest(&again).as_slice() != stamp.digest.as_slice() {
         return Ok(None);
     }
-    #[cfg(test)]
-    crate::test_faults::fire(&crate::test_faults::READ_REREAD, ());
 
     // The read handle is still open, which is exactly the state another
     // editor's rename-over must survive. The path check comes after the last
@@ -218,12 +212,6 @@ fn open_snapshot_file(path: &Path) -> std::io::Result<File> {
     let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in document path")
     })?;
-    // `O_NONBLOCK` makes opening a FIFO substituted for the file return at
-    // once instead of waiting for a writer. Its handle's own metadata refuses
-    // anything that is not a regular file, and the flag is cleared before the
-    // read.
-    #[cfg(test)]
-    crate::test_faults::fire(&crate::test_faults::SNAPSHOT_BEFORE_OPEN, ());
     // SAFETY: `path` is a NUL-terminated path string.
     let descriptor = unsafe { open(path.as_ptr(), UNIX_O_RDONLY | O_NONBLOCK | O_CLOEXEC) };
     if descriptor < 0 {
@@ -404,7 +392,5 @@ pub fn recovery_source_matches(
     let loaded = super::load(path)?;
     let matches =
         loaded.stamp == *expected_stamp && loaded.source_identity == *expected_source_identity;
-    #[cfg(all(test, windows))]
-    crate::test_faults::fire(&crate::test_faults::RECOVERY_SOURCE_MATCH, ());
     Ok(matches)
 }

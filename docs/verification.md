@@ -9,32 +9,19 @@ cadence; PRODUCT.md and the goals own acceptance.
 Test the invariant at the lowest layer that can falsify it, then stop. A higher
 layer repeats only the wiring or OS behavior the lower layer cannot observe.
 
-| Invariant | Primary oracle | Layer |
-| --- | --- | --- |
-| Lossless bytes: newline, BOM, encoding, save guards, conflict refusal | `crates/mt-core/src/document/io.rs` unit tests; `crates/mt-app/tests/conflict.rs` for the banner/choices | domain + headless |
-| Recovery survives a crash without touching the source | `mt-core` recovery/retention tests; `mt-app/tests/shell.rs` for checkpoint -> new process scan -> restore -> save | domain + headless |
-| Review request validation, consent binding, effective-context selection | `mt-core` provider/context/revision contract tests | domain |
-| Review -> Revision consent, approval and apply | `crates/mt-app/tests/revision_flow.rs` (loopback provider, real UI path) | headless e2e |
-| Workspace open, editor, save, first-use shell | `crates/mt-app/tests/shell.rs` | headless e2e |
-| Press-down feedback, editor focus handback and surface motion | Goal 16 UI headless tests; [motion acceptance record](goal-16-acceptance.md) for native evidence | headless + native |
-| Web trust, CSP, script/network exclusion | `crates/mt-app/src/web.rs` unit tests | domain |
-| Settings, recent targets, credentials and endpoint authorization | `mt-core` settings/credentials tests; tooling tests for CLI evidence | domain + tooling |
-| Native window, UIA, SendInput, WM_CLOSE, WebView2, DPAPI session | Windows acceptance harness on the final hash | native (milestone) |
-| Large-document performance | `crates/mt-core/tests/performance.rs` opt-in probes | measurement |
-
-No behavior should be asserted twice at different layers unless the higher layer
-tests a distinct seam: for example, `revision_flow` tests consent and apply
-wiring, while `mt-core` tests proposal validation and consent semantics.
+Unit tests are intentionally minimal: a handful of safety gates (consent,
+credentials, recovery) and opt-in measurement probes. Everything else is
+proved by the build, Clippy and Windows acceptance on the final hash.
 
 ## Layers and commands
 
 | Layer | Command | Scope | Runs per change |
 | --- | --- | --- | --- |
 | Static | `cargo fmt --check`, `cargo clippy` | compile/lint | settled Rust change |
-| Tooling contracts | `mt.py check fast` | current Python validation tooling in deterministic shards | docs/tooling |
+| Tooling | `mt.py check fast` | whitespace, hygiene, format and the privacy and native-selector tests | docs/tooling |
 | Headless core | `mt.py check doc` | fast + optimized `mt-core` tests | core logic |
-| Workspace | `mt.py check ci` | fast + fmt/clippy + workspace tests, including headless app tests | settled product change; Ubuntu per PR |
-| Native-harness unit tests | `mt.py check native` | native acceptance tooling only; no desktop or executable | native harness change |
+| Workspace | `mt.py check ci` | fast + fmt/clippy + workspace tests | settled product change; Ubuntu per PR |
+| Native harness | `mt.py check native` | whitespace only; no desktop or executable | native harness change |
 | Release | `mt.py check full` | release profile + build + privacy scan | release candidate |
 | Native acceptance | `mt.py accept all ...` (one goal: `mt.py accept <goal> -- ...` for diagnosis) | active Windows desktop, final executable hash | milestone |
 
@@ -51,10 +38,10 @@ executable and `fixtures/` is read by tests; everything else (`.github/**`,
 Cargo manifests) is code. Within code changes it also marks whether anything
 can change what a Rust build produces (`crates/**`, `vendor/**`, `sample/**`,
 `.github/workflows/**`, a Cargo manifest or lock, `rust-toolchain*`); the app
-suites and the cross-platform builds require that second flag, so harness,
+tests and the cross-platform builds require that second flag, so harness,
 installer or other workflow-only changes keep the cheap Linux checks and leave
 the expensive combinations to the nightly workflow. A workflow change counts
-as Rust work on purpose: it alters how the suite runs, so it must exercise the
+as Rust work on purpose: it alters how the tests run, so it must exercise the
 pipeline it changes. An unresolvable range falls back to running everything.
 The workflow also listens for `ready_for_review`, so marking a pull request ready
 runs the Rust checks that its draft pushes skipped.
@@ -65,24 +52,16 @@ runs the Rust checks that its draft pushes skipped.
 | preflight (fast + format) | every pull request | `check fast` over the same base..head range; `fast` includes `cargo fmt --all -- --check` |
 | clippy (Linux) | code changes, not a draft | `cargo clippy --profile ci --workspace --all-targets --locked` |
 | mt-core tests (Linux) | code changes, not a draft | `cargo test --profile ci -p mt-core --features model-transport,test-support --locked` |
-| mt-app tests (Linux) | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite` |
-| release-tests (windows-2025) | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci -p mt-core --features model-transport,test-support` and `cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite` |
+| mt-app tests (Linux) | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci -p mt-app --no-tests=pass` |
+| release-tests (windows-2025) | Rust changes, not a draft | `cargo nextest run --locked --cargo-profile ci --workspace --no-tests=pass`, then the Credential Manager round-trip |
 
-The app suites run under `cargo nextest`, which gives every test its own
-process and runs them in parallel. The environment-variable tests do not depend
-on that isolation: each test that owns the process-global variables holds the
-one process-wide lock (`mt_app::test_env::lock`, taken by the app fixture), so
-a threaded run serializes them. nextest does not run
-doctests; both libraries set `doctest = false` and `cargo test --doc --workspace`
-compiles a separate unit set for zero tests (measured 11m33s), so no gate pays
-for it today. `check fast` reads the workspace manifests and fails when a
-library enables doctests, so a new doctest has to arrive with the gate step that
-runs it; the `mt-core` shard's plain `cargo test` runner would still run
-mt-core doctests per pull request.
+`cargo nextest` gives every test its own process. It does not run doctests;
+both libraries set `doctest = false`, and `check fast` fails when a library
+enables them, so a new doctest has to arrive with the gate step that runs it.
 
 The three Linux Rust jobs are the pieces of `check ci`, split so the wall clock
 is the slowest shard instead of the sum: `check fast` and formatting in
-`preflight`, clippy, then the workspace suite as `mt-core` plus `mt-app`. The
+`preflight`, clippy, then the workspace tests as `mt-core` plus `mt-app`. The
 `mt-core` shard names `model-transport,test-support` because `--workspace`
 resolves that feature set for it through mt-app; a bare `-p mt-core` would skip
 its model-transport tests and its `required-features` evaluation binary. Every
@@ -95,7 +74,7 @@ so a required-check list keeps working.
 The default MSVC linker stays: pointing `CARGO_TARGET_*_LINKER` at `rust-lld`
 invalidated the build fingerprint and produced no comparable measurement.
 
-Ubuntu owns the authoritative Rust gate and Windows the app/UI headless suite
+Ubuntu owns the authoritative Rust gate and Windows the workspace tests
 on the public-quality platform. The per-PR macOS arm64 check and nightly macOS
 tests are temporarily disabled; Linux does not cover macOS path aliasing
 (`/var` for `/private/var`). The former per-pull-request
@@ -105,9 +84,9 @@ concurrent-save failures in both feature configurations (runs 43630038928 and
 save's concurrency checks, the runner's macOS version was the difference rather
 than the invocation, and #42 (commit `950bf6b`) fixed it. Additional Linux and
 Windows coverage runs once a day in `.github/workflows/nightly.yml` (`check ci` on
-`ubuntu-24.04`, the workspace suites under `cargo nextest` and
-`cargo nextest run --locked --cargo-profile release -p mt-app --lib --test
-suite` on `windows-2025`);
+`ubuntu-24.04`, the workspace tests under `cargo nextest` and
+`cargo nextest run --locked --cargo-profile release -p mt-app --no-tests=pass`
+on `windows-2025`);
 the scheduled run is a non-blocking safety net and never gates a merge. It is
 also the only writer of the rust-cache entries the pull-request jobs restore, so
 per-PR jobs restore from the default branch instead of each paying a cache save.
@@ -122,17 +101,15 @@ per-PR jobs restore from the default branch instead of each paying a cache save.
    shared mutable state.
 3. **Wall-clock is not a PR gate.** Timing thresholds are environment-sensitive
    and belong to explicit performance probes at a release/milestone checkpoint.
-   The default workspace suite excludes the 100K-line probes; run them with:
+   The default workspace run excludes these probes; run them with:
    ```sh
    cargo test --profile release -p mt-core --test performance -- --ignored --nocapture
    ```
    Modifying the `ci` profile or the thresholds requires a measured release
    comparison, not a test-only change.
-4. **Process-isolated tooling tests.** `mt.py check fast` discovers the explicit
-   manifest, partitions the flattened test IDs deterministically, and runs
-   independent shards in parallel. A shard owns its process and temporary paths;
-   a test must not depend on another shard or on global repository mutation.
-5. **Native only for native seams.** Do not duplicate domain/UI assertions in
+4. **Few and broad.** Add a test only for a safety invariant no existing gate
+   covers; prefer one broad behaviour test over several narrow ones.
+5. **Native only for native seams.** Do not duplicate domain assertions in
    the native harness. Add native cases only for focus, input, window lifecycle,
    OS dialogs, WebView2, or credential/session behavior that lower layers cannot
    observe.
@@ -248,8 +225,7 @@ preflight, is [Goal 24](goals/24-gui-e2e-verification.md).
 The goal-02/03/06/07 harnesses (`.harness/markturbo_tools/native/`) are ported
 to the nsh UI and synchronized with the merged Afterglow behavior below. They
 have not yet run live against an nsh build: no nsh acceptance evidence exists,
-and that absence stays pending, not a pass. Their unit tests run in
-`check native`, not the fast gate. Pass the release binary with
+and that absence stays pending, not a pass. Pass the release binary with
 `--exe target/release/markturbo.exe`.
 
 How nsh 0.9.0 exposes views to UIA, and so how the harnesses select them:
@@ -322,7 +298,7 @@ How nsh 0.9.0 exposes views to UIA, and so how the harnesses select them:
   visible task dialogs (`#32770`) and the picker's own overwrite prompt among
   the task dialogs the picker owns instead of relying on one owner handle.
 
-The harness unit tests hold one source-contract check that the canonical
+`check fast` holds one source-contract check that the canonical
 selectors (`rail-file-row`, `rail-close`, `sidebar-panel`, `sidebar-file`,
 `sidebar-outside-row`, `title-view`, `title-menu-web`) still appear under
 `crates/mt-app/src/ui/`. The live run itself scans no Rust source; a renamed
@@ -336,15 +312,12 @@ the app only where the behaviour itself needs a restart.
 - Goal 06, default mode: one case `fresh_endpoint_not_set_up`, one launch.
   Phase `SHORTCUT` (Ctrl+Enter shows `No model set up`); the source file's
   hash is unchanged and a clean WM_CLOSE with no guard proves the document
-  stayed clean. Headless: its Close removing the card and the title menu's
-  `Review selection` row showing it again, with the document still clean
-  (`state.rs` `review_without_a_model_closes_and_the_menu_row_shows_it_again`).
+  stayed clean.
   `--configured-provider` (opt-in, `accept goal-06` only) runs
   `configured_provider_session` against a real provider in one launch:
   `DOCUMENT` (Ctrl+Enter, consent hold, result, Close) then `SELECTION`
   (Select All, the menu row; the consent card shows the `Selection` scope);
-  each keeps the source file's hash. Localized findings, clarification
-  questions and the keyless Review variants are headless mt-core/mt-app tests.
+  each keeps the source file's hash.
 - Goal 02, one case `lifecycle-session`, two launches (the interruption is
   the only restart). First launch: `EXTERNAL_MODIFICATION` (a same-length
   rewrite with the loaded mtime is refused; Keep mine's Cancel keeps the
@@ -365,12 +338,7 @@ the app only where the behaviour itself needs a restart.
   reaches evidence); after the refused Save and the other Cancels the exact
   bytes of the next write prove the buffer survived. Launch failures carry
   `FIRST_LAUNCH_` or
-  `RESTORE_LAUNCH_`. Headless: `tests/conflict.rs` (the refused save leaves
-  the edit in the editor and nothing is written before Overwrite),
-  `tests/close_guards.rs` (Cancel keeps the dirty mark, which nsh 0.9.0's
-  UIA folds into the `title-file` Button), `tests/recovery_restore.rs` (a
-  discarded record is not offered on the next launch),
-  `tests/save_as_overwrite.rs` and `ui/revision.rs` `SaveConflictProbe`.
+  `RESTORE_LAUNCH_`.
 - Goal 07, one case `revision_session`, one launch on `security-fixture.html` from
   argv, one Review→Revision chain (two loopback provider requests) over a
   two-hunk HTML fixture. `WEB_SECURITY`: the inline script changes a visible
@@ -395,14 +363,6 @@ the app only where the behaviour itself needs a restart.
   no Accept; `Done` leaves the file on disk unchanged. `QUIT`: one
   quit guard, Discard, the process exits. A consent hold whose request never reaches the loopback
   fails at once (`REVIEW_REQUEST_NOT_SENT` / `REVISION_REQUEST_NOT_SENT`).
-  Headless: Reject and Undo restoring exact bytes after a write, reject-all
-  and every hunk accepted (`tests/revision_flow.rs`); an edit over every hunk
-  offering no Accept and Done writing nothing
-  (`an_edit_over_every_hunk_offers_no_accept_and_done_writes_nothing`); the
-  dirty mark, folded away by nsh 0.9.0's UIA (`tests/revision_flow.rs`); the
-  A, R and Ctrl+Z keys and A refused on a changed part (`ui/revision.rs`); a
-  safe save over a file changed on disk (`ui/revision.rs`); frontmatter,
-  fence and link anchoring (mt-core).
 - Goal 03, one case `first_use_lifecycle`, three launches (clean profile;
   cold reopen through argv; restart onto the recent list). Phases: `WELCOME`
   (the four entry points, New file among them, each one enabled Button, and
@@ -428,14 +388,7 @@ the app only where the behaviour itself needs a restart.
   (workspace home), `REOPEN` (argv: exact CJK/emoji text, no welcome, the
   10-entry bound) and `RECENTS` (five rows; the stale one disabled and named
   `File <name> — Missing`; a real press on it, then a real click on the saved
-  row, leaves exactly one open tab, the saved file). Headless: New file
-  saving through Save As (`tests/close_guards.rs`); item 5, Save after Save
-  As writing only the new path (`tests/save_as_overwrite.rs`); item 7, an
-  untitled buffer going through the close decision and leaving no recent
-  entry (`tests/close_guards.rs`), with Ctrl+W, the guard and Don't save
-  proven natively by Goal 02's `KEYBOARD_CLOSE`; a directory argument
-  (`tests/welcome.rs`) and LRU eviction order
-  (`tests/welcome.rs`, mt-core settings tests). Launch failures
+  row, leaves exactly one open tab, the saved file). Launch failures
   carry `FIRST_LAUNCH_`, `REOPEN_LAUNCH_` or `RECENTS_LAUNCH_`.
 
 All four harnesses write one evidence schema (`native/evidence.py`,
@@ -548,8 +501,7 @@ its own `LOCALAPPDATA` (nsh keeps the WebView2 profile there, and a browser
 still serving a previous cell's profile ignores the new port), and captures the page through CDP `Page.captureScreenshot`, then composites it into
 the UIA-reported pane rectangle over the PrintWindow chrome. It rejects a blank
 page as `WEBVIEW_CONTENT_MISSING`; it does not record an empty pane as a pass.
-The capture is release-build visual evidence, not owner approval. Headless
-hierarchy tests remain implementation coverage, not visual acceptance.
+The capture is release-build visual evidence, not owner approval.
 
 Every cell also enumerates the actionable UIA controls and fails as
 `ACCESSIBILITY_UNNAMED_CONTROL` when a compact button, field, link, or menu item

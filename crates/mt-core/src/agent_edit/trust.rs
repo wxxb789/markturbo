@@ -41,8 +41,7 @@ use super::wire::AgentEditReplacement;
 ///   verified against upstream `SHA256SUMS` at
 ///   `https://github.com/earendil-works/pi/releases/download/v1.10.0/SHA256SUMS`;
 ///   upstream does not Authenticode-sign `pi.exe`). Conformance verified on
-///   2026-12-16 via `crates/mt-core/tests/agent_edit_conformance.rs` and
-///   recorded in `docs/goal-29-live-desktop-e2e.md` (exact Goal 28 argv,
+///   2026-12-16 and recorded in `docs/goal-29-live-desktop-e2e.md` (exact Goal 28 argv,
 ///   planted `~/.pi/agent/models.json` command hook & context-file isolation,
 ///   lossless whitespace JSON stdin envelope, and JSONL `message_end` /
 ///   `agent_settled` across `openai-completions`, `openai-responses`, and

@@ -11,8 +11,6 @@ mod capture;
 mod decisions;
 mod io_guard;
 mod receipt;
-#[cfg(test)]
-mod tests;
 
 const INPUT_SCHEMA: &str = "markturbo-goal-07-revision-capture-v2";
 const RECEIPT_SCHEMA: &str = "markturbo-goal-07-machine-receipt-v2";

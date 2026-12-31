@@ -3,22 +3,6 @@
 
 use super::*;
 
-#[cfg(any(test, feature = "test-vault"))]
-static SUPERSEDED_SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// How many search answers were dropped because a newer request took the
-/// slot. A superseded answer writes nothing, so only this tells a test that
-/// the stale walk actually came back.
-#[cfg(any(test, feature = "test-vault"))]
-pub fn search_superseded() -> usize {
-    SUPERSEDED_SEARCHES.load(Ordering::Acquire)
-}
-
-#[cfg(any(test, feature = "test-vault"))]
-pub(crate) fn note_superseded_search() {
-    SUPERSEDED_SEARCHES.fetch_add(1, Ordering::Release);
-}
-
 /// One content-search row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {
@@ -170,16 +154,10 @@ impl AppState {
         })
         .await;
         if !state.folder_request.accepts(request.ticket) {
-            // A superseded open writes nothing; the test harness learns
-            // the stale scan returned this way.
-            #[cfg(any(test, feature = "test-vault"))]
-            crate::test_vault::note_superseded_open(&path);
             state.clear_folder_open_notice(request);
             return false;
         }
         if from_drop && state.drop_blocked() {
-            #[cfg(any(test, feature = "test-vault"))]
-            crate::test_vault::note_blocked_drop();
             state.clear_folder_open_notice(request);
             return false;
         }
@@ -276,14 +254,7 @@ impl AppState {
         self.spawn_task(async move {
             let loaded = match blocking({
                 let path = path.clone();
-                move || {
-                    #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::wait_for_read(&path);
-                    let loaded = io::load(&path);
-                    #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::wait_for_commit(&path);
-                    loaded
-                }
+                move || io::load(&path)
             })
             .await
             {
@@ -304,8 +275,6 @@ impl AppState {
             // duplicate no tree row could follow.
             let existing = state.tab_showing_loaded(&loaded);
             if let Some(tab) = existing {
-                #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::note_duplicate_open(&opened);
                 state.set_active(tab.id);
                 state.focus_editor();
                 return;
@@ -584,8 +553,6 @@ impl AppState {
         let state = self.clone();
         self.spawn_task(async move {
             let result = blocking(move || {
-                #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::wait_for_read(&root);
                 let paths = search::document_paths(&root);
                 let mut results = search::Results::default();
                 search::search_files(&paths, &query, search::DEFAULT_LIMIT, &mut results);
@@ -593,8 +560,6 @@ impl AppState {
             })
             .await;
             if !state.search_request.owns(ticket) {
-                #[cfg(any(test, feature = "test-vault"))]
-                note_superseded_search();
                 return;
             }
             state.search_request.finish(ticket);

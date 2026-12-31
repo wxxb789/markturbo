@@ -109,8 +109,6 @@ mod workspace;
 
 pub use agent_edit::AgentEditView;
 pub(crate) use agent_edit::{AgentEditOrigin, PendingAgentEdit};
-#[cfg(test)]
-pub(crate) use bilingual::set_translation_service_for_test;
 pub use bilingual::{BilingualBlockView, BilingualView};
 pub(crate) use bilingual::{BilingualFacts, BilingualScroll, BilingualSide};
 use editor_bridge::{EditorAnchor, SourceSelection};
@@ -118,8 +116,6 @@ pub(crate) use guard_types::SaveAsOutcome;
 pub use guard_types::{GuardChoice, GuardKind, GuardRequest};
 pub(crate) use layer::ClosedLayer;
 pub use manifest::{OutboundConsent, OutboundItem, OutboundOrigin, ReviewScopeChoice};
-#[cfg(test)]
-pub(crate) use request::RequestPhase;
 pub(crate) use request::{PendingConsent, RequestKind, RequestSlot, Ticket, TicketSlot};
 pub(crate) use review::ReviewSessionSnapshot;
 pub use review::{
@@ -130,29 +126,15 @@ pub(crate) use revision::{RevisionContext, RevisionDecisions, RevisionSession};
 pub use revision::{RevisionHunkView, RevisionQuestionView};
 use revision_ledger::{LedgerRefusal, RevisionLedger};
 pub(crate) use translation::PendingTranslation;
-#[cfg(any(test, feature = "test-vault"))]
-pub use translation::translation_superseded;
-#[cfg(test)]
-pub(crate) use types::FocusTarget;
 pub use types::{CredentialStatus, DocumentFocus, Entry, Pane, StatusMessage, Tab, View};
 pub(crate) use types::{
     CredentialStatusKey, ReviewOrigin, StatusKind, StatusSurface, UndoNotice, model_base_url_valid,
 };
 use types::{FolderOpenRequest, PendingCredentialRemoval, SourceEditor};
 pub(crate) use view::{FieldSurface, TrackCurve, TrackTween};
-#[cfg(any(test, feature = "test-vault"))]
-pub use workspace::search_superseded;
 pub use workspace::{SearchHit, language_for_path};
 
 static FIRST_LAUNCH_CHECKED: AtomicBool = AtomicBool::new(false);
-
-/// Makes the next app in this process record its opted-in first launch
-/// again: the check is once per process, and one test binary links many
-/// apps.
-#[cfg(any(test, feature = "test-vault"))]
-pub(crate) fn reset_first_launch_check() {
-    FIRST_LAUNCH_CHECKED.store(false, std::sync::atomic::Ordering::Relaxed);
-}
 
 /// The shell's state.
 #[derive(Clone)]
@@ -214,10 +196,6 @@ pub struct AppState {
     pub(crate) bilingual_scroll: BilingualScroll,
     /// Opened lazily so a launch that never translates creates no cache file.
     translation_cache: Rc<RefCell<Option<TranslationCache>>>,
-    /// A deterministic translation service installed by a headless test.
-    #[cfg(test)]
-    pub(crate) translation_fake:
-        Rc<RefCell<Option<Arc<dyn mt_core::translate::TranslationService>>>>,
     pub context_resolved: Signal<Option<ResolvedContext>>,
     pub context_selected: Signal<Vec<usize>>,
     pub context_error: Signal<Option<SharedString>>,
@@ -261,10 +239,6 @@ pub struct AppState {
     /// Whether the mounted source editor holds the keyboard focus: background
     /// results must not steal it ([`ReviewView`] arrival).
     pub source_editor_focused: Signal<bool>,
-    /// The last source line the Split editor reported, for the headless scroll
-    /// probe only.
-    #[cfg(test)]
-    pub bilingual_editor_line: Signal<u32>,
     pub revision_questions: Signal<Vec<RevisionQuestionView>>,
     pub revision_hunks: Signal<Vec<RevisionHunkView>>,
     pub revision_status: Signal<Option<SharedString>>,
@@ -336,9 +310,6 @@ pub struct AppState {
     /// The disk stamp the shown proposal was validated against: a change on
     /// disk between presentation and Accept refuses the write.
     agent_edit_stamp: Rc<RefCell<Option<FileStamp>>>,
-    #[cfg(test)]
-    pub(crate) agent_edit_runtime_for_test:
-        Rc<RefCell<Option<mt_core::agent_edit::AgentEditRuntime>>>,
     recovery: Option<Rc<RecoveryStore>>,
     /// One core-owned checkpoint schedule per dirty tab: the 2 s idle and
     /// 10 s loss-window timing lives in mt-core; the app reports edits and
@@ -395,8 +366,6 @@ pub struct AppState {
     /// the source editor plays its slip once per new marker.
     pub(crate) reload_slip: Signal<Option<(u64, Ticket)>>,
     slip_generation: TicketSlot,
-    #[cfg(test)]
-    pub(crate) focus_last: Signal<Option<FocusTarget>>,
     next_id: Rc<Cell<u64>>,
 }
 
@@ -408,14 +377,6 @@ impl AppState {
         let vault = CredentialVault::production();
         #[cfg(any(test, feature = "test-vault"))]
         let vault = crate::test_vault::vault();
-        Self::build(vault)
-    }
-
-    /// The state with the credential vault given: a test passes its own
-    /// in-memory vault, so nothing it does can read, write or delete a
-    /// credential in the platform's secure store.
-    #[cfg(test)]
-    pub(crate) fn with_vault(vault: CredentialVault) -> Self {
         Self::build(vault)
     }
 
@@ -507,8 +468,6 @@ impl AppState {
             bilingual: signal(None),
             bilingual_scroll: BilingualScroll::default(),
             translation_cache: Rc::new(RefCell::new(None)),
-            #[cfg(test)]
-            translation_fake: Rc::new(RefCell::new(None)),
             context_resolved: signal(None),
             context_selected: signal(Vec::new()),
             context_error: signal(None),
@@ -519,7 +478,6 @@ impl AppState {
             artifact_request: TicketSlot::new(),
             artifact_cache: Rc::new(RefCell::new(DiscoveryCache::default())),
             artifact_global: Rc::new(RefCell::new(artifacts::ArtifactGlobalRoots {
-                roots: None,
                 include: !cfg!(any(test, feature = "test-vault")),
             })),
             fullscreen_reading: signal(false),
@@ -535,8 +493,6 @@ impl AppState {
             review_unavailable: signal(None),
             translation_request: RequestSlot::new(),
             source_editor_focused: signal(false),
-            #[cfg(test)]
-            bilingual_editor_line: signal(0),
             revision_questions: signal(Vec::new()),
             revision_hunks: signal(Vec::new()),
             revision_status: signal(None),
@@ -576,8 +532,6 @@ impl AppState {
             revision_ledger: Rc::new(RefCell::new(None)),
             agent_edit_ledger: Rc::new(RefCell::new(None)),
             agent_edit_stamp: Rc::new(RefCell::new(None)),
-            #[cfg(test)]
-            agent_edit_runtime_for_test: Rc::new(RefCell::new(None)),
             recovery,
             recovery_tracks: Rc::new(RefCell::new(HashMap::new())),
             quit_discarded: Rc::new(Cell::new(false)),
@@ -597,8 +551,6 @@ impl AppState {
             drop_offer: signal(None),
             reload_slip: signal(None),
             slip_generation: TicketSlot::new(),
-            #[cfg(test)]
-            focus_last: signal(None),
             next_id: Rc::new(Cell::new(1)),
         };
         state.observe_view_stop();
@@ -670,12 +622,8 @@ impl Default for AppState {
 }
 
 fn scan_workspace_entries(path: &Path) -> std::io::Result<(PathBuf, Vec<Entry>)> {
-    #[cfg(any(test, feature = "test-vault"))]
-    crate::test_vault::wait_for_read(path);
     let root = mt_core::workspace::long_path(path);
     let nodes = tree::read_dir_deep(&root, 4)?;
-    #[cfg(any(test, feature = "test-vault"))]
-    crate::test_vault::wait_for_commit(path);
     let mut entries = Vec::new();
     flatten(&nodes, 0, &mut entries);
     Ok((root, entries))
@@ -701,6 +649,3 @@ fn flatten(nodes: &[FileNode], depth: usize, out: &mut Vec<Entry>) {
 fn absolute_path(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
 }
-
-#[cfg(test)]
-mod tests;

@@ -9,9 +9,6 @@
 
 mod messages;
 
-#[cfg(test)]
-mod tests;
-
 use mt_core::settings::Language;
 
 pub use messages::{

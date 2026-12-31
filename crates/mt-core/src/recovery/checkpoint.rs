@@ -183,16 +183,6 @@ impl RecoveryStore {
             .iter()
             .map(|attempt| checkpoint_wave_input_bytes(attempt.checkpoint, now))
             .collect();
-        #[cfg(test)]
-        let ranges = match self.test_worker_limit {
-            Some(worker_limit) => recovery_wave_ranges_with_worker_limit(
-                &input_bytes,
-                self.limits.max_total_bytes,
-                worker_limit,
-            ),
-            None => recovery_wave_ranges(&input_bytes, self.limits.max_total_bytes),
-        };
-        #[cfg(not(test))]
         let ranges = recovery_wave_ranges(&input_bytes, self.limits.max_total_bytes);
         let (sender, receiver) = std::sync::mpsc::sync_channel(0);
 
@@ -521,13 +511,9 @@ impl RecoveryStore {
         }
         if !requires_transaction {
             let prepared = self.prepare_atomic_write(&target_path, ciphertext)?;
-            #[cfg(test)]
-            self.pause_checkpoint_write_for_test(&self.failures.after_checkpoint_prepare);
             if recovery_cancelled(cancelled) {
                 return Ok(CheckpointWriteResult::Superseded);
             }
-            #[cfg(test)]
-            self.pause_once_for_test(&self.failures.after_checkpoint_final_check);
             self.persist_prepared_write(prepared, &target_path)
                 .map_err(CheckpointWriteError::Uncertain)?;
         } else {

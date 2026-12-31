@@ -74,13 +74,6 @@ impl SettingsData {
         self.try_save_with_intent(SettingsWriteIntent::General)
     }
 
-    /// Save a general edit at an explicit path, retaining newer credential
-    /// and endpoint authorization fields from the on-disk snapshot.
-    #[cfg(test)]
-    pub(crate) fn try_save_general_to(&self, path: &Path) -> std::io::Result<Self> {
-        self.try_save_to_with_intent(path, SettingsWriteIntent::General)
-    }
-
     /// Persist an explicit environment-credential authorization change.
     ///
     /// This is exposed only so the `mt-app` adapter can persist the authorization

@@ -149,9 +149,6 @@
   - The `serial` test group keeps the mt-core timing tests off each other, but they can still run beside other test
     binaries. `crates/mt-core/tests/performance.rs` asserts wall-clock bounds, so give those tests the whole pool.
 - [ ] **Goal 20 lane 20-A test hardening (PR #71 review P3s)**:
-  - `nsh-testing` 0.9.0 `Headless::react()` answers a `SaveDialog` at once. The Quit test in `translation_flow.rs` can
-    gate only the app's read of the answer, not the platform's reply, so it does not prove the translation lands while
-    the picker is unanswered.
   - The Chinese Save As guard formats a raw OS error through `io::Error::Display`, which appends the English
     ` (os error N)`.
 - [ ] **Goal 20 lane 20-C follow-ups (PR #74 review)**:
@@ -371,9 +368,6 @@ that guarded it with a weaker one. #111 restored the rule and the test.
 
 - [ ] **`settle()` load-order revert (PR #113).** No deterministic test catches a revert of the
   `finished`-before-`reported` load order. Evidence: a 200/200 stress run with 16 threads.
-- [ ] **Shared `settings.toml` in one state test (PR #115).** `state/tests/recovery.rs` reads the process-shared
-  `settings.toml`, so it can race under multi-threaded `cargo test`. Nextest isolates processes, so CI is
-  unaffected.
 - [ ] **`arch-metrics` edge cases (PR #114 round 3).** Each of the following is a known gap in the tool:
   - a test-only `match` arm inside a function is only partly excluded;
   - a `#[cfg(test)] mod x;` inside an inline module can exclude a production file with the same name;

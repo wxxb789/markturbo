@@ -241,14 +241,6 @@ fn exchange_skill_names(
     source: &std::ffi::OsStr,
     target: &std::ffi::OsStr,
 ) -> std::io::Result<()> {
-    #[cfg(test)]
-    if crate::test_faults::skill_exchange_forced_unsupported() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "atomic Skill exchange was disabled for the test",
-        ));
-    }
-
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
         use std::ffi::{c_int, c_long};
@@ -301,13 +293,6 @@ fn exchange_skill_names(
     use std::ffi::{c_char, c_int, c_uint};
     use std::os::fd::AsRawFd as _;
 
-    #[cfg(test)]
-    if crate::test_faults::skill_exchange_forced_unsupported() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "atomic Skill exchange was disabled for the test",
-        ));
-    }
     unsafe extern "C" {
         fn renameatx_np(
             from_directory: c_int,
@@ -411,11 +396,6 @@ pub(super) fn finish_skill_commit(
     if !verify_retained() {
         return Err(skill_commit_indeterminate(root, &pending));
     }
-    #[cfg(test)]
-    crate::test_faults::fire(
-        &crate::test_faults::SKILL_BEFORE_CLEANUP,
-        root.canonical_root().to_path_buf(),
-    );
     if !verify_retained() {
         return Err(skill_commit_indeterminate(root, &pending));
     }
@@ -505,15 +485,6 @@ pub(super) fn commit_skill_staged_at_root(
         Some(bytes),
     )
     .map_err(|_| skill_commit_indeterminate_paths(root, &kept_staged_path, Some(&recovery_path)))?;
-
-    #[cfg(test)]
-    crate::test_faults::fire(
-        &crate::test_faults::SKILL_BEFORE_EXCHANGE,
-        (
-            root.canonical_root().to_path_buf(),
-            kept_staged_path.clone(),
-        ),
-    );
 
     // The staged name may have been replaced after its initial verification.
     verify_skill_name(

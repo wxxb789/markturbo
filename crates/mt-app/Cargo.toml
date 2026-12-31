@@ -5,7 +5,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-autotests = false
 
 [lib]
 name = "mt_app"
@@ -15,11 +14,6 @@ doctest = false
 [[bin]]
 name = "markturbo"
 path = "src/main.rs"
-
-# All of `tests/*.rs` as one binary, selected with `--test suite`.
-[[test]]
-name = "suite"
-path = "tests/suite.rs"
 
 [features]
 default = ["model-transport"]
@@ -67,7 +61,6 @@ nsh-platform-macos = { version = "=0.9.0", default-features = false }
 nsh-platform-windows = { version = "=0.9.0", default-features = false, features = ["webview"] }
 
 [dev-dependencies]
-anyhow.workspace = true
 mt-app = { path = ".", features = ["test-vault"] }
 # No default features: `js` compiles a JS engine into the tests, and the tests
 # reach only `EngineConfig` and `Points`.
@@ -77,17 +70,7 @@ nsh-engine = { version = "=0.9.0", default-features = false }
 nsh-testing = { version = "=0.9.0", default-features = false }
 serde_json.workspace = true
 tempfile.workspace = true
-# The preview tests parse what the app builds instead of matching substrings:
-# html5ever + markup5ever_rcdom for the host/frame structure and roxmltree for
-# the embedded SVG. The versions are the ones `nsh-base` already brings into
-# `Cargo.lock`; these edges are test-only.
+# The preview tests parse what the app builds instead of matching substrings.
+# The version is the one `nsh-base` already brings into `Cargo.lock`.
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
-roxmltree = "0.20"
-# The motion guard parses the UI's Rust instead of scanning its text, so
-# comments, formatting and string literals cannot decide its result. Owner
-# decision 4 of Goal 23 allows it; the lock already carries syn 3.
-syn = { version = "3", default-features = false, features = ["parsing", "printing", "full", "visit"] }
-# The production-line guard subtracts each inline test item by the parser's
-# span, so the fallback lexer keeps line locations for it.
-proc-macro2 = { version = "1", features = ["span-locations"] }

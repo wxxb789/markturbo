@@ -68,9 +68,6 @@ impl RecoveryStore {
             return Err(error);
         }
 
-        #[cfg(test)]
-        self.pause_once_for_test(&self.failures.after_retirement_marker);
-
         let mut state = self.lock_capabilities();
         if !batch
             .keys

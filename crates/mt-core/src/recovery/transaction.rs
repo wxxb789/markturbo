@@ -114,8 +114,6 @@ impl RecoveryStore {
                 .extend(scan.apply_pending_cleanup(cleanup));
             return Ok(CheckpointWriteResult::Deferred);
         }
-        #[cfg(test)]
-        self.pause_once_for_test(&self.failures.after_eviction_reservation);
 
         for entry in &transaction.staged {
             if let Err(error) = self.rename_path(
@@ -366,20 +364,6 @@ impl RecoveryStore {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn write_transaction_journal(
-        &self,
-        transaction: &RecoveryTransaction,
-    ) -> Result<(), RecoveryError> {
-        let never_cancelled = AtomicBool::new(false);
-        let wrote = self.write_transaction_journal_cancellable(transaction, &never_cancelled)?;
-        debug_assert!(
-            wrote,
-            "an uncancellable transaction journal must be written"
-        );
-        Ok(())
-    }
-
     fn write_transaction_journal_cancellable(
         &self,
         transaction: &RecoveryTransaction,
@@ -387,8 +371,6 @@ impl RecoveryStore {
     ) -> Result<bool, RecoveryError> {
         let bytes = serde_json::to_vec(transaction)?;
         let temp = self.prepare_atomic_write(&self.transaction_journal_path(), &bytes)?;
-        #[cfg(test)]
-        self.pause_checkpoint_write_for_test(&self.failures.before_transaction_journal);
         if recovery_cancelled(cancelled) {
             return Ok(false);
         }
@@ -398,8 +380,6 @@ impl RecoveryStore {
             ));
         }
         self.persist_prepared_write_noclobber(temp, &self.transaction_journal_path())?;
-        #[cfg(test)]
-        self.pause_checkpoint_write_for_test(&self.failures.after_transaction_journal);
         Ok(true)
     }
 

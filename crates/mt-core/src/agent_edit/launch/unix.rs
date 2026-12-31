@@ -255,12 +255,3 @@ fn sealed_copy(source: &mut File, path: &Path) -> Result<(OwnedFd, [u8; 32]), Ag
     }
     Ok((fd, hasher.finalize().into()))
 }
-
-#[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
-impl FrozenImage {
-    /// A duplicate of the sealed descriptor, so a test can prove the seals
-    /// refuse mutation.
-    pub(crate) fn test_clone_fd(&self) -> std::io::Result<OwnedFd> {
-        self.fd.try_clone()
-    }
-}

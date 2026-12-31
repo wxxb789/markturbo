@@ -2,8 +2,6 @@
 
 mod answers;
 mod decode;
-#[cfg(test)]
-mod tests;
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,19 +88,6 @@ pub struct RevisionTransportResult {
 }
 
 impl RevisionTransportResult {
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn new(
-        proposal: RevisionProposal,
-        question_coverage: Vec<RevisionQuestionCoverage>,
-        metadata: ReviewMetadata,
-    ) -> Self {
-        Self {
-            proposal,
-            question_coverage,
-            metadata,
-        }
-    }
-
     pub fn proposal(&self) -> &RevisionProposal {
         &self.proposal
     }
@@ -259,11 +244,6 @@ impl PreparedRevisionRequest {
 
     pub fn proposal_source(&self) -> &str {
         &self.proposal_source
-    }
-
-    #[cfg(test)]
-    pub(super) fn payload(&self) -> &str {
-        &self.payload
     }
 
     pub fn authorize(

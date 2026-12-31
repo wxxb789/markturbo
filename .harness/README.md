@@ -16,10 +16,10 @@ The extended command reference is [docs/harness.md](../docs/harness.md).
 
 | Tier | Runs |
 | --- | --- |
-| `fast` | whitespace, lockfile hygiene, `gitleaks` secret scan, explicit tooling tests, `cargo fmt --check` |
+| `fast` | whitespace, lockfile hygiene, `gitleaks` secret scan, the privacy and native-selector tests, `cargo fmt --check` |
 | `doc` | `fast` plus locked `mt-core` tests in the `ci` profile; never compiles `mt-app` |
-| `ci` | `fast`, optimized Clippy and both nextest suites in the `ci` profile |
-| `native` | whitespace and the native-harness unit tests only; not acceptance |
+| `ci` | `fast`, optimized Clippy and workspace nextest in the `ci` profile |
+| `native` | whitespace only; not acceptance |
 | `full` | `fast`, release-profile Clippy/tests, a locked release build and the privacy scan |
 
 `check fast` also takes `--base <sha> --head <sha>`; CI supplies the pair in
@@ -46,13 +46,11 @@ Each workflow calls one tier and never restates its commands:
 | `release.yml`, `version-bump.yml` | `fast` |
 
 `.githooks/pre-push` runs `fast` once enabled with
-`git config core.hooksPath .githooks`. `tests/test_ci_parity.py` parses those
-YAML files and the hook, and fails when either mapping drifts.
+`git config core.hooksPath .githooks`.
 
 ## Platform limits
 
-`fast`, `doc`, `ci` and `full` are portable. The `native` unit tests describe a
-Windows automation path; they run anywhere but prove harness logic only. Real
+The `check` tiers are portable. Real
 acceptance (`accept`, `visual`, `probe`) needs Windows 11 x64 on an active,
 unlocked interactive desktop with `pywinauto`; see
 [docs/verification.md](../docs/verification.md).

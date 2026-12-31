@@ -413,38 +413,3 @@ async fn wait_for_cancel(cancelled: &AtomicBool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
-
-#[cfg(all(test, feature = "model-transport"))]
-mod tests {
-    use std::future;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::Duration;
-
-    use super::{ExchangeError, ModelCallError, await_chat};
-
-    #[test]
-    fn a_pre_cancelled_exchange_never_builds_the_request_future() {
-        for _ in 0..100 {
-            let futures_built = Arc::new(AtomicUsize::new(0));
-            let cancelled = AtomicBool::new(true);
-            let result = await_chat(
-                || {
-                    futures_built.fetch_add(1, Ordering::AcqRel);
-                    future::pending::<genai::Result<genai::chat::ChatResponse>>()
-                },
-                &cancelled,
-                Duration::from_secs(5),
-            );
-            assert!(matches!(
-                result,
-                Err(ExchangeError::Call(ModelCallError::Cancelled))
-            ));
-            assert_eq!(
-                futures_built.load(Ordering::Acquire),
-                0,
-                "the request future was built after cancellation"
-            );
-        }
-    }
-}

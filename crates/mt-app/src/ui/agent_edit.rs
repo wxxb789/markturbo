@@ -421,8 +421,3 @@ fn watch_heat(proposal: Signal<Option<crate::state::AgentEditView>>, heat: Heat)
 fn field_height() -> f32 {
     (window().height.0 - tokens::TITLE_ROW_H - SPACE_5).max(0.0)
 }
-
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod wrap_tests;

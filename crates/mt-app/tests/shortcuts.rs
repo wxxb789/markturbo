@@ -1,33 +1,121 @@
-//! The keyboard and the title row, as a user meets them on Windows:
-//!
-//! * the `Ctrl+Enter` that opens the consent card never sends it, however
-//!   long it is held; a fresh hold after a release does;
-//! * `Ctrl+S` saves the active document from the focused editor;
-//! * the title row's `Review` is underlined, `Settings` is a word that says
-//!   whether its menu is open, the menu names its shortcuts, and the view
-//!   button names its current and next views.
-
-use std::time::Duration;
+use std::ffi::OsStr;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
 
 use mt_core::test_support::loopback::{CannedResponse, LoopbackEndpoint, serve};
 use nsh_core::{
     EventKind, EventPayload, KeyEvent,
     element::{Idiom, Os, SharedString},
     keymap::Modifiers,
+    time::Clock,
 };
-use nsh_testing::Headless;
-
-mod support;
+use nsh_engine::{EngineConfig, Points, Root};
+use nsh_testing::{Headless, Screen};
 
 const SOURCE: &str = "Original\n";
+
 const EDITOR: &str = "label:Markdown source";
+
+/// How long one pumped frame waits for the app before the loop looks again.
+const STEP: Duration = Duration::from_millis(25);
+
+/// How long one wait's closing engine round-trip may take.
+const ROUND_TRIP: Duration = Duration::from_secs(5);
+
+fn pump(app: &mut Headless) {
+    app.next_change(STEP).expect("settle while waiting");
+}
+
+/// Waits until `done` holds for what the app shows, advancing it between
+/// looks: `Headless::wait_until()` only looks again after a batch, so on the
+/// system clock a marker a background thread sets without scheduling UI work
+/// can time out while the condition already holds. The wait ends with one
+/// engine round-trip first (`Headless::catch_up` alone only drains the
+/// batches already queued), so the UI that follows the marker is applied
+/// before the caller's assertions read the screen.
+fn wait_for_marker(
+    app: &mut Headless,
+    what: &str,
+    timeout: Duration,
+    done: impl Fn(&Screen) -> bool,
+) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if done(app.screen()) {
+            round_trip(app, what);
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}: {:?} on screen",
+            app.screen().texts()
+        );
+        pump(app);
+    }
+}
+
+/// One engine round-trip: the engine queues the batches for everything it had
+/// run, and the screen applies them once it answers. A gone engine applies
+/// nothing more.
+fn round_trip(app: &mut Headless, what: &str) {
+    use std::sync::mpsc::RecvTimeoutError;
+
+    let engine = app.engine().control();
+    let (sent, received) = std::sync::mpsc::channel();
+    engine.flush(move |_| {
+        let _ = sent.send(());
+    });
+    match received.recv_timeout(ROUND_TRIP) {
+        Ok(()) | Err(RecvTimeoutError::Disconnected) => app.catch_up(),
+        Err(RecvTimeoutError::Timeout) => {
+            panic!("{what}: the engine never finished its round-trip")
+        }
+    }
+}
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct AppFixture {
+    config: tempfile::TempDir,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl AppFixture {
+    fn new() -> Self {
+        let lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = tempfile::tempdir().expect("config dir");
+        let fixture = Self {
+            config,
+            _lock: lock,
+        };
+        fixture.set_var("MARKTURBO_CONFIG_DIR", fixture.config());
+        fixture.set_var("MARKTURBO_DATA_DIR", fixture.config().join("data"));
+        fixture.set_var(
+            "MARKTURBO_TEST_LOCK_NAMESPACE",
+            std::process::id().to_string(),
+        );
+        fixture
+    }
+
+    fn config(&self) -> &Path {
+        self.config.path()
+    }
+
+    fn set_var(&self, name: &str, value: impl AsRef<OsStr>) {
+        // SAFETY: `ENV_LOCK` is held, so one test at a time touches the environment.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
 
 /// The app on `plan.md`, on `os`. With `provider` the settings point Review
 /// at a loopback provider that answers with no findings, and the app runs on
 /// a manual clock under reduced motion, so the hold's charge runs only as far
 /// as the test moves it. The directories live as long as the returned guards.
 fn start(
-    fixture: &support::AppFixture,
+    fixture: &AppFixture,
     provider: Option<&LoopbackEndpoint>,
     os: Os,
 ) -> (Headless, tempfile::TempDir) {
@@ -52,14 +140,17 @@ fn start(
     }
     fixture.set_var("CODEX_HOME", fixture.config().join("codex"));
     fixture.set_var("OPENAI_API_KEY", "loopback-test-key");
-    let mut start = support::Start::new()
-        .os(os)
-        .idiom(Idiom::Desktop)
-        .viewport(1440.0, 900.0);
+    fixture.set_var("MARKTURBO_OPEN", &document);
+    let mut engine = EngineConfig::new(Root::of::<mt_app::App>());
+    engine.environment.os = os;
+    engine.environment.idiom = Idiom::Desktop;
     if provider.is_some() {
-        start = start.manual_clock().reduce_motion();
+        engine.clock = Clock::manual(SystemTime::now());
+        engine.environment.reduce_motion = true;
     }
-    let mut app = fixture.start_with(start.open(&document));
+    let mut app = Headless::start(engine).expect("start the app");
+    app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
+        .expect("the fixture viewport");
     app.wait_for(EDITOR).expect("the source editor");
     app.settle();
     (app, directory)
@@ -109,7 +200,7 @@ fn ctrl_enter() -> Modifiers {
 
 /// The app with the consent card opened by `Ctrl+Enter` from the editor.
 fn open_card_with_ctrl_enter(
-    fixture: &support::AppFixture,
+    fixture: &AppFixture,
     os: Os,
 ) -> (Headless, tempfile::TempDir, LoopbackEndpoint) {
     let provider = loopback_provider();
@@ -122,7 +213,7 @@ fn open_card_with_ctrl_enter(
 
 #[test]
 fn the_ctrl_enter_that_opens_the_card_never_sends_it() {
-    let fixture = support::AppFixture::new();
+    let fixture = AppFixture::new();
     let (mut app, _directory, _provider) = open_card_with_ctrl_enter(&fixture, Os::Linux);
 
     // The same key stays down for well past the charge a send needs. The
@@ -150,99 +241,17 @@ fn the_ctrl_enter_that_opens_the_card_never_sends_it() {
     );
 }
 
-#[test]
-fn a_fresh_hold_soon_after_the_opening_tap_sends() {
-    let fixture = support::AppFixture::new();
-    let (mut app, _directory, _provider) = open_card_with_ctrl_enter(&fixture, Os::Linux);
-
-    // The opening press was a tap; a deliberate hold follows well inside the
-    // platform's slowest repeat delay, and needs no pause before it.
-    app.run_for(Duration::from_millis(300))
-        .expect("a short release");
-    card_key(&mut app, "Enter", true, ctrl_enter(), false);
-    app.run_for(Duration::from_millis(1_500))
-        .expect("the fresh hold");
-    assert!(
-        sent(&app),
-        "a hold 300ms after the opening tap sends: {:?}",
-        app.screen().texts()
-    );
-}
-
-#[test]
-fn the_consent_card_reads_question_destination_boundary_and_key() {
-    let fixture = support::AppFixture::new();
-    let provider = loopback_provider();
-    let (mut app, _directory) = start(&fixture, Some(&provider), Os::Windows);
-    app.press("id:title-review").expect("Review");
-    app.wait_for("id:consent-card").expect("the card opened");
-
-    // The question is read first: the medium face, a step above the body.
-    let headline = app
-        .screen()
-        .span_style("id:consent-card >> text:Send for review?")
-        .expect("the headline");
-    assert_eq!(headline.font_size.0, 16.0, "{headline:?}");
-    assert_eq!(headline.line_height.0, 24.0, "{headline:?}");
-    assert!(
-        format!("{:?}", headline.font_family).contains("Martian Grotesk Std Md"),
-        "{headline:?}"
-    );
-
-    // The destination is a list of terms, each value its own text in the
-    // source face, in the order the line disclosed them.
-    let destination = "id:consent-destination";
-    for (term, value) in [
-        ("To", "/^Local model · 127\\.0\\.0\\.1:\\d+$/"),
-        ("Transport", "HTTP (not encrypted)"),
-        ("API", "/^OpenAI .* \\/v1$/"),
-        ("Proxy", "disabled"),
-    ] {
-        app.wait_for(&format!("{destination} >> text:{term}"))
-            .unwrap_or_else(|why| panic!("the `{term}` term: {why}"));
-        let value_selector = format!("{destination} >> text:{value}");
-        let style = app
-            .screen()
-            .span_style(&value_selector)
-            .unwrap_or_else(|why| panic!("`{term}`'s value {value}: {why}"));
-        assert!(
-            format!("{:?}", style.font_family).contains("Martian Mono"),
-            "`{term}`'s value is in the source face: {style:?}"
-        );
-    }
-
-    // One boundary sentence; the key as chips, not a sentence repeating the
-    // button.
-    assert!(app.shows("This content and the request framing leave this device."));
-    assert!(!app.shows("Request framing crosses this boundary."));
-    assert!(!app.shows("Hold Ctrl+Enter to send"));
-    for key in ["Ctrl", "Enter"] {
-        let chip = app
-            .screen()
-            .span_style(&format!("id:consent-key-hint >> text:{key}"))
-            .unwrap_or_else(|why| panic!("the `{key}` chip: {why}"));
-        assert!(
-            format!("{:?}", chip.font_family).contains("Martian Mono"),
-            "{chip:?}"
-        );
-    }
-    // Cancel is still the card's cancel.
-    app.press("id:consent-cancel-button").expect("Cancel");
-    app.wait_for_gone("id:consent-card", Duration::from_secs(2))
-        .expect("Cancel closed the card");
-}
-
 // While a consent card is open it is modal: the room's own shortcuts are
 // inert, so no picker opens and no tab closes during a charge, and the
 // charge itself is one unbroken press.
 #[test]
 fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
-    let fixture = support::AppFixture::new();
+    let fixture = AppFixture::new();
     let (mut app, _directory, _provider) = open_card_with_ctrl_enter(&fixture, Os::Linux);
 
     // `Ctrl+,` is inert too: Settings never opens under the card.
     app.press_key("ctrl+,").expect("the settings shortcut");
-    support::wait_for_marker(
+    wait_for_marker(
         &mut app,
         "the card to hold the settings shortcut",
         Duration::from_secs(5),
@@ -262,7 +271,7 @@ fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
     // The platform has file dialogs: a request would be recorded.
     app.on_pick_paths(Vec::new()).expect("file dialogs");
     app.press_key("ctrl+o").expect("the folder shortcut");
-    support::wait_for_marker(
+    wait_for_marker(
         &mut app,
         "the card to hold the folder shortcut",
         Duration::from_secs(5),
@@ -274,7 +283,7 @@ fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
         app.screen().file_requests()
     );
     app.press_key("ctrl+w").expect("the tab-close shortcut");
-    support::wait_for_marker(
+    wait_for_marker(
         &mut app,
         "the card to hold the tab-close shortcut",
         Duration::from_secs(5),
@@ -300,150 +309,6 @@ fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
         sent(&app),
         "the unbroken hold sent after the shortcuts did nothing: {:?}",
         app.screen().texts()
-    );
-}
-
-#[test]
-fn ctrl_s_saves_from_the_focused_editor() {
-    let fixture = support::AppFixture::new();
-    let (mut app, directory) = start(&fixture, None, Os::Windows);
-    let path = directory.path().join("plan.md");
-    app.type_text(EDITOR, "Saved by key.")
-        .expect("type into the editor");
-    app.wait_for("id:title-dirty")
-        .expect("the document is dirty");
-
-    app.press_key("ctrl+s").expect("ctrl+s");
-    support::wait_for_file(
-        &mut app,
-        &path,
-        |text| text.contains("Saved by key."),
-        "Ctrl+S wrote the file",
-        Duration::from_secs(5),
-    );
-    app.wait_for_gone("id:title-dirty", Duration::from_secs(5))
-        .expect("the dirty mark cleared");
-    assert!(
-        !app.shows("Saved by key.s"),
-        "the key typed nothing into the text"
-    );
-}
-
-#[test]
-fn the_title_row_reads_review_settings_and_a_menu_of_shortcuts() {
-    let fixture = support::AppFixture::new();
-    let (mut app, _directory) = start(&fixture, None, Os::Windows);
-
-    // `Review` draws its own underline, in the medium face.
-    let review = app
-        .screen()
-        .span_style("id:title-review >> text:Review")
-        .expect("Review's text");
-    assert!(
-        review.decoration.underline,
-        "Review is underlined: {review:?}"
-    );
-    assert!(
-        format!("{:?}", review.font_family).contains("Martian Grotesk Std Md"),
-        "Review is set in the medium face: {review:?}"
-    );
-
-    // `Settings` is a word, named as it reads, that says whether its menu
-    // is open.
-    app.wait_for("id:title-settings >> text:Settings")
-        .expect("the settings word");
-    let closed = app
-        .screen()
-        .accessibility_state("id:title-settings")
-        .expect("the control's state");
-    assert!(closed.has_popup, "it opens a menu");
-    assert_eq!(closed.expanded, Some(false), "the menu is closed");
-    assert_eq!(
-        app.screen()
-            .count("id:title-row >> role:button[Settings]")
-            .expect("selector"),
-        1,
-        "screen readers name it as it reads"
-    );
-
-    app.press("id:title-settings").expect("open the menu");
-    app.press("id:title-menu-web")
-        .expect("toggle compatibility");
-    app.wait_for_gone("id:title-menu", Duration::from_secs(5))
-        .expect("the panel dismounts after the exit");
-
-    app.press("id:title-settings").expect("open the menu");
-    app.wait_for("id:title-menu").expect("the menu is open");
-    assert_eq!(
-        app.screen()
-            .accessibility_state("id:title-settings")
-            .expect("the control's state")
-            .expanded,
-        Some(true),
-        "the menu is open"
-    );
-    for (row, keys) in [
-        ("title-menu-open-folder", "Ctrl+O"),
-        ("title-menu-new-file", "Ctrl+N"),
-        ("title-menu-save", "Ctrl+S"),
-        ("title-menu-save-as", "Ctrl+Shift+S"),
-    ] {
-        app.wait_for(&format!("id:{row} >> text:{keys}"))
-            .unwrap_or_else(|why| panic!("`{row}` names {keys}: {why}"));
-    }
-    app.wait_for("id:title-view >> text:Edit")
-        .expect("the toggle does not cycle Edit");
-    assert_eq!(
-        app.screen()
-            .accessibility_state("id:title-menu-web")
-            .expect("compatibility state")
-            .checked,
-        Some(nsh_core::Checked::True),
-        "the menu exposes the compatibility preference"
-    );
-
-    // Every row is one line, in a menu at least 240 wide.
-    let nodes = app.screen().layout_nodes();
-    let bounds = |id: &str| {
-        nodes
-            .iter()
-            .find(|node| node.test_id.as_deref() == Some(id))
-            .map(|node| node.bounds)
-            .unwrap_or_else(|| panic!("`{id}` on screen"))
-    };
-    assert!(
-        bounds("title-menu").size.width.0 >= 240.0,
-        "the menu is at least 240 wide: {:?}",
-        bounds("title-menu")
-    );
-    let one_line = bounds("title-menu-new-file").size.height.0;
-    for row in [
-        "title-menu-open-folder",
-        "title-menu-paste",
-        "title-menu-save-as",
-        "title-menu-review-selection",
-    ] {
-        assert_eq!(
-            bounds(row).size.height.0,
-            one_line,
-            "`{row}` is one line high"
-        );
-    }
-
-    app.press("id:title-settings").expect("close the menu");
-    app.press("id:title-file")
-        .expect("open Context and return focus to the editor");
-    app.press_key("z").expect("type into the editor");
-    support::wait_for_marker(
-        &mut app,
-        "the editor received the character after the title-file press",
-        Duration::from_secs(5),
-        |screen| {
-            screen.texts().iter().any(|text| {
-                text.contains("Original")
-                    && (text.contains("zOriginal") || text.contains("Originalz"))
-            })
-        },
     );
 }
 

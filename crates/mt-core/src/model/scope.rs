@@ -125,17 +125,6 @@ impl OutboundScope {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(super) fn push_unbound_skill_context_source_for_test(&mut self, source: String) {
-        if let OutboundScopeDetails::AgentSkillPackage {
-            effective_context_sources,
-            ..
-        } = &mut self.details
-        {
-            effective_context_sources.push(source);
-        }
-    }
-
     pub const fn kind(&self) -> OutboundScopeKind {
         match self.details {
             OutboundScopeDetails::Selection { .. } => OutboundScopeKind::Selection,

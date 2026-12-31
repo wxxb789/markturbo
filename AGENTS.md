@@ -51,26 +51,23 @@ Use `uv run --locked --project .harness .harness/mt.py check <tier>`:
 
 | Tier | Use |
 | --- | --- |
-| `fast` | Docs/tooling: whitespace, formatting and non-desktop Python tests |
+| `fast` | Docs/tooling: whitespace, hygiene, formatting and the few Python tests |
 | `doc` | Headless core changes: fast and optimized mt-core tests |
-| `ci` | Settled Rust changes: fast, optimized Clippy and nextest suites |
-| `native` | Native acceptance harness code only: parallel harness unit tests; not acceptance |
+| `ci` | Settled Rust changes: fast, optimized Clippy and workspace tests |
+| `native` | Native acceptance harness code only: whitespace check; not acceptance |
 | `full` | Release artifacts: production-profile checks, build and privacy scan |
 
 The harness contract is [`.harness/README.md`](.harness/README.md); the command
 reference is [`docs/harness.md`](docs/harness.md).
 
-For UI interactions, reuse `nsh_testing::Headless` with stable `.test_id(..)`
-ids (select `"id:…"`, accessible labels `"label:…"`) before adding native
-automation; see `docs/development.md` for a runnable example. The overlay layer
-is `PointerEvents::BoxNone`, so headless presses reach controls under it. Only
-an open scrim or card (consent, notices guard) takes presses. A field-only probe
-is optional isolation, not a hit-testing workaround. During iteration, filter the
-affected Rust test or Python test module; see `docs/development.md`. Fast does
-not test Rust; doc does not compile mt-app. Large-document timing probes are
-opt-in and excluded from `ci`; see `docs/verification.md`. CI on the final
-proposed revision can supply the workspace gate. Do not repeat a successful gate
-locally merely to open a PR, require a clean worktree while iterating, or run
+Unit tests are intentionally minimal: a handful of safety gates (consent,
+credentials, recovery) and opt-in measurement probes. New tests must be few and
+broad, and assert behaviour rather than scan source text. During iteration,
+filter the affected Rust test; see `docs/development.md`. Fast does not test
+Rust; doc does not compile mt-app. Large-document timing probes are opt-in and
+excluded from `ci`; see `docs/verification.md`. CI on the final proposed
+revision can supply the workspace gate. Do not repeat a successful gate locally
+merely to open a PR, require a clean worktree while iterating, or run
 full/native suites for every small task. Re-run after relevant
 code/configuration/dependency changes or an unresolved failure, not arbitrarily.
 

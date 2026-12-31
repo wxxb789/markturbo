@@ -79,11 +79,6 @@ impl SkillOrigin {
         &self.entrypoint_stamp
     }
 
-    #[cfg(test)]
-    pub(super) fn root_identity(&self) -> SkillObjectIdentity {
-        self.root_identity
-    }
-
     pub(crate) fn matches_source_path(&self, path: &Path) -> bool {
         absolute_lexical_path(path).is_ok_and(|path| {
             crate::workspace::long_path(&path)
@@ -215,8 +210,6 @@ pub(super) fn try_load_skill_source(
     let object_id = file_object_id(&entrypoint).ok()?;
     let mut bytes = Vec::with_capacity(usize::try_from(before.len()).unwrap_or(0));
     entrypoint.read_to_end(&mut bytes).ok()?;
-    #[cfg(test)]
-    crate::test_faults::fire(&crate::test_faults::READ_RACE, ());
     let after = entrypoint.metadata().ok()?;
     if !crate::fs_primitives::opened_metadata_is_regular_file(&after)
         || before.len() != bytes.len() as u64
@@ -237,8 +230,6 @@ pub(super) fn try_load_skill_source(
     if Sha256::digest(&again).as_slice() != stamp.digest.as_slice() {
         return None;
     }
-    #[cfg(test)]
-    crate::test_faults::fire(&crate::test_faults::READ_REREAD, ());
 
     // Prove the directory entry still names the file read through this root,
     // after the last content read: a replacement during the second read would

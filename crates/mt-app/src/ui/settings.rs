@@ -4,8 +4,7 @@
 //! mounted beneath it). Nothing here emits light.
 //!
 //! Contract: [`is_open`] reports whether Settings owns the room; [`page`]
-//! renders it; `cjk_font_section` is re-exported under `#[cfg(test)]` for
-//! companion-font tests.
+//! renders it.
 //! Stable `test_id`s: `api-key`, `usage-counters`, `usage-summary`,
 //! `usage-retention`, `usage-details`.
 //!
@@ -31,9 +30,6 @@ use crate::{
 mod copy;
 mod endpoint;
 mod preferences;
-
-#[cfg(test)]
-pub(crate) use preferences::cjk_font_section;
 
 /// Field box height: text line, hairline rule, and clearance.
 const FIELD_BOX_H: f32 = SPACE_5 / 2.0;
@@ -276,6 +272,3 @@ fn choice_row<T: Copy + PartialEq + 'static>(
     }
     row
 }
-
-#[cfg(test)]
-mod tests;

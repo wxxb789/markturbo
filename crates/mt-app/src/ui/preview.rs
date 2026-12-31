@@ -10,17 +10,10 @@
 //!
 //! The preview body uses [`tokens::FONT_UI`], which leads with the Regular
 //! instance's legacy family so DirectWrite finds the registered face.
-//! The Windows editor probe (`document::tests::fonts::the_editor_draws_the_registered_source_font`)
-//! measured 60 `M`s at 14 px in editor rows, not in the preview's TextView:
-//! 884 for both `FONT_UI` and the registered Regular face, 755 for a missing
-//! family, and 727 for DengXian.
 
 mod preprocess;
 mod schedule;
 mod web_pane;
-
-#[cfg(test)]
-mod tests;
 
 use std::cell::Cell;
 
@@ -266,24 +259,6 @@ pub(super) fn preview_parts() -> TextViewParts {
                 .rounded(px(0.0))
                 .border(px(tokens::HAIRLINE))
         })
-}
-
-/// Hand a finished parse to the preview with `ticket`, as the scheduler does when
-/// it lands: the coalescing tests drive an older generation here to prove a
-/// late answer never overwrites the newer preview.
-#[cfg(test)]
-pub(crate) fn commit_preview_for_test(
-    tab: &Tab,
-    ticket: crate::state::Ticket,
-    source: &str,
-) -> bool {
-    schedule::commit(
-        tab,
-        ticket,
-        &SharedString::from(source.to_owned()),
-        Language::English,
-        String::from("<stale>"),
-    )
 }
 
 pub(super) fn render_diagram(

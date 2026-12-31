@@ -18,7 +18,6 @@ use super::*;
 pub(crate) struct Ticket(u64);
 
 impl Ticket {
-    /// The number behind the ticket, for probes that count requests.
     #[cfg(test)]
     pub(crate) fn value(self) -> u64 {
         self.0
@@ -67,13 +66,6 @@ impl TicketSlot {
     pub(crate) fn supersede(&self) -> Ticket {
         self.begin()
     }
-
-    /// Whether the slot's signal still lives; false once its closed tab's
-    /// owner was disposed.
-    #[cfg(test)]
-    pub(crate) fn is_live(&self) -> bool {
-        self.next.try_get().is_some()
-    }
 }
 
 /// Which model request a waiting consent or an in-flight slot belongs to.
@@ -83,17 +75,6 @@ pub(crate) enum RequestKind {
     Revision,
     Translation,
     AgentEdit,
-}
-
-/// One model request's phase: idle, waiting for consent, or in flight. The
-/// waiting half is the shared [`PendingConsent`]; the in-flight half is the
-/// kind's [`RequestSlot`].
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RequestPhase {
-    Idle,
-    AwaitingConsent,
-    InFlight,
 }
 
 /// One outbound request in flight: its ticket, the owner that decides where
@@ -155,17 +136,6 @@ impl<T: 'static> RequestSlot<T> {
         true
     }
 
-    /// Release the slot whatever ticket holds it, for probes. Production
-    /// paths use [`finish`](Self::finish).
-    #[cfg(test)]
-    pub(crate) fn finish_any(&self) -> bool {
-        let held = self.entry.with_untracked(|entry| entry.is_some());
-        if held {
-            self.entry.set(None);
-        }
-        held
-    }
-
     /// Withdraw whatever is out and refuse its late answer, returning the
     /// transport's cancellation token when it has one.
     pub(crate) fn cancel(&self) -> Option<Arc<AtomicBool>> {
@@ -201,13 +171,6 @@ impl<T: 'static> RequestSlot<T> {
     {
         self.entry
             .with_untracked(|entry| entry.as_ref().map(|entry| entry.owner.clone()))
-    }
-
-    /// The counter's value, for probes that count requests; subscribing the
-    /// caller, so a probe that displays it redraws on the next mint.
-    #[cfg(test)]
-    pub(crate) fn ticket(&self) -> u64 {
-        self.next.get()
     }
 }
 
@@ -566,107 +529,6 @@ impl AppState {
             self.clear_review_wait_notice();
         }
     }
-
-    /// Arm `kind`'s request as in flight for a probe, as a sent request
-    /// would, with no provider. The owner is `tab_id`, as the send path
-    /// records it.
-    #[cfg(test)]
-    pub(crate) fn arm_request_for_test(&self, kind: RequestKind, tab_id: u64) {
-        match kind {
-            RequestKind::Review => {
-                self.review_request_slot().begin(
-                    ReviewOrigin {
-                        tab_id,
-                        snapshot: SourceSnapshot::new(0, 0),
-                    },
-                    None,
-                );
-            }
-            RequestKind::Revision => {
-                self.revision_request_slot()
-                    .begin(tab_id, Some(Arc::new(AtomicBool::new(false))));
-            }
-            RequestKind::Translation => {
-                self.translation_request_slot().begin((), None);
-            }
-            RequestKind::AgentEdit => {
-                self.agent_edit_request.begin(
-                    AgentEditOrigin {
-                        tab_id,
-                        snapshot: SourceSnapshot::new(0, 0),
-                    },
-                    Some(Arc::new(AtomicBool::new(false))),
-                );
-            }
-        }
-    }
-
-    /// Take `kind`'s request out of flight for a probe, as its task would
-    /// when the answer lands.
-    #[cfg(test)]
-    pub(crate) fn finish_request_for_test(&self, kind: RequestKind, tab_id: u64) {
-        match kind {
-            RequestKind::Review => {
-                self.review_request_slot().finish_any();
-                self.review_slot_idle();
-            }
-            RequestKind::Revision => {
-                if self.revision_request_slot().owner() == Some(tab_id) {
-                    self.revision_request_slot().finish_any();
-                }
-            }
-            RequestKind::Translation => {
-                self.translation_request_slot().finish_any();
-            }
-            RequestKind::AgentEdit => {
-                self.agent_edit_request.finish_any();
-            }
-        }
-    }
-
-    /// The phase `kind`'s lifecycle is in, for probes that map the state
-    /// machine: idle, the shared waiting consent, or the kind's in-flight
-    /// slot.
-    #[cfg(test)]
-    pub(crate) fn request_phase_for_test(&self, kind: RequestKind) -> RequestPhase {
-        if self.pending_consent_kind() == Some(kind) {
-            return RequestPhase::AwaitingConsent;
-        }
-        let in_flight = match kind {
-            RequestKind::Review => self.review_request_slot().in_flight(),
-            RequestKind::Revision => self.revision_request_slot().in_flight(),
-            RequestKind::Translation => self.translation_request_slot().in_flight(),
-            RequestKind::AgentEdit => self.agent_edit_request.in_flight(),
-        };
-        if in_flight {
-            RequestPhase::InFlight
-        } else {
-            RequestPhase::Idle
-        }
-    }
-
-    /// The newest ticket minted for `kind`, for probes that count requests.
-    #[cfg(test)]
-    pub(crate) fn request_ticket_for_test(&self, kind: RequestKind) -> u64 {
-        match kind {
-            RequestKind::Review => self.review_request_slot().ticket(),
-            RequestKind::Revision => self.revision_request_slot().ticket(),
-            RequestKind::Translation => self.translation_request_slot().ticket(),
-            RequestKind::AgentEdit => self.agent_edit_request.ticket(),
-        }
-    }
-
-    /// Whether a late answer carrying `ticket` would find its request: a
-    /// probe cancels and then checks that the refusal held.
-    #[cfg(test)]
-    pub(crate) fn request_refused_for_test(&self, kind: RequestKind, ticket: u64) -> bool {
-        match kind {
-            RequestKind::Review => !self.review_request_slot().owns(Ticket(ticket)),
-            RequestKind::Revision => !self.revision_request_slot().owns(Ticket(ticket)),
-            RequestKind::Translation => !self.translation_request_slot().owns(Ticket(ticket)),
-            RequestKind::AgentEdit => !self.agent_edit_request.owns(Ticket(ticket)),
-        }
-    }
 }
 #[cfg(test)]
 impl AppState {
@@ -682,34 +544,5 @@ impl AppState {
             disclosure.into(),
             manifest,
         )));
-    }
-
-    /// Show a consent card for a test with only its disclosure, as a probe
-    /// that never draws the manifest needs.
-    pub(crate) fn show_bare_consent_for_test(
-        &self,
-        kind: RequestKind,
-        disclosure: impl Into<SharedString>,
-    ) {
-        self.pending_consent.set(Some(PendingConsent {
-            kind,
-            disclosure: disclosure.into(),
-            manifest: None,
-            payload: Rc::new(RefCell::new(RequestPayload::Taken)),
-        }));
-    }
-
-    /// Replace the waiting manifest, as the card's scope switch does.
-    pub(crate) fn set_consent_manifest_for_test(&self, manifest: OutboundConsent) {
-        self.pending_consent.update(|slot| {
-            if let Some(pending) = slot {
-                pending.manifest = Some(manifest.clone());
-            }
-        });
-    }
-
-    /// Take the card down.
-    pub(crate) fn clear_consent_for_test(&self) {
-        self.pending_consent.set(None);
     }
 }

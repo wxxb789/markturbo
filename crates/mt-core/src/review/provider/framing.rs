@@ -13,7 +13,7 @@ use sha2::{Digest as _, Sha256};
 use crate::agent_artifacts::context::{
     ContextContent, ContextInput, ContextProfile, ResolutionStatus, SelectedContext, SelectedSource,
 };
-#[cfg(any(test, feature = "model-transport"))]
+#[cfg(feature = "model-transport")]
 use crate::model::AgentSkillProviderRequest;
 use crate::model::{
     AgentSkillContentKind, AgentSkillOmission, AgentSkillRequest, AgentSkillRequestEntry,
@@ -441,7 +441,7 @@ pub(super) fn skill_frame(entry: &AgentSkillRequestEntry) -> Result<SkillFrame<'
     Ok(frame)
 }
 
-#[cfg(any(test, feature = "model-transport"))]
+#[cfg(feature = "model-transport")]
 #[derive(Serialize)]
 struct AgentSkillReviewPayload<'a> {
     canonical_source_bytes: usize,
@@ -460,7 +460,7 @@ struct AgentSkillReviewPayload<'a> {
     selection_source_range: Option<SelectionRangePayload>,
 }
 
-#[cfg(any(test, feature = "model-transport"))]
+#[cfg(feature = "model-transport")]
 pub(super) fn build_agent_skill_user_payload(
     request: &doc_review::ReviewRequest,
     provider_request: AgentSkillProviderRequest<'_>,

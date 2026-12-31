@@ -170,17 +170,6 @@ pub(crate) fn ticker_step() -> Signal<TickerStep> {
     global::<TickerStep>()
 }
 
-/// How many stepped-clock repaints have run. A test observes the clock's
-/// liveness through this: a frozen clock draws no difference on a static
-/// screen, while the steps are what the clock is.
-#[cfg(any(test, feature = "test-vault"))]
-static TICK_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-#[cfg(any(test, feature = "test-vault"))]
-pub(crate) fn tick_count() -> u64 {
-    TICK_COUNT.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 /// Register the visible result from an effect; never write emission state during render.
 pub fn observe(view: Option<&ReviewView>, tab: Option<&Tab>) {
     watch_appearance();
@@ -500,8 +489,6 @@ fn ensure_ticker() {
 /// One step of the clock: repaints the decorations, then either waits for
 /// the next step or stops.
 fn tick() {
-    #[cfg(any(test, feature = "test-vault"))]
-    TICK_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let signal = emission();
     let e = signal.get_untracked();
     if e.view.is_none() {
@@ -541,6 +528,3 @@ fn moving(e: &Emission, now: f32) -> bool {
 fn painting_end(e: &Emission, now: f32) -> bool {
     now >= e.motion_until_ms && e.now_ms < e.motion_until_ms
 }
-
-#[cfg(test)]
-mod tests;

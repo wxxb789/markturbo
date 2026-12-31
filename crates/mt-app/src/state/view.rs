@@ -236,9 +236,6 @@ impl AppState {
             if remember {
                 self.chosen_pane.set(pane);
                 self.chosen_web.set(web);
-                // The lib-test binary shares one settings dir; a pane choice must
-                // not follow the next test's state into a different pane.
-                #[cfg(not(test))]
                 self.remember_document_pane(pane);
             }
         }

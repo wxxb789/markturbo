@@ -344,7 +344,7 @@ pub fn card(state: AppState, language: Language) -> impl IntoElement {
             move || {
                 ring.land(RingStop::Card);
                 #[cfg(test)]
-                tests::record_focus(tests::FocusStop::Card);
+                tests::record_card_focus();
             }
         })
         .capture_keys(key_capture())

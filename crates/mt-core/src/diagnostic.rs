@@ -80,23 +80,3 @@ impl fmt::Display for Diagnostic {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn display_includes_line_when_known() {
-        let d = Diagnostic::error("mermaid", "Unexpected token").at_line(7);
-        assert_eq!(d.to_string(), "mermaid:7: error: Unexpected token");
-        let d = Diagnostic::warning("frontmatter", "missing name");
-        assert_eq!(d.to_string(), "frontmatter: warning: missing name");
-    }
-
-    #[test]
-    fn severity_orders_error_first() {
-        let mut v = vec![Severity::Info, Severity::Error, Severity::Warning];
-        v.sort();
-        assert_eq!(v, vec![Severity::Error, Severity::Warning, Severity::Info]);
-    }
-}

@@ -300,6 +300,3 @@ fn surface_pointer(open: bool) -> PointerEvents {
         PointerEvents::None
     }
 }
-
-#[cfg(test)]
-mod tests;

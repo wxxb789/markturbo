@@ -2,5 +2,4 @@
 //! consumers. Nothing here is compiled into a normal library build.
 
 pub mod credentials;
-pub mod fixtures;
 pub mod loopback;
