@@ -327,7 +327,7 @@ mt-core (headless, no UI framework)
          │
 mt-app (nsh desktop shell)
     app + state + web + i18n + assets + app_paths + logging
-    ui/  shell, titlebar, rail, artifacts, reading, welcome, document, preview,
+    ui/  shell, rail, artifacts, reading, welcome, document, preview,
          review, glow, revision, consent, context, notices, settings,
          tokens, fonts, prims, motion
 ```
