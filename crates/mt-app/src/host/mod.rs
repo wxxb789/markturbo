@@ -121,7 +121,9 @@ pub fn Shell() -> impl IntoElement {
 
 #[derive(Clone, PartialEq, Props)]
 pub struct FocusAnchorProps {
+    /// `guard`, `compare` or `palette`.
     pub name: Prop<SharedString>,
+    /// What the anchor wraps.
     pub children: Prop<Children>,
 }
 
