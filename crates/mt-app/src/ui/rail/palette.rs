@@ -349,6 +349,7 @@ fn palette_input(state: AppState, language: Language, palette: Palette) -> impl 
                 .element_ref(&reference)
                 .label(SharedString::from(s(S::FindFile, language)))
                 .value(move || palette.text(&value_state))
+                .auto_correct(false)
                 .placeholder(move || s(S::FindFile, language).to_owned())
                 .font_family(FONT_INPUT)
                 .text_size(px(TYPE_UI))

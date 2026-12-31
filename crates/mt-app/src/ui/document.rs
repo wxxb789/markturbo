@@ -17,7 +17,7 @@ mod style;
 
 use std::cell::Cell;
 
-use nsh_base::editor::{Editor, EditorApi, EditorEvent, EditorScrollBeyond, editor};
+use nsh_base::editor::{Editor, EditorApi, EditorChange, EditorEvent, EditorScrollBeyond, editor};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -203,7 +203,8 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
                                 focuses.update(|count| *count += 1);
                             }
                         })
-                        .on_change(move |value: &SharedString| {
+                        .on_change(move |change: &EditorChange| {
+                            let value = &change.value;
                             // nsh reports the bound value once on mount.
                             let before = edit_tab.text.get_untracked();
                             if before.as_str() == value.as_str() {

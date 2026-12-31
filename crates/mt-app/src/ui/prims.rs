@@ -188,6 +188,7 @@ pub fn text_field(
                 .test_id(test_id)
                 .label(SharedString::from(label))
                 .value(value)
+                .auto_correct(false)
                 .placeholder(placeholder)
                 .font_family(FONT_INPUT)
                 .text_size(px(TYPE_UI))

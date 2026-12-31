@@ -715,8 +715,8 @@ impl AppState {
 
     async fn save_as_tab(&self, tab: Tab) -> SaveAsOutcome {
         let language = self.settings.get().language;
-        let picked = self.pick_with_focus(pick_save_path(
-            SaveDialog::new()
+        let picked = self.pick_with_focus(
+            file_dialog()
                 .title(crate::i18n::t(
                     self.settings.get().language,
                     crate::i18n::Key::SaveAsPicker,
@@ -725,8 +725,9 @@ impl AppState {
                 .filter(nsh_core::file_dialog::FileFilter::new(
                     "Markdown",
                     ["md", "markdown"],
-                )),
-        ));
+                ))
+                .save_file(),
+        );
         match picked.await {
             Ok(Some(path)) => {
                 let path = mt_core::workspace::long_path(&path);

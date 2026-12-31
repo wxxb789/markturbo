@@ -361,6 +361,7 @@ fn answer_field(
                 .label(label)
                 .element_ref(&reference)
                 .value(answer)
+                .auto_correct(false)
                 .on_change(move |text: &str| answer.set(text.to_owned()))
                 .on_submit(move |_: &str| submit())
                 .placeholder(s(S::TypeYourAnswer, language))
