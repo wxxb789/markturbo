@@ -14,7 +14,7 @@ import unittest
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
-from . import privacy
+from . import privacy, ui_bundle
 
 
 HARNESS = Path(os.path.realpath(__file__)).parents[1]
@@ -488,9 +488,14 @@ def native(*, base: str | None = None, head: str | None = None) -> None:
 def build_release_binary() -> Path:
     """Use Cargo's artifact path, including custom target directories/triples."""
 
+    try:
+        ui_bundle.build()
+    except ui_bundle.UiBundleError as error:
+        raise CheckFailure(str(error)) from None
     output = run(
         cargo(
             "build", "--release", "--locked", "-p", "mt-app", "--bin", "markturbo",
+            "--features", "embedded-ui",
             "--message-format=json-render-diagnostics",
         ),
         capture_stdout=True,

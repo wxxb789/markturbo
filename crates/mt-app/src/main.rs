@@ -4,7 +4,6 @@
 
 #[cfg(any(target_os = "windows", test))]
 use mt_app::host::{WEBVIEW2_ARGUMENTS_ENV, WEBVIEW2_NETWORK_BLOCK_ARGUMENTS};
-use nsh_core::access::Capabilities;
 #[cfg(target_os = "linux")]
 use nsh_platform_linux as platform;
 #[cfg(target_os = "macos")]
@@ -40,20 +39,8 @@ fn run_app() -> impl std::process::Termination {
     }
     mt_app::logging::init();
     mt_app::state::use_platform_credential_store();
-    let tokens = mt_app::ui::tokens::theme();
-    // The faces travel with the root, so the first frame is already measured
-    // with them (the app registers them again at startup for hosts that build
-    // the root themselves; nsh ignores a font it has seen).
-    let mut root = mt_app::launch::root()
-        .tokens(tokens)
-        .capabilities(app_capabilities());
-    for face in mt_app::ui::fonts::faces() {
-        root = root.font(face);
-    }
-    // Startup tokens travel with the root; reactive set_tokens requires the
-    // engine runtime, which run_app has not started yet.
     platform::run_app(
-        platform::AppSource::Rust(root),
+        app_source(),
         platform::AppOptions {
             title: "MarkTurbo".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -68,9 +55,51 @@ fn run_app() -> impl std::process::Termination {
             single_instance: mt_app::launch::single_instance(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             file_types: mt_app::launch::file_types(),
+            // The app's own code, not an embedded guest: no node, memory or
+            // time quota, as the Rust root has none.
+            limits: platform::Limits::standalone(),
             ..Default::default()
         },
     )
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "embedded-ui"
+))]
+fn app_source() -> platform::AppSource {
+    platform::set_ui_sets(vec![nsh_base::registry(), mt_app::registry()]);
+    let bytecode = include_bytes!(concat!(env!("OUT_DIR"), "/bundle.nshc"));
+    // SAFETY: compiled into this executable from the output of the nsh CLI
+    // whose version matches the runtime crates (`mt.py ui-bundle`).
+    let bundle = unsafe { platform::Bundle::bytecode(bytecode.to_vec()) };
+    platform::AppSource::Bundle(
+        bundle
+            .with_policy(nsh_engine::Policy {
+                declared: Some(mt_app::launch::capabilities()),
+                ..Default::default()
+            })
+            .with_url_schemes([nsh_core::file_type::FILE_SCHEME]),
+    )
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    not(feature = "embedded-ui")
+))]
+fn app_source() -> platform::AppSource {
+    // Startup tokens travel with the root; reactive set_tokens requires the
+    // engine runtime, which run_app has not started yet.
+    let mut root = mt_app::launch::root()
+        .tokens(mt_app::ui::tokens::theme())
+        .capabilities(mt_app::launch::capabilities());
+    // The faces travel with the root, so the first frame is already measured
+    // with them (the app registers them again at startup for hosts that build
+    // the root themselves; nsh ignores a font it has seen).
+    for face in mt_app::ui::fonts::faces() {
+        root = root.font(face);
+    }
+    platform::AppSource::Rust(root)
 }
 
 #[cfg(target_os = "windows")]
@@ -89,18 +118,10 @@ fn with_webview_network_block<T>(
     start_app()
 }
 
-fn app_capabilities() -> Capabilities {
-    let mut capabilities = Capabilities::all();
-    capabilities.webview = Some(Vec::new());
-    let mut open_url = nsh_core::access::OpenUrlGrant::default();
-    open_url.schemes = ["http", "https", "mailto"].map(str::to_owned).to_vec();
-    capabilities.open_url = Some(open_url);
-    capabilities
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{app_capabilities, with_webview_network_block};
+    use super::with_webview_network_block;
+    use mt_app::launch::capabilities;
     use nsh_core::access::Access;
     use std::cell::RefCell;
 
@@ -124,7 +145,7 @@ mod tests {
     #[test]
     fn engine_webview_capability_allows_inline_documents_but_no_external_hosts() {
         let access = Access {
-            declared: app_capabilities(),
+            declared: capabilities(),
             granted: None,
         };
         assert!(access.allows_webviews());

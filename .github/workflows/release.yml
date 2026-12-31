@@ -152,6 +152,9 @@ jobs:
           $selfSigned = "$env:SELF_SIGNED_INPUT" -eq "true"
           "MARKTURBO_SELF_SIGNED=$($selfSigned.ToString().ToLower())" >> $env:GITHUB_ENV
 
+      - name: Install pinned nsh CLI
+        run: uv run --locked --project .harness python .harness/lib/install_nsh.py
+
       - name: Package the Windows installer
         run: |
           $arguments = @("release", "package", "--out", "release")

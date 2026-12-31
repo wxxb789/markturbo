@@ -15,7 +15,8 @@ names Windows 11 x64 as the only first public-quality platform.
 | WebAssembly | No | - | - | - | Out of scope |
 
 Windows 11 x64 is the only platform with a public release contract. The app is
-built by `cargo build --release --locked -p mt-app --bin markturbo`; that
+built by `mt.py ui-bundle` and
+`cargo build --release --locked -p mt-app --bin markturbo --features embedded-ui`; that
 executable is the distributable, and the release workflow packages the
 per-user Windows installer, checksum sidecar and `release.json` described under
 [Windows CD artifact](#windows-cd-artifact). Other platforms remain useful for

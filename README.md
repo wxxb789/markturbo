@@ -258,7 +258,8 @@ nsh tokens and registers the embedded Martian fonts on the root. A path argument
 opens that folder, or opens a file with its parent folder.
 
 Release builds ship this same binary: `.harness/mt.py release package` runs
-`cargo build --release --locked -p mt-app --bin markturbo`, embeds the icon and
+`cargo build --release --locked -p mt-app --bin markturbo --features embedded-ui`
+after building the TSX root with `mt.py ui-bundle`, embeds the icon and
 wraps it in the Windows installer. `nsh package` is not used for releases: its
 generated runner is a separate Cargo workspace that bypasses the root lock,
 `[patch]` and release profile. See [docs/platforms.md](docs/platforms.md) for

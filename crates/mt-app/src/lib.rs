@@ -39,6 +39,13 @@ pub use app::App;
 /// The crate's UI set: what a TSX entry imports from `app/native`.
 #[nsh_core::prelude::native_module("app/native")]
 fn native(registry: &mut nsh_core::prelude::Registry) {
+    // A bundle root carries no fonts: registering them as the engine takes
+    // the set has the first frame measured with them.
+    registry.setup(|| {
+        for face in ui::fonts::faces() {
+            drop(nsh_core::element::register_font(face));
+        }
+    });
     host::register(registry);
     bridge::register(registry);
 }

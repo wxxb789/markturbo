@@ -372,7 +372,7 @@ class CheckIntegrationTests(unittest.TestCase):
                 self.assertEqual(
                     command,
                     ("cargo", "build", "--release", "--locked", "-p", "mt-app", "--bin", "markturbo",
-                     "--message-format=json-render-diagnostics"),
+                     "--features", "embedded-ui", "--message-format=json-render-diagnostics"),
                 )
                 binary.parent.mkdir(parents=True)
                 binary.write_bytes(b"release binary")
@@ -403,6 +403,7 @@ class CheckIntegrationTests(unittest.TestCase):
                 mock.patch.object(checks, "run_tooling_suite"),
                 mock.patch.object(checks, "format_check"),
                 mock.patch.object(checks, "rust_checks") as rust_checks,
+                mock.patch.object(checks.ui_bundle, "build", side_effect=lambda: events.append("bundle")),
                 mock.patch.object(checks, "cargo", side_effect=lambda *args: ("cargo", *args)),
                 mock.patch.object(checks, "run", side_effect=run),
                 mock.patch.object(checks.privacy, "scan", side_effect=scan),
@@ -410,7 +411,7 @@ class CheckIntegrationTests(unittest.TestCase):
                 checks.full()
 
         rust_checks.assert_called_once_with("release")
-        self.assertEqual(events, ["build", "scan"])
+        self.assertEqual(events, ["bundle", "build", "scan"])
 
     def test_full_reports_privacy_failures_as_check_failures(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -439,6 +440,7 @@ class CheckIntegrationTests(unittest.TestCase):
                 mock.patch.object(checks, "run_tooling_suite"),
                 mock.patch.object(checks, "format_check"),
                 mock.patch.object(checks, "rust_checks"),
+                mock.patch.object(checks.ui_bundle, "build"),
                 mock.patch.object(checks, "cargo", side_effect=lambda *args: ("cargo", *args)),
                 mock.patch.object(checks, "run", side_effect=run),
                 mock.patch.object(

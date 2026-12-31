@@ -18,7 +18,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use nsh_core::{file_type::FileType, prelude::*, single_instance::SecondInstance};
+use nsh_core::{
+    access::Capabilities, file_type::FileType, prelude::*, single_instance::SecondInstance,
+};
 
 use crate::state::AppState;
 
@@ -49,6 +51,17 @@ pub fn single_instance() -> bool {
         .get("singleInstance")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
+}
+
+/// What the app may reach, under either root: web views with no host, and the
+/// link schemes the system browser is handed.
+pub fn capabilities() -> Capabilities {
+    let mut capabilities = Capabilities::all();
+    capabilities.webview = Some(Vec::new());
+    let mut open_url = nsh_core::access::OpenUrlGrant::default();
+    open_url.schemes = ["http", "https", "mailto"].map(str::to_owned).to_vec();
+    capabilities.open_url = Some(open_url);
+    capabilities
 }
 
 /// The app's root for a native host, before the host's own tokens and

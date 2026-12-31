@@ -18,6 +18,7 @@ UTILITY_COMMANDS = {
     "capacity": "markturbo_tools.recovery_capacity",
     "evaluation": "markturbo_tools.evaluation",
     "release": "markturbo_tools.release",
+    "ui-bundle": "markturbo_tools.ui_bundle",
     "revision-evaluation": "markturbo_tools.revision_evaluation",
     "visual": "markturbo_tools.native.visual",
     "arch-metrics": "markturbo_tools.arch_metrics",

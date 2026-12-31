@@ -35,8 +35,9 @@ explicit.
 | `arch-metrics` | prints the Goal 23 size and coupling measures as one JSON document |
 
 `release` owns the Windows installer contract. `versions` requires Cargo,
-`crates/mt-app/nsh.json` and the release tag to agree; `package` builds
-`cargo build --release --locked -p mt-app --bin markturbo`, embeds the
+`crates/mt-app/nsh.json` and the release tag to agree; `package` builds the
+TSX bundle (`mt.py ui-bundle`, which needs the pinned `nsh` CLI on `PATH`) and
+`cargo build --release --locked -p mt-app --bin markturbo --features embedded-ui`, embeds the
 application icon (resource 1), verifies embedded fonts and sample entries,
 stages the license and third-party notices, and compiles
 `installer/markturbo.iss` with Inno Setup; `verify` rechecks the checksum,
@@ -54,7 +55,8 @@ desktop, `pywinauto`, and a current release `markturbo.exe`, the binary
 staged copy, so the installed file hashes differently). Build it first:
 
 ```sh
-cargo build --release --locked -p mt-app --bin markturbo
+uv run --locked --project .harness .harness/mt.py ui-bundle
+cargo build --release --locked -p mt-app --bin markturbo --features embedded-ui
 sha256sum target/release/markturbo.exe
 ```
 

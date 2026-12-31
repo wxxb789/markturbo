@@ -136,7 +136,8 @@ The probe does nothing unless both variables are set when the app starts:
 | `MT_FRAME_PROBE_OUT` | the report's path (parent directories are made) |
 
 ```sh
-cargo build --release --locked -p mt-app --bin markturbo
+uv run --locked --project .harness .harness/mt.py ui-bundle
+cargo build --release --locked -p mt-app --bin markturbo --features embedded-ui
 uv run --locked --project .harness .harness/mt.py probe frame
 ```
 

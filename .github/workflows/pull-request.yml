@@ -391,6 +391,21 @@ jobs:
       - name: Test
         run: cargo nextest run --locked --cargo-profile ci --workspace --no-tests=pass
 
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            .harness/pyproject.toml
+            .harness/uv.lock
+
+      - name: Install pinned nsh CLI
+        run: uv run --locked --project .harness python .harness/lib/install_nsh.py
+
+      - name: Build the TSX root into the executable
+        run: |
+          uv run --locked --project .harness .harness/mt.py ui-bundle
+          cargo build --locked --profile ci -p mt-app --bin markturbo --features embedded-ui
+
       - name: Test Credential Manager in the disposable runner
         env:
           MT_DISPOSABLE_CRED_ENV: '1'

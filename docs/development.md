@@ -156,7 +156,8 @@ uv run --locked --project .harness .harness/mt.py release verify --manifest dist
 
 `release versions` requires `Cargo.toml`, `crates/mt-app/nsh.json` and the
 release tag to name one version. `release package` runs
-`cargo build --release --locked -p mt-app --bin markturbo`, so the shipped
+`mt.py ui-bundle` and then
+`cargo build --release --locked -p mt-app --bin markturbo --features embedded-ui`, so the shipped
 executable uses the root `Cargo.lock`, the vendored `ratex-parser` patch and
 the root release profile; it does not use `nsh package`, whose generated runner
 is a separate Cargo workspace that bypasses all three. It stages the binary as
