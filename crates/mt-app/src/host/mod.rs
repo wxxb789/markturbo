@@ -96,12 +96,12 @@ fn start() -> AppState {
 }
 
 /// Draws nothing: binds the window around it to the state, so a close press
-/// reaches `AppState::request_quit` instead of closing the window by itself.
+/// reaches `AppState::request_quit`. The window declares `closeOnPress: false`
+/// itself, so that it holds from the first frame.
 #[component]
 pub fn Host() -> impl IntoElement {
     let state = state();
     let window = current_window();
-    window.set(main_window_attributes());
     let close_state = state.clone();
     window.on_close_press(move |_| close_state.request_quit());
     state.main_window.borrow_mut().replace(window);
