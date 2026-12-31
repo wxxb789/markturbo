@@ -12,7 +12,11 @@
 //! contents.
 
 use mt_core::settings::Language;
-use nsh_core::{Points, prelude::*};
+use nsh_core::{
+    Points,
+    element::{IntoChild, Owner, create_root},
+    prelude::*,
+};
 
 use crate::{
     state::{AppState, FieldSurface, View as DocumentView},
@@ -26,54 +30,7 @@ mod overlay;
 mod stage;
 
 pub(crate) use overlay::banner_slot;
-pub(super) use overlay::overlay_layer;
-
-/// The window at `layout`: the probe's shell, laid out at one breakpoint.
-pub fn shell(state: AppState, language: Language, layout: Layout) -> impl IntoElement {
-    let status = notices::StatusPresence::new(state.clone());
-    shell_for(
-        state,
-        computed(move || language),
-        computed(move || layout),
-        status,
-    )
-}
-
-/// The app's window: the layout follows the shell's measured client width.
-///
-/// The breakpoint is a value the mounted shell reads ([`Layout::of`] of
-/// [`client_width_now`]), never a key it is rebuilt by: the source editor sits
-/// outside every breakpoint-keyed row, so caret, selection, scroll offset and
-/// undo history survive crossing 1040 or 1280.
-fn shell_live(
-    state: AppState,
-    language: Memo<Language>,
-    status: notices::StatusPresence,
-) -> impl IntoElement {
-    shell_for(
-        state,
-        language,
-        computed(move || Layout::of(client_width_now())),
-        status,
-    )
-}
-
-/// The app's window root, mounted once.
-///
-/// Copy-bearing surfaces are [`copy_region`]s bound to `settings.language`, so
-/// a language switch replaces only the copy that reads it. The rail re-keys on
-/// the language; the stage and the mounted source editor never do.
-pub(crate) fn shell_root(state: AppState, status: notices::StatusPresence) -> impl IntoElement {
-    let language_state = state.clone();
-    let language = computed(move || language_state.settings.get().language);
-    view()
-        .flex_1()
-        .h(relative(1.0))
-        .w_full()
-        .bg(move || tokens::palette().room)
-        .text_color(move || tokens::palette().ink)
-        .child(shell_live(state, language, status))
-}
+use overlay::overlay_layer;
 
 fn language_code(language: Language) -> u8 {
     match language {
@@ -96,12 +53,46 @@ pub(super) fn copy_region<E: IntoElements>(
     )
 }
 
-fn shell_for(
-    state: AppState,
-    language: Memo<Language>,
-    layout: Memo<Layout>,
+/// What two regions of the shell share. It belongs to no region, so a root
+/// can place them in any order and replace one without losing the others.
+#[derive(Clone, Copy)]
+struct Shared {
+    palette: rail::Palette,
     status: notices::StatusPresence,
-) -> impl IntoElement {
+}
+
+fn shared(state: &AppState) -> Shared {
+    let slot = global::<Option<Shared>>();
+    if let Some(shared) = slot.get_untracked() {
+        return shared;
+    }
+    let (_, shared) = Owner::detached().run(|| {
+        create_root(|| Shared {
+            palette: rail::Palette::new(state),
+            status: notices::StatusPresence::new(state.clone()),
+        })
+    });
+    slot.set(Some(shared));
+    shared
+}
+
+fn language_of(state: &AppState) -> Memo<Language> {
+    let state = state.clone();
+    computed(move || state.settings.get().language)
+}
+
+/// The breakpoint is a value the mounted regions read ([`Layout::of`] of
+/// [`client_width_now`]), never a key they are rebuilt by: the source editor
+/// sits outside every breakpoint-keyed row, so caret, selection, scroll offset
+/// and undo history survive crossing 1040 or 1280.
+fn live_layout() -> Memo<Layout> {
+    computed(move || Layout::of(client_width_now()))
+}
+
+/// The window's ground around its regions: measured width, file drops, the
+/// room's shortcuts and the consent card's key capture.
+pub(crate) fn frame<M>(state: AppState, regions: impl IntoChild<M>) -> impl IntoElement {
+    let layout = live_layout();
     // Settings covers the room, so the shell owns clearing the narrow overlay
     // when a breakpoint changes with Settings still open.
     effect({
@@ -118,15 +109,14 @@ fn shell_for(
             }
         }
     });
-    let palette = rail::Palette::new(&state);
+    let palette = shared(&state).palette;
     room::bind_room_keys(&state, room::RoomKeys::new(palette, layout));
     room::bind_editor_history(&state);
-    let body_state = state.clone();
     let capture_state = state.clone();
     let drag_state = state.clone();
     let leave_state = state.clone();
-    let drop_state = state.clone();
-    view()
+    let drop_state = state;
+    let shell = view()
         .test_id("shell")
         .flex_1()
         .h(relative(1.0))
@@ -158,33 +148,117 @@ fn shell_for(
         .font_family(tokens::FONT_UI)
         .text_size(px(tokens::TYPE_UI))
         .line_height(px(tokens::TYPE_UI_LINE))
-        .child(copy_region(state.clone(), language, titlebar::title_row))
-        .child(
-            view()
-                .test_id("room")
-                .relative()
-                .flex_1()
-                .min_h(px(0.0))
-                .w_full()
-                // Settings covers the room instead of replacing it so the
-                // mounted editor preserves its native state.
-                .child(workspace(state.clone(), language, layout, status, palette))
-                .child(when(
-                    {
-                        let state = body_state.clone();
-                        move || settings::is_open(&state)
-                    },
-                    {
-                        let state = body_state;
-                        move || settings_layer(state.clone(), language, status)
-                    },
-                )),
-        )
-        .child(copy_region(state, language, overlay_layer))
+        .child(regions);
+    view()
+        .flex_1()
+        .h(relative(1.0))
+        .w_full()
+        .bg(move || tokens::palette().room)
+        .text_color(move || tokens::palette().ink)
+        .child(shell)
+}
+
+// A region that is rebuilt (`copy_region`, `when`, `each`) has no view of its
+// own, and nsh wraps a component rooted in one. The wrappers below are those
+// views, styled to lay out and stack as their content would without them.
+
+pub(crate) fn title_region(state: AppState) -> impl IntoElement {
+    let language = language_of(&state);
+    view()
+        .relative()
+        .z_index(5)
+        .w_full()
+        .flex_shrink_0()
+        .flex_col()
+        .child(copy_region(state, language, titlebar::title_row))
+}
+
+pub(crate) fn room_region<M>(regions: impl IntoChild<M>) -> impl IntoElement {
+    view()
+        .test_id("room")
+        .relative()
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .child(regions)
+}
+
+/// Settings covers this instead of replacing it, so the mounted editor keeps
+/// its native state.
+pub(crate) fn workspace_region<M>(state: AppState, regions: impl IntoChild<M>) -> impl IntoElement {
+    let open = move || settings::is_open(&state);
+    view()
+        .test_id("workspace")
+        .flex_1()
+        .w_full()
+        .min_h(px(0.0))
+        .flex_row()
+        .disabled(open.clone())
+        .accessibility_elements_hidden(open.clone())
+        // `visibility: hidden` keeps frames (and the editor model) while
+        // Win32's wheel latch and macOS's key view loop skip the subtree.
+        .style_when(open.clone(), |style| style.invisible())
+        .pointer_events(move || surface_pointer(!open()))
+        .child(regions)
+}
+
+/// Only the rail re-keys, on the breakpoint or the language; the document
+/// stage stays mounted.
+pub(crate) fn rail_region(state: AppState) -> impl IntoElement {
+    let language = language_of(&state);
+    let layout = live_layout();
+    let palette = shared(&state).palette;
+    view()
+        .relative()
+        .z_index(4)
+        .flex_shrink_0()
+        .h(relative(1.0))
+        .flex_col()
+        .child(each(
+            move || vec![(layout.get(), language.get())],
+            |(layout, language)| (layout_code(*layout), language_code(*language)),
+            move |row: ReadSignal<(Layout, Language)>, _| {
+                let (layout, language) = row.get_untracked();
+                rail::rail(state.clone(), language, layout, palette)
+            },
+        ))
+}
+
+pub(crate) fn stage_region(state: AppState) -> impl IntoElement {
+    let language = language_of(&state);
+    let status = shared(&state).status;
+    stage::stage(state, language, live_layout(), status)
 }
 
 /// Settings overlaid over the still-mounted room; `AppState::open_settings`
 /// blurs the editor and makes it read-only while covered.
+pub(crate) fn settings_region(state: AppState) -> impl IntoElement {
+    let language = language_of(&state);
+    let status = shared(&state).status;
+    let closed_state = state.clone();
+    let open_state = state.clone();
+    view()
+        .absolute()
+        .inset_0()
+        .z_index(1)
+        .flex_col()
+        .style_when(
+            move || !settings::is_open(&closed_state),
+            |style| style.hidden(),
+        )
+        .child(when(
+            move || settings::is_open(&open_state),
+            move || settings_layer(state.clone(), language, status),
+        ))
+}
+
+pub(crate) fn overlay_region(state: AppState) -> impl IntoElement {
+    let language = language_of(&state);
+    view()
+        .absolute()
+        .child(copy_region(state, language, overlay_layer))
+}
+
 fn settings_layer(
     state: AppState,
     language: Memo<Language>,
@@ -248,41 +322,6 @@ pub(super) fn field_overlays_source(state: &AppState) -> bool {
         FieldSurface::Preview => state.active_view() == DocumentView::Split,
         _ => true,
     }
-}
-
-fn workspace(
-    state: AppState,
-    language: Memo<Language>,
-    layout: Memo<Layout>,
-    status: notices::StatusPresence,
-    palette: rail::Palette,
-) -> impl IntoElement {
-    let rail_state = state.clone();
-    let covered = state.clone();
-    let open = move || settings::is_open(&covered);
-    view()
-        .test_id("workspace")
-        .flex_1()
-        .w_full()
-        .min_h(px(0.0))
-        .flex_row()
-        .disabled(open.clone())
-        .accessibility_elements_hidden(open.clone())
-        // `visibility: hidden` keeps frames (and the editor model) while
-        // Win32's wheel latch and macOS's key view loop skip the subtree.
-        .style_when(open.clone(), |style| style.invisible())
-        .pointer_events(move || surface_pointer(!open()))
-        // Only the rail re-keys — on the breakpoint or the language; the
-        // document stage stays mounted.
-        .child(each(
-            move || vec![(layout.get(), language.get())],
-            |(layout, language)| (layout_code(*layout), language_code(*language)),
-            move |row: ReadSignal<(Layout, Language)>, _| {
-                let (layout, language) = row.get_untracked();
-                rail::rail(rail_state.clone(), language, layout, palette)
-            },
-        ))
-        .child(stage::stage(state, language, layout, status))
 }
 
 fn layout_code(layout: Layout) -> u8 {

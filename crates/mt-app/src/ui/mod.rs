@@ -48,5 +48,3 @@ pub mod shell;
 pub mod titlebar;
 pub mod tokens;
 pub mod welcome;
-
-pub use shell::shell;
