@@ -15,6 +15,9 @@ use nsh_core::{
 
 use crate::{launch, state::AppState, ui};
 
+mod regions;
+pub(crate) use regions::shell;
+
 pub const CHECKPOINT_TICK: Duration = Duration::from_secs(1);
 
 pub const WEBVIEW2_ARGUMENTS_ENV: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
@@ -29,8 +32,8 @@ pub const WEBVIEW2_NETWORK_BLOCK_ARGUMENTS: &str = concat!(
 
 pub(crate) fn register(registry: &mut Registry) {
     registry.register::<Host>();
-    registry.register::<Shell>();
     registry.register::<FocusAnchor>();
+    regions::register(registry);
 }
 
 /// The engine's one [`AppState`], started on first use. It belongs to no
@@ -106,17 +109,6 @@ pub fn Host() -> impl IntoElement {
     window.on_close_press(move |_| close_state.request_quit());
     state.main_window.borrow_mut().replace(window);
     view().absolute()
-}
-
-/// The whole Rust shell.
-#[component]
-pub fn Shell() -> impl IntoElement {
-    let state = state();
-    if ui::cjk_optics::capture_requested() {
-        return ui::cjk_optics::capture(state.companion_font.clone()).into_element();
-    }
-    let status = ui::notices::StatusPresence::new(state.clone());
-    ui::shell::shell_root(state, status).into_element()
 }
 
 #[derive(Clone, PartialEq, Props)]

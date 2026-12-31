@@ -1,6 +1,16 @@
 import { mount } from "nsh";
 import { Window } from "nsh/desktop";
-import { Host, Shell } from "app/native";
+import {
+  Host,
+  OverlayLayer,
+  Rail,
+  Room,
+  SettingsLayer,
+  ShellFrame,
+  Stage,
+  TitleBar,
+  Workspace,
+} from "app/native";
 
 mount(() => (
   <Window
@@ -12,6 +22,16 @@ mount(() => (
     closeOnPress={false}
   >
     <Host />
-    <Shell />
+    <ShellFrame>
+      <TitleBar />
+      <Room>
+        <Workspace>
+          <Rail />
+          <Stage />
+        </Workspace>
+        <SettingsLayer />
+      </Room>
+      <OverlayLayer />
+    </ShellFrame>
   </Window>
 ));
