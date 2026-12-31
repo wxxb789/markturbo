@@ -863,7 +863,7 @@ impl AppState {
     }
 
     /// Closes the app's declared main window; the app's quit mode
-    /// (`LastWindowClosed`, set in `app.rs`) ends the app when its last
+    /// (`LastWindowClosed`, set in `host`) ends the app when its last
     /// window closes. Falls back to quitting when the window never rendered
     /// (a headless close before the first frame).
     fn close_main_window(&self) {

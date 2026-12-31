@@ -2,7 +2,8 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use nsh_core::access::Capabilities;
+#[cfg(any(target_os = "windows", test))]
+use mt_app::host::{WEBVIEW2_ARGUMENTS_ENV, WEBVIEW2_NETWORK_BLOCK_ARGUMENTS};
 #[cfg(target_os = "linux")]
 use nsh_platform_linux as platform;
 #[cfg(target_os = "macos")]
@@ -37,24 +38,13 @@ fn run_app() -> impl std::process::Termination {
         std::process::exit(2);
     }
     mt_app::logging::init();
-    let tokens = mt_app::ui::tokens::theme();
-    // The faces travel with the root, so the first frame is already measured
-    // with them (the app registers them again at startup for hosts that build
-    // the root themselves; nsh ignores a font it has seen).
-    let mut root = mt_app::launch::root()
-        .tokens(tokens)
-        .capabilities(app_capabilities());
-    for face in mt_app::ui::fonts::faces() {
-        root = root.font(face);
-    }
-    // Startup tokens travel with the root; reactive set_tokens requires the
-    // engine runtime, which run_app has not started yet.
+    mt_app::state::use_platform_credential_store();
     platform::run_app(
-        platform::AppSource::Rust(root),
+        app_source(),
         platform::AppOptions {
             title: "MarkTurbo".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
-            app_id: "com.markturbo.app".to_owned(),
+            app_id: APP_ID.to_owned(),
             size: (1280, 800),
             // macOS has no such runner options: its bundle's `Info.plist`
             // (`nsh.json` `fileTypes` and `CFBundleURLTypes`, written by
@@ -70,24 +60,30 @@ fn run_app() -> impl std::process::Termination {
     )
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const APP_ID: &str = "com.markturbo.app";
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn app_source() -> platform::AppSource {
+    // Startup tokens travel with the root; reactive set_tokens requires the
+    // engine runtime, which run_app has not started yet.
+    let mut root = mt_app::launch::root()
+        .tokens(mt_app::ui::tokens::theme())
+        .capabilities(mt_app::launch::capabilities());
+    // The faces travel with the root, so the first frame is already measured
+    // with them.
+    for face in mt_app::ui::fonts::faces() {
+        root = root.font(face);
+    }
+    platform::AppSource::Rust(root)
+}
+
 #[cfg(target_os = "windows")]
 fn set_webview_environment(name: &str, value: &str) {
     // SAFETY: std::env::set_var is documented as safe on Windows, even when
     // other threads access the process environment.
     unsafe { std::env::set_var(name, value) }
 }
-
-#[cfg(any(target_os = "windows", test))]
-const WEBVIEW2_ARGUMENTS_ENV: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
-
-// WebView2 reads these browser arguments when its environment is created.
-#[cfg(any(target_os = "windows", test))]
-const WEBVIEW2_NETWORK_BLOCK_ARGUMENTS: &str = concat!(
-    "--host-resolver-rules=\"MAP * ^NOTFOUND\" ",
-    "--proxy-server=http://proxy.invalid:9 ",
-    "--proxy-bypass-list=<-loopback> ",
-    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
-);
 
 #[cfg(any(target_os = "windows", test))]
 fn with_webview_network_block<T>(
@@ -98,18 +94,10 @@ fn with_webview_network_block<T>(
     start_app()
 }
 
-fn app_capabilities() -> Capabilities {
-    let mut capabilities = Capabilities::all();
-    capabilities.webview = Some(Vec::new());
-    let mut open_url = nsh_core::access::OpenUrlGrant::default();
-    open_url.schemes = ["http", "https", "mailto"].map(str::to_owned).to_vec();
-    capabilities.open_url = Some(open_url);
-    capabilities
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{app_capabilities, with_webview_network_block};
+    use super::with_webview_network_block;
+    use mt_app::launch::capabilities;
     use nsh_core::access::Access;
     use std::cell::RefCell;
 
@@ -133,7 +121,7 @@ mod tests {
     #[test]
     fn engine_webview_capability_allows_inline_documents_but_no_external_hosts() {
         let access = Access {
-            declared: app_capabilities(),
+            declared: capabilities(),
             granted: None,
         };
         assert!(access.allows_webviews());
@@ -145,6 +133,10 @@ mod tests {
         assert!(access.allows_open_url("mailto:owner@example.com"));
         assert!(!access.allows_open_url("tel:+15550100"));
         assert!(!access.allows_open_url("file:///page.html"));
+        let declared = access.declared;
+        assert!(declared.network.hosts.is_empty() && declared.network.http.is_empty());
+        assert_eq!(declared.fs, Default::default());
+        assert_eq!(declared.process, Default::default());
     }
 
     #[test]

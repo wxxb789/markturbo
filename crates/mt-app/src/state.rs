@@ -368,12 +368,26 @@ pub struct AppState {
     next_id: Rc<Cell<u64>>,
 }
 
+static PLATFORM_STORE: AtomicBool = AtomicBool::new(false);
+
+/// Lets [`AppState::new`] open the platform's secure store. Only the shipped
+/// executable's `main` calls it.
+pub fn use_platform_credential_store() {
+    PLATFORM_STORE.store(true, Ordering::Relaxed);
+}
+
 impl AppState {
-    /// The state over the platform's secure store; in a test build, over
-    /// this process's in-memory store instead (the `test_vault` module).
+    /// The state over an in-memory credential store, unless the host called
+    /// [`use_platform_credential_store`]: nsh's own hosts (`nsh run`,
+    /// `nsh test`) mount the app without `main.rs`. A test build always uses
+    /// the `test_vault` module's store.
     pub fn new() -> Self {
         #[cfg(not(any(test, feature = "test-vault")))]
-        let vault = CredentialVault::production();
+        let vault = if PLATFORM_STORE.load(Ordering::Relaxed) {
+            CredentialVault::production()
+        } else {
+            crate::memory_vault::vault()
+        };
         #[cfg(any(test, feature = "test-vault"))]
         let vault = crate::test_vault::vault();
         Self::build(vault)

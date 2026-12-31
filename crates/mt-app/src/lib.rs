@@ -15,13 +15,17 @@
 pub mod app;
 pub mod app_paths;
 pub mod assets;
+mod bridge;
 pub mod companion;
 mod frame_probe;
+pub mod host;
 pub mod i18n;
 pub(crate) mod keys;
 pub mod launch;
 mod links;
 pub mod logging;
+#[cfg(not(any(test, feature = "test-vault")))]
+mod memory_vault;
 pub mod state;
 #[cfg(test)]
 mod test_env;
@@ -32,8 +36,9 @@ pub mod web;
 
 pub use app::App;
 
-/// The crate's UI set: what a TSX entry may import from `markturbo/native`.
-#[nsh_core::prelude::native_module("markturbo/native")]
+/// The crate's UI set: what a TSX entry imports from `app/native`.
+#[nsh_core::prelude::native_module("app/native")]
 fn native(registry: &mut nsh_core::prelude::Registry) {
-    registry.register::<App>();
+    host::register(registry);
+    bridge::register(registry);
 }

@@ -12,7 +12,9 @@
 
 |Module|Responsibility|
 |---|---|
-|`app.rs`|Application root: startup, the checkpoint ticker and the disk-drain ticker, the main window's close request (routed to the unsaved-changes guard), and the shell, mounted once: layout breakpoints and the language are values it reads.|
+|`app.rs`|Rust application root: the main window holding `host`'s `Host` and `Shell`. `App.tsx` is the same composition for the TSX root, which the shipped binary does not load yet.|
+|`host/`|The engine's one `AppState` (startup, the checkpoint and disk-drain tickers, launch forwarding) and the `app/native` components: `Host` (close request routed to the unsaved-changes guard), `Shell` (mounted once: layout breakpoints and the language are values it reads) and `FocusAnchor`.|
+|`bridge/`|Per-domain view models and commands for TSX; empty until a domain moves.|
 |`ui/`|The Afterglow UI: `shell` (title row, sidebar, two-screen stage, overlay layer), `titlebar` (file name, view control, Review, settings menu), `rail` (sidebar and palette), `artifacts` (instruction/skill sidebar section), `reading` (full-screen reading exit chrome), `welcome`, `document`/`preview`, `context`, `review`/`glow`, `revision`, `consent`, `notices`, `settings`, and the `tokens`/`fonts`/`prims`/`motion` foundation.|
 |`state.rs`|The `AppState` struct, its construction and the helpers several slices share. Slice-specific types live in their slice and are re-exported here; see the slice map below.|
 |`state/`|One module per feature slice; see the slice map below.|
