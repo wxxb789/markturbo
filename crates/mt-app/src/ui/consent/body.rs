@@ -324,8 +324,6 @@ fn scope_row(
             let ring = ring.clone();
             let action = action.on_focus(move || {
                 ring.land(stop);
-                #[cfg(test)]
-                super::tests::record_focus(super::tests::FocusStop::Scope);
             });
             view()
                 .child(action.disabled(move || !is_open(&enabled)))
@@ -556,8 +554,6 @@ fn cancel_button(
             reference: Some(*ring.at(RingStop::Cancel)),
             on_focus: Some(Rc::new(move || {
                 focused.land(RingStop::Cancel);
-                #[cfg(test)]
-                super::tests::record_focus(super::tests::FocusStop::Cancel);
             })),
             on_blur: Some(Rc::new(move || blur.release())),
             underline_offset: Some(4.0),
@@ -602,8 +598,6 @@ fn send_button(
             .on_focus(move || {
                 focused.set_send_focused(true);
                 ring_landing.land(RingStop::Send);
-                #[cfg(test)]
-                super::tests::record_focus(super::tests::FocusStop::Hold);
             })
             // A hold must not authorize once focus leaves Send.
             .on_blur(move || {

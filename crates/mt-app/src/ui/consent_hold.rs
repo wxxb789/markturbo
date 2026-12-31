@@ -82,11 +82,6 @@ pub(super) fn charged_for_test(charge: f32, ms: f32) -> f32 {
     charged(charge, ms)
 }
 
-#[cfg(test)]
-pub(super) fn reduced_step_for_test(charge: f32) -> u8 {
-    reduced_step(charge)
-}
-
 /// One hold: the filament's charge, the timers that decide when the charge is
 /// full or a key was let go, and the single send it authorizes.
 #[derive(Clone)]

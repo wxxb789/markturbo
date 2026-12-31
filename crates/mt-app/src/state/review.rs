@@ -442,8 +442,6 @@ impl AppState {
         self.spawn_task(async move {
             let result = blocking(move || bound.execute(authorization)).await;
             let stale = !state.review_request.owns(ticket);
-            #[cfg(any(test, feature = "test-vault"))]
-            crate::test_vault::review_generation_checked();
             if stale {
                 // Withdrawn (or replaced) while the request was out: its
                 // answer is not this surface's to show, and it must not touch

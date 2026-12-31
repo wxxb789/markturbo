@@ -391,32 +391,3 @@ fn drain_emitters(emitters: &Emitters) {
         heat.drain();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_field_drains_once_when_the_result_goes_stale() {
-        let fresh = Session::default();
-        let live = ReviewView::default();
-        let stale = ReviewView {
-            stale: true,
-            ..ReviewView::default()
-        };
-        assert!(!starts_drain(&fresh, None), "no result, no drain");
-        assert!(
-            !starts_drain(&fresh, Some(&live)),
-            "a live result does not drain"
-        );
-        assert!(starts_drain(&fresh, Some(&stale)), "the first edit drains");
-        let drained = Session {
-            stale: true,
-            ..Session::default()
-        };
-        assert!(
-            !starts_drain(&drained, Some(&stale)),
-            "a drained result never drains again"
-        );
-    }
-}

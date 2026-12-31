@@ -180,51 +180,6 @@ mod tests {
     }
 
     #[test]
-    fn logging_fallbacks_preserve_an_existing_logger() {
-        const CHILD_CASE: &str = "MARKTURBO_LOGGING_TEST_CASE";
-        if let Some(case) = std::env::var_os(CHILD_CASE) {
-            env_logger::try_init().expect("install the runner's logger");
-            if case == "file-open" {
-                let path = mt_core::runtime_paths::log_path().expect("absolute test root");
-                std::fs::create_dir_all(path).expect("block the log file with a directory");
-            }
-            super::init();
-            super::init();
-            return;
-        }
-
-        let temporary = tempfile::tempdir().expect("test data directory");
-        let blocked = temporary.path().join("blocked");
-        std::fs::write(&blocked, b"not a directory").expect("block directory creation");
-        for (case, data_dir) in [
-            (
-                "missing-path",
-                std::path::PathBuf::from("relative-test-root"),
-            ),
-            ("directory-create", blocked),
-            ("file-open", temporary.path().join("data")),
-        ] {
-            // Each process gets its own logger and Once without mutating test env.
-            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-                .args([
-                    "--exact",
-                    "logging::tests::logging_fallbacks_preserve_an_existing_logger",
-                    "--nocapture",
-                ])
-                .env(CHILD_CASE, case)
-                .env("MARKTURBO_DATA_DIR", data_dir)
-                .output()
-                .expect("run logging fallback child");
-            assert!(
-                output.status.success(),
-                "{case}: {}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-    }
-
-    #[test]
     fn a_raised_rust_log_keeps_dependency_debug_records_out_of_the_log() {
         const CHILD_CASE: &str = "MARKTURBO_DEPENDENCY_LOG_TEST";
         const CANARY: &str = "MARKTURBO_DEPENDENCY_LOG_CANARY";

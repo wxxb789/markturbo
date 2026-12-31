@@ -639,6 +639,3 @@ impl fmt::Display for RevisionError {
 }
 
 impl std::error::Error for RevisionError {}
-
-#[cfg(test)]
-mod tests;

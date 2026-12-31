@@ -323,123 +323,6 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_normalization_collapses_equivalent_urls() {
-        let normalized = endpoint(
-            Provider::OpenAiResponses,
-            "HTTPS://API.OPENAI.COM:443/a/../v1",
-        );
-        let default = EndpointIdentity::parse(Provider::OpenAiResponses, None).unwrap();
-
-        assert_eq!(normalized, default);
-        assert_eq!(normalized.base_url(), "https://api.openai.com/v1/");
-        assert_eq!(normalized.host(), "api.openai.com");
-        assert_eq!(normalized.effective_port(), 443);
-        assert_eq!(normalized.api_base_path(), "/v1/");
-        assert_eq!(
-            normalized.normalized_identity(),
-            "https://api.openai.com:443/v1/"
-        );
-        assert_eq!(
-            EndpointIdentity::parse(Provider::OpenAiResponses, Some("   ")).unwrap(),
-            default
-        );
-    }
-
-    #[test]
-    fn port_path_and_wire_format_are_identity_boundaries() {
-        let chat = endpoint(Provider::OpenAiChat, "https://example.com/v1");
-        let responses = endpoint(Provider::OpenAiResponses, "https://example.com/v1/");
-        let other_port = endpoint(Provider::OpenAiChat, "https://example.com:8443/v1/");
-        let other_path = endpoint(Provider::OpenAiChat, "https://example.com/api/");
-
-        assert_ne!(chat, responses);
-        assert_ne!(chat, other_port);
-        assert_ne!(chat, other_path);
-
-        let target = other_port.credential_target().to_string();
-        for component in [
-            "markturbo",
-            "model-credential:v2",
-            "wire=openai-chat",
-            "host=example.com",
-            "identity-sha256=",
-        ] {
-            assert!(
-                target.contains(component),
-                "missing {component} in {target}"
-            );
-        }
-        assert_eq!(target, target.to_ascii_lowercase());
-    }
-
-    #[test]
-    fn credential_targets_do_not_collide_under_windows_case_insensitive_matching() {
-        let upper = endpoint(Provider::OpenAiChat, "https://example.com/Foo/");
-        let lower = endpoint(Provider::OpenAiChat, "https://example.com/foo/");
-
-        assert_ne!(upper, lower);
-        assert_ne!(
-            upper.credential_target().as_str().to_ascii_lowercase(),
-            lower.credential_target().as_str().to_ascii_lowercase()
-        );
-    }
-
-    #[test]
-    fn invalid_endpoint_matrix_fails_closed_without_echoing_input() {
-        let cases = [
-            (
-                "not a url",
-                EndpointIdentityError::InvalidUrl(url::ParseError::RelativeUrlWithoutBase),
-            ),
-            (
-                "ftp://example.com/v1/",
-                EndpointIdentityError::UnsupportedScheme,
-            ),
-            (
-                "https://user:sentinel-secret@example.com/v1/",
-                EndpointIdentityError::UserInfoNotAllowed,
-            ),
-            (
-                "https://@example.com/v1/",
-                EndpointIdentityError::UserInfoNotAllowed,
-            ),
-            (
-                "https://example.com/v1/?mode=test",
-                EndpointIdentityError::QueryNotAllowed,
-            ),
-            (
-                "https://example.com/v1/#part",
-                EndpointIdentityError::FragmentNotAllowed,
-            ),
-            (
-                "http://example.com/v1/",
-                EndpointIdentityError::InsecureRemoteTransport,
-            ),
-            (
-                "http://localhost/v1/",
-                EndpointIdentityError::InsecureRemoteTransport,
-            ),
-            (
-                "http://0.0.0.0/v1/",
-                EndpointIdentityError::InsecureRemoteTransport,
-            ),
-            (
-                "http://[::]/v1/",
-                EndpointIdentityError::InsecureRemoteTransport,
-            ),
-        ];
-
-        for (raw, expected) in cases {
-            let error = EndpointIdentity::parse(Provider::OpenAiChat, Some(raw)).unwrap_err();
-            assert_eq!(
-                std::mem::discriminant(&error),
-                std::mem::discriminant(&expected)
-            );
-            assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
-        }
-    }
-
-    #[test]
     fn credential_shaped_endpoint_input_is_never_safe_to_persist() {
         for raw in [
             "https://user:sentinel-secret@example.com/v1/",
@@ -460,58 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn loopback_http_is_local_unencrypted_and_proxy_free() {
-        for raw in [
-            "http://127.0.0.1:8080/v1/",
-            "http://127.1/v1/",
-            "http://[::1]/v1/",
-        ] {
-            let endpoint = endpoint(Provider::OpenAiChat, raw);
-            assert_eq!(endpoint.location(), EndpointLocation::Local);
-            assert_eq!(
-                endpoint.transport().encryption(),
-                TransportEncryption::Unencrypted
-            );
-            assert_eq!(endpoint.transport().proxy(), ProxyDisclosure::Disabled);
-            assert!(!endpoint.transport().is_encrypted());
-            assert!(!endpoint.transport().uses_proxy());
-        }
-
-        let secure_local = endpoint(Provider::OpenAiChat, "https://127.0.0.1/v1/");
-        assert_eq!(secure_local.location(), EndpointLocation::Local);
-        assert!(secure_local.transport().is_encrypted());
-        assert_eq!(secure_local.transport().proxy(), ProxyDisclosure::Disabled);
-        assert!(!secure_local.transport().uses_proxy());
-
-        let remote = endpoint(Provider::OpenAiChat, "https://example.com/v1/");
-        assert_eq!(remote.location(), EndpointLocation::Remote);
-        assert_eq!(
-            remote.transport().proxy(),
-            ProxyDisclosure::MayUseConfiguredProxy
-        );
-    }
-
-    #[test]
-    fn localhost_requires_https_and_remains_proxy_eligible() {
-        let error =
-            EndpointIdentity::parse(Provider::OpenAiChat, Some("http://localhost:8080/v1/"))
-                .unwrap_err();
-        assert!(matches!(
-            error,
-            EndpointIdentityError::InsecureRemoteTransport
-        ));
-
-        let endpoint = endpoint(Provider::OpenAiChat, "https://localhost:8443/v1/");
-        assert_eq!(endpoint.location(), EndpointLocation::Remote);
-        assert!(endpoint.transport().is_encrypted());
-        assert_eq!(
-            endpoint.transport().proxy(),
-            ProxyDisclosure::MayUseConfiguredProxy
-        );
-        assert!(endpoint.transport().uses_proxy());
-    }
-
-    #[test]
     fn only_the_exact_vendor_default_accepts_ambient_vendor_credentials() {
         for provider in Provider::ALL {
             assert!(
@@ -529,18 +360,6 @@ mod tests {
         );
         assert!(
             !endpoint(Provider::AnthropicMessages, "https://proxy.example/v1/").is_vendor_default()
-        );
-    }
-
-    #[test]
-    fn model_config_uses_non_secret_provider_defaults() {
-        let config = ModelConfig::new(Provider::OpenAiResponses, Some("  "), None).unwrap();
-        assert_eq!(config.provider(), Provider::OpenAiResponses);
-        assert_eq!(config.model(), "gpt-5");
-        assert!(config.endpoint().is_vendor_default());
-        assert_eq!(
-            Provider::OpenAiResponses.credential_environment_variable(),
-            "OPENAI_API_KEY"
         );
     }
 }

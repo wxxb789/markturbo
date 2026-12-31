@@ -73,18 +73,6 @@ impl PreparedTranslation {
         Self::from_settings_using_environment(settings, vault, |name| std::env::var(name).ok())
     }
 
-    #[cfg(all(test, feature = "model-transport"))]
-    fn from_settings_with_environment(
-        settings: &SettingsData,
-        vault: &CredentialVault,
-        value: Option<String>,
-    ) -> Result<Self, TranslationError> {
-        Self::from_settings_using_environment(settings, vault, |name| match name {
-            "OPENAI_API_KEY" | "ANTHROPIC_API_KEY" => value.clone(),
-            _ => None,
-        })
-    }
-
     fn from_settings_using_environment(
         settings: &SettingsData,
         vault: &CredentialVault,

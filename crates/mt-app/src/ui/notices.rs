@@ -43,8 +43,6 @@ mod notices_status;
 
 pub use guard::{guard, guard_is_open};
 pub(crate) use notices_conflict::{conflict_banner, conflict_decorations, has_conflict};
-#[cfg(test)]
-use notices_status::clear_status_if_current;
 use notices_status::field_overlay_inset;
 pub(crate) use notices_status::{StatusPresence, status_line, status_line_at};
 
@@ -387,6 +385,3 @@ fn s(key: S, language: Language) -> &'static str {
         },
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -130,8 +130,6 @@ impl CommitPlan<'_> {
                 None,
             ));
         }
-        #[cfg(test)]
-        crate::test_faults::fire(&crate::test_faults::SAVE_COMMIT, ());
         let _source_guard = guard_source_path(self.source_path, self.expected_source_identity)?;
         let precheck = match self.verify_preconditions()? {
             Some(precheck) => precheck,
@@ -151,8 +149,6 @@ impl CommitPlan<'_> {
             self.recreates_missing,
             self.prepared_bytes,
         )?;
-        #[cfg(test)]
-        crate::test_faults::fire(&crate::test_faults::SAVE_POST_COMMIT, ());
         if verify_skill_committed_entry(root, &stamp, identity).is_err() {
             return Err(skill_unix::skill_commit_indeterminate(root, &pending));
         }
@@ -170,14 +166,10 @@ impl CommitPlan<'_> {
         // a compare-and-swap primitive, so Windows additionally proves what it
         // put in its backup after the replace and retains uncertain artifacts.
         self.verify_preconditions()?;
-        #[cfg(test)]
-        crate::test_faults::fire(&crate::test_faults::SAVE_COMMIT, ());
         // On Windows an open reparse point denies delete/retarget operations
         // on the link without holding the resolved target open across
         // ReplaceFileW. The guard remains live through final verification.
         let _source_guard = guard_source_path(self.source_path, self.expected_source_identity)?;
-        // Test hooks model a writer acting after the user's decision. Re-check
-        // every path after the hook so it cannot widen the approved write set.
         self.verify_preconditions()?;
         let stamp = commit(
             self.destination,
@@ -186,8 +178,6 @@ impl CommitPlan<'_> {
             self.recreates_missing,
             self.prepared_bytes,
         )?;
-        #[cfg(test)]
-        crate::test_faults::fire(&crate::test_faults::SAVE_POST_COMMIT, ());
         let entrypoint = open_skill_entrypoint(root.directory(), root.canonical_root())
             .map_err(SaveError::Io)?;
         let identity = skill_object_identity(&entrypoint).map_err(SaveError::Io)?;
@@ -205,8 +195,6 @@ impl CommitPlan<'_> {
         staged: tempfile::NamedTempFile,
     ) -> Result<(FileStamp, SourceIdentity), SaveError> {
         self.verify_preconditions()?;
-        #[cfg(test)]
-        crate::test_faults::fire(&crate::test_faults::SAVE_COMMIT, ());
         let _source_guard = guard_source_path(self.source_path, self.expected_source_identity)?;
         self.verify_preconditions()?;
         let stamp = commit(
@@ -216,8 +204,6 @@ impl CommitPlan<'_> {
             self.recreates_missing,
             self.prepared_bytes,
         )?;
-        #[cfg(test)]
-        crate::test_faults::fire(&crate::test_faults::SAVE_POST_COMMIT, ());
         let source_identity = verify_committed_entry(
             self.source_path,
             self.expected_source_identity,

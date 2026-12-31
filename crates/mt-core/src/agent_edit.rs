@@ -19,9 +19,7 @@ mod launch;
 mod profile;
 mod request;
 mod scratch;
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests;
 mod trust;
 mod wire;

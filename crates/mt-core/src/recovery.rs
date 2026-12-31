@@ -26,8 +26,6 @@ use crate::review::provider::{RevisionAnswer, RevisionAnswerError, RevisionAnswe
 
 mod checkpoint;
 mod codec;
-#[cfg(test)]
-mod faults;
 mod retirement;
 #[cfg(windows)]
 mod root;
@@ -46,8 +44,6 @@ use scan::{CancellablePrunedRetention, PrunedRetention, ScanState, StoredRecord}
 use transaction::{
     CheckpointTransactionPlan, PendingCleanup, is_record_filename, is_transaction_artifact_name,
 };
-#[cfg(test)]
-use waves::recovery_wave_ranges_with_worker_limit;
 use waves::{
     BatchWaveProducer, checkpoint_batch_defer_pending, checkpoint_batch_fail_pending,
     checkpoint_batch_failure_for_cancellable_attempts, checkpoint_batch_receipt,
@@ -59,8 +55,6 @@ use waves::{
 pub use schedule::{CheckpointAttemptTiming, CheckpointSchedule};
 #[cfg(windows)]
 pub use types::DpapiProtector;
-#[cfg(any(test, feature = "test-support"))]
-pub use types::MemoryProtector;
 pub(crate) use types::RecoveryCheckpointAttempt;
 pub use types::{
     CancellableRecoveryCheckpointAttempt, CheckpointBatchOutcome, CheckpointBatchReceipt,
@@ -113,10 +107,6 @@ pub struct RecoveryStore {
     retirement_marker_lock: Arc<Mutex<()>>,
     #[cfg(windows)]
     root_guard: Option<Arc<ProductionRootGuard>>,
-    #[cfg(test)]
-    failures: Arc<faults::TestFailurePoints>,
-    #[cfg(test)]
-    test_worker_limit: Option<usize>,
 }
 
 #[derive(Default)]
@@ -174,26 +164,6 @@ impl RecoveryStore {
         Self::new_production_at(root, protector)
     }
 
-    /// Construct a store at an explicit application-data recovery directory.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn new_at(
-        root: PathBuf,
-        protector: Arc<dyn RecoveryProtector>,
-    ) -> Result<Self, RecoveryError> {
-        Self::new_at_with_limits(root, protector, RecoveryLimits::default())
-    }
-
-    /// Test and diagnostic constructor with explicit retention limits.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn new_at_with_limits(
-        root: PathBuf,
-        protector: Arc<dyn RecoveryProtector>,
-        limits: RecoveryLimits,
-    ) -> Result<Self, RecoveryError> {
-        fs::create_dir_all(&root)?;
-        Ok(Self::from_parts(root, protector, limits))
-    }
-
     #[cfg(windows)]
     fn new_production_at(
         root: PathBuf,
@@ -211,7 +181,7 @@ impl RecoveryStore {
         Ok(store)
     }
 
-    #[cfg(any(test, feature = "test-support", windows))]
+    #[cfg(windows)]
     fn from_parts(
         root: PathBuf,
         protector: Arc<dyn RecoveryProtector>,
@@ -226,10 +196,6 @@ impl RecoveryStore {
             retirement_marker_lock: Arc::new(Mutex::new(())),
             #[cfg(windows)]
             root_guard: None,
-            #[cfg(test)]
-            failures: Arc::new(faults::TestFailurePoints::default()),
-            #[cfg(test)]
-            test_worker_limit: None,
         }
     }
 
@@ -327,10 +293,6 @@ impl RecoveryStore {
         temp: crate::atomic_file::StagedFile,
         path: &Path,
     ) -> Result<(), RecoveryError> {
-        #[cfg(test)]
-        if self.failures.persist.swap(false, Ordering::SeqCst) {
-            return Err(io::Error::other("injected recovery checkpoint persist failure").into());
-        }
         temp.persist(path).map_err(RecoveryError::Io)?;
         Ok(())
     }
@@ -340,56 +302,20 @@ impl RecoveryStore {
         temp: crate::atomic_file::StagedFile,
         path: &Path,
     ) -> Result<(), RecoveryError> {
-        #[cfg(test)]
-        if self.failures.persist.swap(false, Ordering::SeqCst) {
-            return Err(io::Error::other("injected recovery checkpoint persist failure").into());
-        }
         let file = temp.persist_noclobber(path).map_err(RecoveryError::Io)?;
-        #[cfg(test)]
-        if self
-            .failures
-            .retirement_marker_sync
-            .swap(false, Ordering::SeqCst)
-        {
-            return Err(
-                io::Error::other("injected recovery retirement marker sync failure").into(),
-            );
-        }
         file.sync_all()?;
         Ok(())
     }
 
     fn rename_path(&self, from: &Path, to: &Path) -> io::Result<()> {
-        #[cfg(test)]
-        if self.failures.rename.swap(false, Ordering::SeqCst) {
-            return Err(io::Error::other("injected recovery rename failure"));
-        }
         fs::rename(from, to)
     }
 
     fn remove_path(&self, path: &Path) -> io::Result<()> {
-        #[cfg(test)]
-        if self.failures.delete.load(Ordering::SeqCst)
-            && self.path_is_present(path)?
-            && self.failures.delete.swap(false, Ordering::SeqCst)
-        {
-            return Err(io::Error::other("injected recovery delete failure"));
-        }
         fs::remove_file(path)
     }
 
     fn path_is_present(&self, path: &Path) -> io::Result<bool> {
-        #[cfg(test)]
-        {
-            let mut injected = self.failures.presence.lock().unwrap();
-            if injected.as_ref().is_some_and(|injected| injected == path) {
-                injected.take();
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "injected recovery presence failure",
-                ));
-            }
-        }
         match fs::symlink_metadata(path) {
             Ok(_) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),

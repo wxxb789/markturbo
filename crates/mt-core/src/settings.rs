@@ -384,12 +384,6 @@ impl SettingsData {
             .map(|credential| credential.0.trim())
             .filter(|credential| !credential.is_empty())
     }
-
-    /// Change only an in-memory copy of the legacy credential field.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn clear_legacy_model_api_key(&mut self) {
-        self.legacy_model_api_key = None;
-    }
 }
 
 #[cfg(test)]

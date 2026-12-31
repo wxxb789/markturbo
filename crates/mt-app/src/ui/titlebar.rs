@@ -19,9 +19,6 @@ use crate::{
     },
 };
 
-#[cfg(test)]
-use crate::ui::shell;
-
 mod menu;
 
 use menu::{MenuMotion, menu_anchor, menu_scrim};
@@ -506,6 +503,3 @@ fn review_blocked_label(language: Language) -> &'static str {
         Language::Chinese => "请先完成或关闭当前修订，再运行审查。",
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -13,8 +13,6 @@ mod revision;
 #[cfg(feature = "model-transport")]
 mod schema;
 #[cfg(test)]
-mod test_helpers;
-#[cfg(test)]
 mod tests;
 
 use std::fmt;

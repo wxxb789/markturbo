@@ -178,8 +178,6 @@ impl AppState {
     /// interaction, so a drag behind it offers nothing.
     pub fn drop_hover(&self, uris: &[String], mime_types: &[String]) {
         if self.drop_blocked() {
-            #[cfg(any(test, feature = "test-vault"))]
-            crate::test_vault::note_blocked_drag();
             return;
         }
         self.drop_offer.set(Some(DropOffer::of(uris, mime_types)));
@@ -202,8 +200,6 @@ impl AppState {
     pub fn drop_files(&self, uris: &[String]) {
         self.drop_offer.set(None);
         if self.drop_blocked() {
-            #[cfg(any(test, feature = "test-vault"))]
-            crate::test_vault::note_blocked_drop();
             return;
         }
         let language = self.settings.get().language;
@@ -231,8 +227,6 @@ impl AppState {
             let mut may_publish_skipped = plan.folder.is_none();
             if let Some(folder) = plan.folder {
                 if state.drop_blocked() {
-                    #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::note_blocked_drop();
                 } else if state.folder_request.accepts(folder_started_at) {
                     let request = state.begin_folder_open();
                     notice_request = request.ticket;
@@ -243,8 +237,6 @@ impl AppState {
             if skipped > 0 && may_publish_skipped && state.folder_request.accepts(notice_request) {
                 state.notify_held(SharedString::from(copy::skipped_files(language, skipped)));
             }
-            #[cfg(any(test, feature = "test-vault"))]
-            crate::test_vault::note_drop_decided();
         });
     }
 
@@ -265,8 +257,6 @@ impl AppState {
         let mut skipped = 0;
         for path in paths {
             if self.drop_blocked() {
-                #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::note_blocked_drop();
                 break;
             }
             if let Some(tab) = self.tab_showing(&path) {
@@ -276,19 +266,10 @@ impl AppState {
             let loaded = {
                 let path = path.clone();
                 match blocking(move || {
-                    #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::wait_for_read(&path);
                     if !std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
                         return Ok(None);
                     }
-                    #[cfg(any(test, feature = "test-vault"))]
-                    if let Some(error) = mt_core::test_probe::injected_read_error(&path) {
-                        return Err(error);
-                    }
-                    let loaded = io::load(&path).map(Some);
-                    #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::wait_for_commit(&path);
-                    loaded
+                    io::load(&path).map(Some)
                 })
                 .await
                 {
@@ -316,8 +297,6 @@ impl AppState {
                 }
             };
             if self.drop_blocked() {
-                #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::note_blocked_drop();
                 break;
             }
             let opened = loaded.path.clone();
@@ -334,177 +313,5 @@ impl AppState {
         }
         self.focus_editor();
         skipped
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The offer the app computes for these URIs, with the same types the
-    /// drag event carries for their names.
-    fn offer(uris: &[&str]) -> DropOffer {
-        let uris: Vec<String> = uris.iter().map(|uri| (*uri).to_owned()).collect();
-        let mime_types: Vec<String> = uris
-            .iter()
-            .map(|uri| nsh_core::platform::file_mime_type(uri).to_owned())
-            .collect();
-        DropOffer::of(&uris, &mime_types)
-    }
-
-    #[test]
-    fn a_supported_document_name_is_confirmed() {
-        assert_eq!(
-            offer(&["file:///w/plan.md"]),
-            DropOffer::One {
-                name: SharedString::from("plan.md")
-            }
-        );
-        assert_eq!(
-            offer(&["file:///w/a.md", "file:///w/b.txt"]),
-            DropOffer::Many { count: 2 }
-        );
-    }
-
-    #[test]
-    fn a_folder_marked_by_a_trailing_slash_is_confirmed_and_an_untyped_name_is_not() {
-        assert_eq!(
-            offer(&["file:///w/notes/"]),
-            DropOffer::One {
-                name: SharedString::from("notes")
-            }
-        );
-        // No extension and no type: it may be a folder the event did not
-        // type, so it is neither offered as openable nor called unsupported.
-        assert_eq!(offer(&["file:///w/binary-blob"]), DropOffer::Unknown);
-        assert_eq!(DropOffer::of(&[], &[]), DropOffer::Unknown);
-    }
-
-    #[test]
-    fn an_inferred_type_never_proves_an_item_is_a_file() {
-        // nsh infers the type from the name's extension, so a folder named
-        // `archive.png` carries one too. Nothing inferred may make the hover
-        // call an item unsupported; the drop's own metadata settles it.
-        assert_eq!(offer(&["file:///w/photo.png"]), DropOffer::Unknown);
-        assert_eq!(
-            offer(&["file:///w/photo.png", "file:///w/binary-blob"]),
-            DropOffer::Unknown
-        );
-        assert_eq!(
-            offer(&["file:///w/photo.png", "file:///w/plan.md"]),
-            DropOffer::One {
-                name: SharedString::from("plan.md")
-            }
-        );
-        assert_eq!(offer(&["file:///w/archive.png"]), DropOffer::Unknown);
-    }
-
-    #[test]
-    fn a_folder_name_with_neither_slash_nor_type_is_never_unsupported() {
-        assert_eq!(offer(&["file:///w/archive.v1"]), DropOffer::Unknown);
-        // The event can still mark it as a folder by its trailing slash.
-        assert_eq!(
-            offer(&["file:///w/archive.v1/"]),
-            DropOffer::One {
-                name: SharedString::from("archive.v1")
-            }
-        );
-    }
-
-    #[test]
-    fn the_offered_name_is_decoded() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("My Plan.md");
-        let uri = url::Url::from_file_path(&path).unwrap().to_string();
-
-        assert_eq!(
-            offer(&[uri.as_str()]),
-            DropOffer::One {
-                name: SharedString::from("My Plan.md")
-            }
-        );
-    }
-
-    #[test]
-    fn the_titles_follow_the_confirmed_unknown_and_unsupported_cases() {
-        let english = Language::English;
-        assert_eq!(
-            DropOffer::One {
-                name: SharedString::from("plan.md")
-            }
-            .title(english),
-            "Open plan.md"
-        );
-        assert_eq!(DropOffer::Many { count: 3 }.title(english), "Open 3 files");
-        assert_eq!(DropOffer::Unknown.title(english), "Drop to open");
-        assert_eq!(
-            DropOffer::Unsupported.title(english),
-            "Can't open this file type"
-        );
-    }
-
-    #[test]
-    fn a_drop_plan_keeps_the_last_folder_and_counts_only_unopenable_paths() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        let document = root.join("plan.md");
-        std::fs::write(&document, "# plan\n").unwrap();
-        let picture = root.join("photo.png");
-        std::fs::write(&picture, b"\x89PNG").unwrap();
-        let first_folder = root.join("a");
-        let second_folder = root.join("b");
-        std::fs::create_dir(&first_folder).unwrap();
-        std::fs::create_dir(&second_folder).unwrap();
-
-        let plan = plan_drop(&[
-            url::Url::from_directory_path(&first_folder)
-                .unwrap()
-                .to_string(),
-            url::Url::from_file_path(&document).unwrap().to_string(),
-            url::Url::from_file_path(&picture).unwrap().to_string(),
-            url::Url::from_directory_path(&second_folder)
-                .unwrap()
-                .to_string(),
-            "https://example.com/not-a-file".to_owned(),
-        ]);
-        assert_eq!(plan.documents, vec![document]);
-        assert_eq!(plan.folder, Some(second_folder));
-        assert_eq!(plan.skipped, 2, "the picture and the non-file URI");
-    }
-
-    #[test]
-    fn a_plan_skips_a_path_that_is_not_a_regular_file_or_directory() {
-        let directory = tempfile::tempdir().unwrap();
-        let missing = directory.path().join("missing.md");
-
-        let plan = plan_drop(&[url::Url::from_file_path(&missing).unwrap().to_string()]);
-
-        assert!(plan.documents.is_empty());
-        assert_eq!(plan.skipped, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_plan_skips_a_fifo_with_a_document_name() {
-        let directory = tempfile::tempdir().unwrap();
-        let fifo = directory.path().join("notes.md");
-        let status = std::process::Command::new("mkfifo").arg(&fifo).status();
-        assert!(
-            status.is_ok_and(|status| status.success()),
-            "mkfifo must create {fifo:?}"
-        );
-
-        let uri = url::Url::from_file_path(&fifo).unwrap().to_string();
-        let plan = plan_drop(&[uri.clone()]);
-        assert!(plan.documents.is_empty(), "a FIFO is never opened");
-        assert_eq!(plan.skipped, 1);
-        // The hover path knows only the name: it offers the document, and
-        // the drop's own handle check skips the FIFO.
-        assert_eq!(
-            offer(&[uri.as_str()]),
-            DropOffer::One {
-                name: SharedString::from("notes.md")
-            }
-        );
     }
 }

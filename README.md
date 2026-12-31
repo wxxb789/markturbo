@@ -498,23 +498,22 @@ keyboard and screen-reader acceptance is still pending.
 ## Tests
 
 ```sh
-uv run --locked --project .harness .harness/mt.py check fast   # whitespace, rustfmt, Python tooling tests
+uv run --locked --project .harness .harness/mt.py check fast   # whitespace, rustfmt, hygiene, Python tests
 uv run --locked --project .harness .harness/mt.py check doc    # + mt-core tests
 uv run --locked --project .harness .harness/mt.py check ci     # + Clippy and workspace tests
 ```
 
 Every PR runs the fast preflight, which owns the formatting check. The Rust
 jobs run only on non-draft PRs whose diff touches code: Linux Clippy, mt-core
-and mt-app tests; mt-app and mt-core tests on windows-2025. The macOS arm64
+and mt-app tests; workspace tests on windows-2025. The macOS arm64
 compatibility job is temporarily disabled. Tests use
 the optimized `ci` profile; `check full` keeps the production release profile.
 Test totals are not documented: the command output is the evidence.
 
-UI tests in `crates/mt-app/tests` drive the app headlessly with
-`nsh_testing::Headless`. See [development validation](docs/development.md) for
-focused commands.
+Unit tests are intentionally minimal: a handful of safety gates and opt-in
+measurement probes. See [development validation](docs/development.md).
 
-`check native` runs the native harness's Python unit tests; it is not
+`check native` checks whitespace only; it is not
 acceptance. The four `mt.py accept` harnesses (goal-02, goal-03, goal-06,
 goal-07) have been ported to the nsh UI's automation IDs but have not yet run
 live against an nsh build, so no acceptance evidence exists for the current UI;

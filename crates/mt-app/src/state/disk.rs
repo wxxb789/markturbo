@@ -12,9 +12,6 @@
 use super::*;
 use mt_core::workspace::{Change, Watcher, normalize_path};
 
-#[cfg(test)]
-mod tests;
-
 impl AppState {
     /// Why live watching is off, when it could not start. `None` once the
     /// watcher runs.
@@ -113,17 +110,6 @@ impl AppState {
         if let Some(Err(error)) = result {
             self.watcher_error("watch a document directory", &error);
         }
-    }
-
-    /// The non-recursive document directories watched right now, for a probe
-    /// that pins the watch scope.
-    #[cfg(test)]
-    pub(crate) fn watched_document_directories(&self) -> Vec<PathBuf> {
-        self.watcher
-            .borrow()
-            .as_ref()
-            .map(|watcher| watcher.watched_document_directories())
-            .unwrap_or_default()
     }
 
     /// Drain the watcher's debounced batches, its registration failures and
@@ -266,11 +252,7 @@ impl AppState {
                 if !std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
                     return None;
                 }
-                #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::wait_for_read(&path);
                 let loaded = io::load(&path);
-                #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::wait_for_commit(&path);
                 Some(loaded)
             })
             .await;

@@ -288,7 +288,7 @@ pub enum ReviewDecodeError {
 
 impl ReviewDecodeError {
     /// One content-free classification of a domain decode failure.
-    #[cfg(any(test, feature = "model-transport"))]
+    #[cfg(feature = "model-transport")]
     pub(super) fn from_domain(error: doc_review::ReviewDecodeError) -> Self {
         match error {
             doc_review::ReviewDecodeError::Serde(category) => match category {
@@ -305,7 +305,7 @@ impl ReviewDecodeError {
 
     /// Anchor resolution failures keep their own class; every other schema or
     /// limit failure is a shape failure.
-    #[cfg(any(test, feature = "model-transport"))]
+    #[cfg(feature = "model-transport")]
     pub(super) fn from_validation(error: doc_review::ReviewValidationError) -> Self {
         use doc_review::ReviewValidationError as Validation;
         match error {
@@ -434,7 +434,7 @@ impl ReviewMetadata {
         Ok(metadata)
     }
 
-    #[cfg(any(test, feature = "model-transport", feature = "test-support"))]
+    #[cfg(feature = "model-transport")]
     pub(super) fn with_prompt_version(mut self, prompt_version: &str) -> Self {
         self.prompt_version = prompt_version.to_owned();
         self

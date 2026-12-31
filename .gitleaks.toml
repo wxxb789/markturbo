@@ -13,8 +13,7 @@ useDefault = true
 [allowlist]
 description = "Synthetic test token fixtures and non-secret workflow cache key"
 paths = [
-  '''^\.harness/tests/test_evaluation\.py$''',
-  '''^crates/mt-core/src/review/provider/tests/schema_and_diagnostics\.rs$''',
+  '''^crates/mt-core/src/review/provider/tests\.rs$''',
 ]
 regexTarget = "line"
 regexes = [

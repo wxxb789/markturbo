@@ -80,8 +80,6 @@ impl Discovery {
 #[derive(Debug, Clone, Default)]
 pub struct DiscoveryCache {
     pub(super) global_roots: BTreeMap<PathBuf, CachedRoot>,
-    #[cfg(test)]
-    pub(super) global_scans: usize,
 }
 
 impl DiscoveryCache {
@@ -339,11 +337,6 @@ pub(super) fn cached_root(root: &Path, cache: &mut DiscoveryCache) -> Vec<KeyedS
         && cached.fingerprint.matches(root)
     {
         return cached.skills.clone();
-    }
-
-    #[cfg(test)]
-    {
-        cache.global_scans += 1;
     }
 
     let (skills, fingerprint) = scan_root(root);

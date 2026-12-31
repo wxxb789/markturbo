@@ -6,8 +6,6 @@
 
 mod classify;
 mod paths;
-#[cfg(test)]
-mod tests;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -78,8 +76,6 @@ pub struct Watcher {
 enum Command {
     SetRoot(PathBuf),
     SyncDocumentDirectories(HashSet<PathBuf>),
-    #[cfg(any(test, feature = "test-support"))]
-    Flush(Sender<()>),
 }
 
 #[derive(Default)]
@@ -112,10 +108,6 @@ impl WatchWorker {
                 Command::SyncDocumentDirectories(directories) => {
                     self.desired_directories = directories;
                     self.refresh_document_directories();
-                }
-                #[cfg(any(test, feature = "test-support"))]
-                Command::Flush(done) => {
-                    let _ = done.send(());
                 }
             }
         }
@@ -234,14 +226,10 @@ impl WatchWorker {
     }
 
     fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
-        #[cfg(any(test, feature = "test-support"))]
-        crate::test_probe::wait_for_watch_registration(path);
         self.debouncer.watch(path, mode)
     }
 
     fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
-        #[cfg(any(test, feature = "test-support"))]
-        crate::test_probe::wait_for_watch_registration(path);
         self.debouncer.unwatch(path)
     }
 
@@ -399,28 +387,5 @@ impl Watcher {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         (applied.root_generation, applied.directory_generation)
-    }
-
-    /// Wait until the worker applied every earlier command. Test-only:
-    /// production callers never block on registration.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn flush(&self) {
-        let (done, wait) = channel();
-        if self.commands.send(Command::Flush(done)).is_ok() {
-            let _ = wait.recv();
-        }
-    }
-
-    /// The non-recursive document directories currently watched.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn watched_document_directories(&self) -> Vec<PathBuf> {
-        self.flush();
-        self.applied
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .document_directories
-            .iter()
-            .cloned()
-            .collect()
     }
 }

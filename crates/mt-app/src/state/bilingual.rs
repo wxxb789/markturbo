@@ -242,13 +242,6 @@ impl AppState {
         cache
     }
 
-    /// Install a caller-owned cache. Tests use a `TempDir` so a headless run
-    /// never reads or clears the real per-user cache.
-    #[cfg(test)]
-    pub(crate) fn install_translation_cache_for_test(&self, cache: TranslationCache) {
-        *self.translation_cache.borrow_mut() = Some(cache);
-    }
-
     pub fn set_translation_cache_enabled(&self, enabled: bool) {
         self.settings
             .update(|settings| settings.translation_cache_enabled = enabled);
@@ -308,8 +301,6 @@ impl AppState {
     /// and Edit. The programmatic right-pane scroll is consumed once by
     /// [`Self::sync_bilingual_scroll`], so the pair cannot drive each other.
     pub(crate) fn sync_bilingual_editor_scroll(&self, line: u32) {
-        #[cfg(test)]
-        self.bilingual_editor_line.set(line);
         if self.bilingual_editor_echo.replace(false) || self.bilingual_rendered_source() {
             return;
         }
@@ -498,20 +489,4 @@ fn pane_block(
         translatable: block.translatable,
         stale: false,
     }
-}
-
-/// A fake translation service for a headless run, installed by a test.
-#[cfg(test)]
-pub(crate) fn set_translation_service_for_test(
-    state: &AppState,
-    service: Option<std::sync::Arc<dyn mt_core::translate::TranslationService>>,
-) {
-    *state.translation_fake.borrow_mut() = service;
-}
-
-#[cfg(test)]
-pub(crate) fn translation_service_for_test(
-    state: &AppState,
-) -> Option<std::sync::Arc<dyn mt_core::translate::TranslationService>> {
-    state.translation_fake.borrow().clone()
 }

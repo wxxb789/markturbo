@@ -97,18 +97,7 @@ fn reserve_sibling_path(path: &Path, prefix: &str) -> Result<PathBuf, Reservatio
         }
     };
     drop(file);
-    #[cfg(test)]
-    let reservation_check = crate::test_faults::fire_with(
-        &crate::test_faults::SAVE_RESERVATION,
-        reserved.clone(),
-        Ok(()),
-    );
-    #[cfg(not(test))]
-    let reservation_check: std::io::Result<()> = Ok(());
-    if reservation_check
-        .and_then(|_| std::fs::remove_file(&reserved))
-        .is_err()
-    {
+    if std::fs::remove_file(&reserved).is_err() {
         return Err(ReservationError {
             preserved_paths: existing_paths([&reserved]),
         });

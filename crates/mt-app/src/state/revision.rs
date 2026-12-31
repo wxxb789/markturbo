@@ -200,15 +200,6 @@ impl AppState {
         });
     }
 
-    /// Present `proposal` over the tab on screen, as if a Review of it had
-    /// prepared the proposal: the unit tests' way in, with no provider.
-    #[cfg(test)]
-    pub(crate) fn present_revision(&self, proposal: RevisionProposal) {
-        if let Some(tab_id) = self.active_id() {
-            self.present_revision_for(tab_id, proposal);
-        }
-    }
-
     /// Show a validated proposal for per-change decisions: its hunks in the
     /// field, and a ledger placing them in the text of `tab_id`, the tab the
     /// Review read. Nothing is written until the user accepts a change.

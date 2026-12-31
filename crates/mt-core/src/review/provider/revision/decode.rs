@@ -5,8 +5,6 @@ use std::fmt;
 
 use serde::Deserialize;
 
-#[cfg(any(test, feature = "test-support"))]
-use crate::model::Provider;
 use crate::model::RevisionRequestBinding;
 use crate::review as doc_review;
 use crate::review::ByteRange;
@@ -19,8 +17,6 @@ use super::super::{
     REVISION_MAX_ANSWER_BYTES, REVISION_SCHEMA_VERSION, RevisionAnswers, RevisionError,
     RevisionQuestionCoverage, RevisionQuestionCoverageStatus,
 };
-#[cfg(any(test, feature = "test-support"))]
-use super::super::{REVISION_PROMPT_VERSION, ReviewMetadata};
 
 /// A validated, offline-friendly capture of one Revision response.
 ///
@@ -45,20 +41,6 @@ impl ValidatedRevisionCapture {
 
     pub const fn binding(&self) -> &RevisionRequestBinding {
         &self.binding
-    }
-
-    /// Adapt a decoded, validated offline capture for interaction tests.
-    /// This synthetic transport metadata is unavailable to production builds.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn into_transport_result_for_test(self) -> super::RevisionTransportResult {
-        let metadata = ReviewMetadata::from_response(
-            Provider::OpenAiResponses,
-            "fixture-model",
-            "fixture-model",
-        )
-        .expect("fixture model identifiers are valid")
-        .with_prompt_version(REVISION_PROMPT_VERSION);
-        super::RevisionTransportResult::new(self.proposal, self.question_coverage, metadata)
     }
 }
 

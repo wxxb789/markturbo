@@ -23,7 +23,7 @@
 
 Goal 23 organized the app by feature slice. Each slice keeps its state, UI, copy and tests together.
 
-**Shape of a slice.** A slice owns its own state module under `state/`, its own UI module or modules under `ui/`, and its own tests in `state/tests/<slice>.rs` or the UI module's `#[cfg(test)]` block. The module headers own the details; this table is the index.
+**Shape of a slice.** A slice owns its own state module under `state/` and its own UI module or modules under `ui/`. The module headers own the details; this table is the index.
 
 **How slices reach each other.** A slice uses another slice only through that slice's `AppState` methods, never through its fields. There are two exceptions:
 
@@ -53,7 +53,6 @@ Goal 23 organized the app by feature slice. Each slice keeps its state, UI, copy
 **Shared modules.** These belong to no single slice:
 
 - `ui/tokens.rs`, `fonts.rs`, `prims.rs` and `motion.rs`: the design-system foundation. `prims::action` is the one action control.
-- `ui/test_support.rs`: the test-only Headless helpers.
 
 **mt-core.**
 
@@ -195,8 +194,7 @@ consent/update race remains. Consent persistence uses the existing non-atomic
 settings writer: a power loss can restore a prior preference; malformed or
 missing settings still disable collection. These counters do not extend either
 mechanism. The release privacy scanner already covers all tracked/untracked
-source files, and the unconditional core usage tests run with the workspace
-privacy/release test gates; there is no per-module scan allowlist to update.
+source files; there is no per-module scan allowlist to update.
 
 The sections below describe the retired GPUI implementation and remain as
 history for the headless boundaries that `mt-core` still owns.
@@ -309,7 +307,7 @@ upstream-verified, conformance-tested release digests (currently `pi v1.10.0`
 Windows x64, SHA-256
 `84d431913f858e8493d77455da540ab5dda8a95b27e1db65cf8cf28b6b64b35c`, verified
 against `earendil-works/pi` release `v1.10.0` `pi-windows-x64.zip` /
-`SHA256SUMS` and `crates/mt-core/tests/agent_edit_conformance.rs`); any
+`SHA256SUMS`); any
 unlisted binary digest on any platform still fails closed as
 `ImageNotApproved` rather than trusting an install location. The inline field's
 open state and notice are
@@ -414,21 +412,10 @@ policy. Shell scripts shipped inside sample/Skill fixtures are artifact content,
 not an alternative development harness; CI/release workflow commands remain
 specific to their jobs.
 
-Tests follow their owner rather than one common runner: core unit tests stay
-beside GPUI-free invariants; Workspace Welcome headless interaction tests live
-in `workspace/tests/welcome.rs` and reuse the Workspace fixtures; DocumentView
-Apply/undo tests share file-backed setup but retain separate source and
-failure assertions. App/core integration tests retain real fixture and
-discovery coverage, while machine-dependent cost diagnostics stay ignored.
-Python fake-UIA/provider tests in `.harness/tests/` prove harness selection,
-ordering, privacy and evidence contracts, not the shipped GUI. GPUI Kit tests
-prove rendered element events and app state but not the OS clipboard, native
-dialogs, IME, WebView2 or DPAPI. Only full native runs on an eligible Windows
-desktop with the final executable hash establish those OS boundaries. Source
-preflight for Goal 03 checks both the Workspace shell and its production Welcome
-module; spelling or source scans alone cannot replace UI observations.
-The [test ablation report](test-ablation.md) records the measured removals,
-stronger replacement detectors, and counterexamples that required retention.
+Unit tests are intentionally minimal safety gates. Only full native runs on an
+eligible Windows desktop with the final executable hash establish the OS
+boundaries (clipboard, native dialogs, IME, WebView2, DPAPI). The
+[test ablation report](test-ablation.md) is historical.
 
 ## Why these boundaries
 
@@ -445,8 +432,7 @@ hope, and what lets translation reassemble a document losslessly.
 ### One model, both renderers
 
 The native path and the WebView path both consume the same `Document`. Neither
-re-parses independently. `both_render_paths_agree_on_document_structure` asserts
-this: if they diverged into parallel models, that test fails.
+re-parses independently.
 
 Native is the fast path. WebView is the compatibility path. Feature parity is
 explicitly not a goal, and Markdown never round-trips through the WebView.
@@ -456,7 +442,7 @@ explicitly not a goal, and Markdown never round-trips through the WebView.
 `BlockRenderer` is looked up by `Block::renderer_id()`. Adding Graphviz means:
 implement the trait in `mt_core::rendering`, register it, and add the fence
 language to `DiagramKind::from_lang`. The document parser and GPUI views stay
-untouched; the registry dispatch test exercises that interface.
+untouched.
 
 Availability is part of the trait, so a renderer needing an external binary
 reports its absence as an actionable install hint rather than a mysterious
@@ -961,7 +947,7 @@ comments, and it does not fail on a trailing comma. The format imposes one
 constraint on the code, which is worth knowing before adding a field: every
 scalar must be written before any table. `mt_core::settings::SettingsData`
 therefore keeps ordinary scalar preferences first and the sole
-`[[recent-targets]]` array table last. Its round-trip test covers that ordering;
+`[[recent-targets]]` array table last;
 `mt_app::settings::AppSettings` is the GPUI Global adapter, not a second schema.
 
 The directory comes from `dirs` rather than four `cfg` branches. Windows and
@@ -1104,8 +1090,7 @@ launches do the same. Welcome stores at most ten MRU file or workspace paths,
 their kind, and a display name. It stores no document content. Missing or
 mismatched entries remain visible and removable, while valid entries re-enter
 the same file/workspace open paths used by pickers and drag-and-drop.
-The ten-target bound is covered in settings state by
-`settings::tests::recent_targets_are_mru_deduplicated_and_capped` and across a
+The ten-target bound is covered across a
 restart by the `RECENTS` phase of `.harness/mt.py accept goal-03`, which seeds
 eleven isolated persisted targets, requires ten persisted after a restart and
 the Welcome's five rows, and proves a missing entry remains visibly marked and

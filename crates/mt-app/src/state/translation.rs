@@ -15,22 +15,6 @@ use mt_core::translate::{
 
 use super::*;
 
-#[cfg(any(test, feature = "test-vault"))]
-static SUPERSEDED_TRANSLATIONS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-/// How many successful translation answers were dropped because their
-/// request was withdrawn while the model worked.
-#[cfg(any(test, feature = "test-vault"))]
-pub fn translation_superseded() -> usize {
-    SUPERSEDED_TRANSLATIONS.load(Ordering::Acquire)
-}
-
-#[cfg(any(test, feature = "test-vault"))]
-pub(crate) fn note_superseded_translation() {
-    SUPERSEDED_TRANSLATIONS.fetch_add(1, Ordering::Release);
-}
-
 /// A bilingual Translation prepared and disclosed, waiting for its
 /// hold-to-send.
 pub(crate) struct PendingTranslation {
@@ -265,21 +249,8 @@ impl AppState {
         let ticket = self
             .translation_request
             .begin((), Some(Arc::clone(&cancelled)));
-        #[cfg(test)]
-        let fake = super::bilingual::translation_service_for_test(self);
         self.spawn_task(async move {
             let result = blocking(move || {
-                #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::wait_for_translation_start();
-                #[cfg(test)]
-                if let Some(service) = fake {
-                    return request.execute_with(
-                        &target_for_request,
-                        service.as_ref(),
-                        &cancelled,
-                        TRANSLATION_REQUEST_TIMEOUT,
-                    );
-                }
                 let service = prepared.authorize_service(authorization)?;
                 request.execute_with(
                     &target_for_request,
@@ -292,13 +263,7 @@ impl AppState {
             let withdrawn =
                 cancel_requested.load(Ordering::Acquire) || !state.translation_request.owns(ticket);
             state.translation_request.finish(ticket);
-            #[cfg(any(test, feature = "test-vault"))]
-            crate::test_vault::note_translation_finished();
             if withdrawn {
-                #[cfg(any(test, feature = "test-vault"))]
-                if matches!(result, Ok(Ok(_))) {
-                    note_superseded_translation();
-                }
                 return;
             }
             match result {

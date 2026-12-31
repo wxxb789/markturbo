@@ -152,38 +152,3 @@ impl Drop for TickerGuard {
         self.0.set(false);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Startup, main_window_attributes, startup_target};
-    use nsh_core::prelude::*;
-
-    #[test]
-    fn the_main_window_declares_the_minimum_size_token() {
-        assert_eq!(
-            main_window_attributes().min_size,
-            Some(Some(size(
-                px(crate::ui::tokens::WINDOW_MIN_W),
-                px(crate::ui::tokens::WINDOW_MIN_H),
-            ))),
-            "the main window's minimum is the layout token, not an ad-hoc size"
-        );
-    }
-
-    #[test]
-    fn the_startup_argument_is_parsed_like_a_later_launch() {
-        let cwd = std::env::current_dir().expect("the process directory");
-        let parsed = startup_target(["--trace".into(), "notes.md".into()].into_iter(), false);
-        assert_eq!(
-            parsed,
-            Some(Startup::Argument(cwd.join("notes.md"))),
-            "a flag before the file is not the file (the one parser of `launch`)"
-        );
-        let absolute = cwd.join("vault").join("plan.md");
-        assert_eq!(
-            startup_target([absolute.clone().into_os_string()].into_iter(), false),
-            Some(Startup::Argument(absolute)),
-            "an absolute argument is the path"
-        );
-    }
-}

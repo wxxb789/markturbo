@@ -152,9 +152,7 @@ impl AppState {
         self.begin_agent_edit(tab, &text, (start, end), action, instruction, language);
     }
 
-    /// Freeze `range` of `text` and prepare one adapter run. Split from
-    /// [`start_agent_edit_with`](Self::start_agent_edit_with) so a headless
-    /// test can drive the same path without a mounted editor. Only the
+    /// Freeze `range` of `text` and prepare one adapter run. Only the
     /// allocation-light request validation runs here; image discovery,
     /// hashing, scratch creation and argv verification run on a worker thread
     /// and return through the app's async task, so no filesystem I/O blocks
@@ -658,10 +656,6 @@ impl AppState {
     /// The runtime a production invocation uses: the shared model settings and
     /// credential, the built-in manifest and discovery hints.
     fn agent_edit_runtime(&self) -> Result<AgentEditRuntime, AgentEditError> {
-        #[cfg(test)]
-        if let Some(runtime) = self.agent_edit_runtime_for_test.borrow().as_ref() {
-            return Ok(runtime.clone());
-        }
         let settings = self.settings_snapshot();
         let prepared = PreparedReview::from_settings(&settings, self.credential_vault())
             .map_err(|_| AgentEditError::ProviderConfigInvalid)?;
@@ -678,28 +672,6 @@ impl AppState {
             prepared.credential_secret(),
         )?;
         Ok(AgentEditRuntime::new(provider))
-    }
-
-    /// Install the deterministic stub runtime for a headless test.
-    #[cfg(test)]
-    pub(crate) fn install_agent_edit_runtime_for_test(&self, runtime: AgentEditRuntime) {
-        *self.agent_edit_runtime_for_test.borrow_mut() = Some(runtime);
-    }
-
-    /// Freeze `start..end` of the active document without a mounted editor.
-    #[cfg(test)]
-    pub(crate) fn begin_agent_edit_for_test(
-        &self,
-        start: usize,
-        end: usize,
-        action: AgentEditAction,
-    ) {
-        let Some(tab) = self.active_tab() else {
-            return;
-        };
-        let text = tab.text.get().to_string();
-        let language = self.settings.get().language;
-        self.begin_agent_edit(tab, &text, (start, end), action, "", language);
     }
 }
 

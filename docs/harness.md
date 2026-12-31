@@ -13,9 +13,8 @@ uv run --locked --project .harness .harness/mt.py <command>
 
 `.harness/pyproject.toml` declares the small Python environment used by the
 tooling and `.harness/uv.lock` pins its complete resolved dependency graph.
-Pillow is installed on every platform for the portable visual-matrix tests;
-`pywinauto` remains Windows-only for native automation. `pyyaml` is a dev
-dependency of the CI-parity test only.
+Pillow is installed on every platform for the visual matrix;
+`pywinauto` remains Windows-only for native automation.
 
 Every listed test is required. Native UI acceptance cannot enter a test run
 through discovery, so the list in `markturbo_tools/checks.py` is deliberately
@@ -34,15 +33,6 @@ explicit.
 | `accept` | runs a Goal 02/03/06/07 native harness, or every goal in one session with `all` |
 | `visual` | captures the Goal 09 release-build state matrix on Windows |
 | `arch-metrics` | prints the Goal 23 size and coupling measures as one JSON document |
-
-A-B-B-A scheduling, arithmetic and paired-sample tests are in the explicit
-`test_probe` suite and run with `fast`, `ci` and `full`. Actual Windows process
-measurements remain explicit `probe` commands; the portable test uses synthetic
-callbacks and does not report a performance result.
-
-Goal 07's deterministic loopback protocol tests run in the explicit
-`test_native_goal07_provider` suite. The fake-UIA tests exercise harness logic
-without a desktop; they do not replace native acceptance.
 
 `release` owns the Windows installer contract. `versions` requires Cargo,
 `crates/mt-app/nsh.json` and the release tag to agree; `package` builds

@@ -299,6 +299,3 @@ const HALO: f32 = 0.06;
 pub fn heat_levels(heat: Heat, cold: f32, ember: f32, hot: f32) -> AnimatedNode {
     heat.levels(cold, ember, hot)
 }
-
-#[cfg(test)]
-mod tests;

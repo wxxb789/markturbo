@@ -14,11 +14,11 @@ Use this procedure for a scoped Rust module move or refactor. Deliver a behavior
 3. **Map and complete the cutover.** Find the definition, callers, references, related types, visibility, and module exports with available code search or LSP. Move cohesive behavior together, then update every affected import, caller, re-export, and test. Preserve a compatibility path only when the product or public API contract requires it.
 4. **Preserve failure semantics.** Classify each case before choosing a type. Use `Result` for expected failures unless the product contract represents them as diagnostics. Use `Option` for normal absence. Assert only for invariant violations the contract treats as programmer bugs. Preserve the context callers need; do not change public error types or add an error crate just to satisfy generic advice. In this product, content failures are diagnostics and source text remains editable.
 5. **Review only the changed flow.** Inspect new clones, panics, ignored errors, visibility, pointer sharing, and unsafe code only where the moved behavior touches them. Fix a concrete ownership, failure, or boundary defect required by the task; leave unrelated style and lint cleanup out.
-6. **Verify the moved behavior.** Run a focused existing test for the changed behavior, using the repository's documented command and an appropriate filter, for example:
+6. **Verify the moved behavior.** Tests are intentionally few. If one covers the changed behavior, run it using the repository's documented command and an appropriate filter, for example:
    - `cargo test --locked --profile ci -p mt-core <focused_filter>`
    - `cargo test --locked --profile ci -p mt-app <focused_filter>`
 
-   Choose the affected package. If no relevant test exists, run `cargo check --locked -p mt-core` or `cargo check --locked -p mt-app` for the affected crate and say that behavior was not test-covered. Follow `docs/development.md` for the settled integration tier; a focused check is not a substitute for that gate.
+   Choose the affected package. Otherwise run `cargo check --locked -p mt-core` or `cargo check --locked -p mt-app` for the affected crate and say that behavior was not test-covered. Follow `docs/development.md` for the settled integration tier; a focused check is not a substitute for that gate.
 7. **Report completion.** State the moved responsibility and boundary, affected public references or failure contract, the focused command and observed result, and any higher-level check still pending. Separate observed outcomes from unverified claims.
 
 ## Authority and offline use

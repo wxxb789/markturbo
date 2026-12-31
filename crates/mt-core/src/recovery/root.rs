@@ -25,8 +25,6 @@ pub(super) struct ProductionRootGuard {
 impl ProductionRootGuard {
     pub(super) fn acquire(root: &Path) -> Result<Self, RecoveryError> {
         let directory = open_root_guard_handle(root)?;
-        #[cfg(all(test, windows))]
-        crate::test_faults::fire(&crate::test_faults::ROOT_ACQUISITION, ());
         let metadata = directory.metadata()?;
         if crate::fs_primitives::opened_metadata_is_reparse(&metadata) {
             return Err(RecoveryError::Unavailable(

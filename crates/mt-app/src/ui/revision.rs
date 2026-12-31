@@ -314,6 +314,3 @@ fn watch_heat(hunks: Signal<Vec<RevisionHunkView>>, now: Signal<RevisionDecision
         heat.ignite_hold();
     });
 }
-
-#[cfg(test)]
-mod tests;

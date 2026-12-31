@@ -73,7 +73,6 @@ impl Pane {
         }
     }
 
-    #[cfg_attr(test, allow(dead_code))]
     pub(crate) fn stored(self) -> mt_core::settings::DocumentPane {
         match self {
             Pane::Source => mt_core::settings::DocumentPane::Source,
@@ -155,13 +154,6 @@ impl Tab {
         } else {
             pane.web()
         }
-    }
-
-    /// The newest preview rebuild ticket. The coalescing tests use it to
-    /// hand [`commit`] an older generation than the one already on screen.
-    #[cfg(test)]
-    pub(crate) fn preview_ticket(&self) -> Ticket {
-        self.preview_generation.latest()
     }
 
     // The exact spelling only: `Plan.md` and `plan.md` are two documents,
@@ -341,16 +333,4 @@ pub enum CredentialStatus {
     Environment,
     /// The secure store could not be read.
     Unavailable,
-}
-
-/// What the last local focus move handed the keyboard to, for the lib tests:
-/// one per app, so parallel tests cannot see each other's focus.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FocusTarget {
-    Editor,
-    Document(u64),
-    Guard,
-    Palette,
-    Compare,
 }

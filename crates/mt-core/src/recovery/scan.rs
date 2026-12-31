@@ -245,14 +245,6 @@ impl RecoveryStore {
         self.scan_locked(now, ScanPurpose::Recovery, None, marked_keys)
     }
 
-    #[cfg(test)]
-    pub(super) fn scan_retention_locked(
-        &self,
-        now: SystemTime,
-    ) -> Result<ScanState, RecoveryError> {
-        self.scan_retention_locked_excluding_marked(now, &HashSet::new())
-    }
-
     fn scan_retention_locked_excluding_marked(
         &self,
         now: SystemTime,
@@ -261,23 +253,12 @@ impl RecoveryStore {
         self.scan_retention_locked_excluding_and_marked(now, &HashSet::new(), marked_keys)
     }
 
-    #[cfg(test)]
-    pub(super) fn scan_retention_locked_excluding(
-        &self,
-        now: SystemTime,
-        replacement_keys: &HashSet<RecoveryKey>,
-    ) -> Result<ScanState, RecoveryError> {
-        self.scan_retention_locked_excluding_and_marked(now, replacement_keys, &HashSet::new())
-    }
-
     fn scan_retention_locked_excluding_and_marked(
         &self,
         now: SystemTime,
         replacement_keys: &HashSet<RecoveryKey>,
         marked_keys: &HashSet<RecoveryKey>,
     ) -> Result<ScanState, RecoveryError> {
-        #[cfg(test)]
-        self.failures.retention_scans.fetch_add(1, Ordering::SeqCst);
         self.scan_locked(
             now,
             ScanPurpose::Retention,
@@ -293,8 +274,6 @@ impl RecoveryStore {
         marked_keys: &HashSet<RecoveryKey>,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<CancellableScan, RecoveryError> {
-        #[cfg(test)]
-        self.failures.retention_scans.fetch_add(1, Ordering::SeqCst);
         self.scan_locked_cancellable(
             now,
             ScanPurpose::Retention,

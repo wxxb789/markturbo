@@ -377,11 +377,6 @@ fn voice<T: IntoReactive<SharedString>>(
     language: Language,
     stale: bool,
 ) -> impl IntoElement + use<T> {
-    #[cfg(test)]
-    let optics = global::<Option<tokens::CjkOptics>>()
-        .get_untracked()
-        .unwrap_or(tokens::CJK_OPTICS);
-    #[cfg(not(test))]
     let optics = tokens::CJK_OPTICS;
     let (ink, ember, hot) = heat_colors(stale);
     prims::script_text(content, TYPE_MODEL, WEIGHT_MODEL, optics)
@@ -434,6 +429,3 @@ fn model_line(language: Language) -> f32 {
         TYPE_MODEL_LINE
     }
 }
-
-#[cfg(test)]
-mod tests;

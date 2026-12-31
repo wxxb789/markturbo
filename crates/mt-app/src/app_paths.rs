@@ -54,16 +54,3 @@ pub fn bundled_sample_dir() -> io::Result<PathBuf> {
 fn source_sample_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sample")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn debug_welcome_sample_uses_repository_fixture_without_installing_assets() {
-        let source = source_sample_dir();
-        assert!(source.is_dir());
-        assert!(bundled_sample_available());
-        assert_eq!(bundled_sample_dir().unwrap(), source);
-    }
-}

@@ -22,9 +22,6 @@ use std::sync::atomic::{AtomicU8, Ordering};
 #[cfg(feature = "model-transport")]
 mod transport;
 
-#[cfg(test)]
-mod tests;
-
 /// The pinned download: the 2.005R release's Simplified Chinese subset.
 pub const URL: &str = "https://raw.githubusercontent.com/adobe-fonts/source-han-sans/2.005R/Variable/OTF/Subset/SourceHanSansCN-VF.otf";
 /// The host [`URL`] names, as the disclosure states it.
@@ -46,8 +43,7 @@ const PARTIAL_SUFFIX: &str = ".part";
 /// Every disk operation on the companion file holds the lifecycle lock;
 /// only the network fetch runs outside it.
 ///
-/// Built from the pinned constants ([`CompanionFont::in_data_dir`]); only a
-/// test build can name another source ([`CompanionFont::with_source`]).
+/// Built from the pinned constants ([`CompanionFont::in_data_dir`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompanionFont {
     dir: PathBuf,
@@ -148,18 +144,6 @@ impl CompanionFont {
     /// ([`crate::runtime_paths::data_dir`]); `None` without one.
     pub fn locate() -> Option<Self> {
         Some(Self::in_data_dir(&crate::runtime_paths::data_dir()?))
-    }
-
-    /// A test's own source: `url` serves the file, and `expected` is the
-    /// exact file that must arrive. Not compiled into a release build.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_source(data_dir: &Path, url: &str, expected: &[u8]) -> Self {
-        Self {
-            dir: data_dir.join("fonts"),
-            url: url.to_owned(),
-            size: expected.len() as u64,
-            sha256: crate::hex::sha256(expected),
-        }
     }
 
     /// The size the file must have, in bytes (the progress total).

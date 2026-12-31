@@ -306,15 +306,6 @@ impl UsageStore {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn open_in(data_root: &Path, consent_path: &Path, enabled: bool) -> Self {
-        Self {
-            path: Some(data_root.join("usage.json")),
-            consent_path: Some(consent_path.to_path_buf()),
-            enabled,
-        }
-    }
-
     pub fn enabled(&self) -> bool {
         self.enabled
     }
@@ -372,12 +363,6 @@ impl UsageStore {
             STAGING_SUFFIX,
         )?;
         staged.write_all(&bytes)?;
-        #[cfg(test)]
-        crate::test_faults::fire_with(
-            &crate::test_faults::ATOMIC_WRITE_STAGED,
-            staged.path().to_path_buf(),
-            Ok(()),
-        )?;
         staged.sync_all()?;
         staged.persist_noclobber(destination)?;
         Ok(())
@@ -436,10 +421,6 @@ impl UsageStore {
     }
 
     fn lock_settings_writes(&self) -> io::Result<crate::process_lock::Guard> {
-        #[cfg(test)]
-        if let Some(path) = self.consent_path.as_deref() {
-            return crate::process_lock::settings_write_for_path(path);
-        }
         crate::process_lock::settings_write()
     }
 
@@ -509,6 +490,3 @@ impl UsageStore {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

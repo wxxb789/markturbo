@@ -21,8 +21,6 @@ use crate::diagnostic::{Diagnostic, Severity};
 
 mod discovery;
 mod parse;
-#[cfg(test)]
-mod tests;
 
 pub(crate) use discovery::discover_from_roots;
 pub use discovery::{

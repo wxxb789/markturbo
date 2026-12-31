@@ -32,16 +32,15 @@ deferred in [TODO](TODO.md).
 The pull-request `macos-15` arm64 job and nightly macOS leg are temporarily
 disabled. When enabled, the PR job builds the locked `mt-app` release
 executable, verifies the Mach-O arm64 slice, and runs the headless `mt-core`
-suite (`cargo nextest run --locked --cargo-profile ci -p mt-core --features
-model-transport,test-support`). The headless `mt-app`
-suite runs per pull request on Linux (`check ci`) and Windows
-(`release-tests`); the nightly workflow still runs the release-profile
-`mt-app` suite on Windows. The old GPUI startup-trace launch
+tests (`cargo nextest run --locked --cargo-profile ci -p mt-core --features
+model-transport,test-support`).
+`mt-app` tests run per pull request on Linux and Windows; the nightly workflow also
+runs them in the release profile on Windows. The old GPUI startup-trace launch
 check was removed with the GPUI shell; a native first-frame check on the nsh
 backend remains a pending acceptance step.
 
 This is evidence only that a locked source build produces an arm64 Mach-O
-executable and that the headless `mt-core` suite passes on the hosted CI
+executable and that the headless `mt-core` tests pass on the hosted CI
 runner. It is not a screenshot or a general usability check, and does not
 verify the binary reported by a user, other macOS versions or Macs, a `.app`
 bundle, Developer ID signing, notarization, or a published macOS artifact. The
@@ -64,10 +63,8 @@ Web-preview interaction on a Mac remains unverified by this CI check.
 
 Apple silicon requires a valid executable signature, but the ad-hoc signature
 normally created by the linker is not a Developer ID distribution signature.
-The PR job only reads the Mach-O architecture and never executes the binary. The
-former nightly macOS app tests exercised signature integrity headlessly without
-re-signing; nothing in CI establishes Gatekeeper
-approval for a downloaded file. macOS bundle staging, Developer ID signing,
+The PR job only reads the Mach-O architecture and never executes the binary.
+Nothing in CI establishes Gatekeeper approval for a downloaded file. macOS bundle staging, Developer ID signing,
 notarization and Finder launch are not implemented by
 this Windows-only release pipeline. See [Apple's signing requirement](https://developer.apple.com/documentation/macos-release-notes/macos-big-sur-11_0_1-universal-apps-release-notes)
 and [notarization contract](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).

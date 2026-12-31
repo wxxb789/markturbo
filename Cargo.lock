@@ -2584,7 +2584,6 @@ dependencies = [
 name = "mt-app"
 version = "0.2.0"
 dependencies = [
- "anyhow",
  "dirs",
  "encoding_rs",
  "env_logger",
@@ -2602,11 +2601,8 @@ dependencies = [
  "nsh-platform-macos",
  "nsh-platform-windows",
  "nsh-testing",
- "proc-macro2",
- "roxmltree 0.20.0",
  "rust-embed",
  "serde_json",
- "syn 3.0.10",
  "tempfile",
  "tracing",
  "unicode-script",

@@ -14,8 +14,6 @@
 
 mod camera;
 mod style;
-#[cfg(test)]
-mod tests;
 
 use std::cell::Cell;
 
@@ -58,18 +56,11 @@ fn source_document(state: AppState, tab: Tab) -> impl IntoElement {
     let document_tab = tab.id;
     state.attach_document_view(document_tab, reference);
     let focus_state = state.clone();
-    #[cfg(test)]
-    let reported_focus = state.clone();
     view()
         .test_id("document")
         .focusable(move || !focus_state.shows_full_preview())
         .element_ref(&reference)
-        .on_focus(move || {
-            #[cfg(test)]
-            reported_focus
-                .focus_last
-                .set(Some(crate::state::FocusTarget::Document(document_tab)));
-        })
+        .on_focus(move || {})
         .flex_1()
         .h(relative(1.0))
         // Banners belong above the document, outside this inset.
@@ -107,15 +98,9 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
     let focuses = signal(0u64);
     let editor_box = element_ref();
     let focus_state = state.clone();
-    #[cfg(test)]
-    let box_focus_state = state.clone();
     editor_box.on_focus_in(move || {
         focuses.update(|count| *count += 1);
         focus_state.source_editor_focused.set(true);
-        #[cfg(test)]
-        box_focus_state
-            .focus_last
-            .set(Some(crate::state::FocusTarget::Editor));
     });
     let blur_state = state.clone();
     editor_box.on_focus_out(move || blur_state.source_editor_focused.set(false));
@@ -214,14 +199,8 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
                         .w_full()
                         .flex_1()
                         .on_focus({
-                            #[cfg(test)]
-                            let focus_state = state.clone();
                             move || {
                                 focuses.update(|count| *count += 1);
-                                #[cfg(test)]
-                                focus_state
-                                    .focus_last
-                                    .set(Some(crate::state::FocusTarget::Editor));
                             }
                         })
                         .on_change(move |value: &SharedString| {

@@ -10,8 +10,6 @@ pub mod provider;
 mod result;
 pub mod revision;
 mod skill_package;
-#[cfg(test)]
-mod tests;
 mod wire;
 
 use std::path::Path;

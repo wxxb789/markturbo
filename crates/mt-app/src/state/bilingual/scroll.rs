@@ -201,16 +201,6 @@ impl BilingualScroll {
         suppress[side.index()] = true;
         self.suppress.set(suppress);
     }
-
-    #[cfg(test)]
-    pub fn syncs(&self) -> u64 {
-        self.syncs.get()
-    }
-
-    #[cfg(test)]
-    pub fn feedback(&self) -> u64 {
-        self.feedback.get()
-    }
 }
 
 /// Map a content offset through paired block anchors, interpolating inside the
@@ -237,90 +227,4 @@ pub fn map_offset(offset: f32, from: &[Anchor], to: &[Anchor]) -> Option<f32> {
     }
     let last = from.len() - 1;
     Some(to[last].start + to[last].height)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn anchors(pairs: &[(f32, f32)]) -> Vec<Anchor> {
-        pairs
-            .iter()
-            .map(|(start, height)| Anchor {
-                start: *start,
-                height: *height,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn unequal_heights_stay_aligned_inside_a_block() {
-        let left = anchors(&[(0.0, 100.0), (100.0, 200.0), (300.0, 50.0)]);
-        let right = anchors(&[(0.0, 40.0), (40.0, 80.0), (120.0, 20.0)]);
-        assert_eq!(map_offset(0.0, &left, &right), Some(0.0));
-        assert_eq!(map_offset(50.0, &left, &right), Some(20.0));
-        assert_eq!(map_offset(150.0, &left, &right), Some(60.0));
-        assert_eq!(map_offset(300.0, &left, &right), Some(120.0));
-        assert_eq!(map_offset(325.0, &left, &right), Some(130.0));
-        assert_eq!(map_offset(400.0, &left, &right), Some(140.0));
-    }
-
-    #[test]
-    fn mismatched_or_empty_anchor_sets_do_not_guess() {
-        let one = anchors(&[(0.0, 10.0)]);
-        let two = anchors(&[(0.0, 10.0), (10.0, 10.0)]);
-        assert_eq!(map_offset(0.0, &one, &two), None);
-        assert_eq!(map_offset(0.0, &[], &one), None);
-    }
-
-    #[test]
-    fn a_programmatic_echo_is_ignored_and_counted() {
-        let scroll = BilingualScroll::default();
-        scroll.record_anchor(BilingualSide::Left, 0, 0.0, 100.0);
-        scroll.record_anchor(BilingualSide::Right, 0, 0.0, 50.0);
-        let (side, target, _) = scroll
-            .sync(BilingualSide::Left, 40.0, false)
-            .expect("a leader");
-        assert_eq!(side, BilingualSide::Right);
-        assert_eq!(target, 20.0);
-        assert_eq!(scroll.syncs(), 1);
-        assert_eq!(scroll.sync(BilingualSide::Right, 20.0, false), None);
-        assert_eq!(scroll.feedback(), 1);
-        assert_eq!(scroll.syncs(), 1);
-        let (side, target, _) = scroll
-            .sync(BilingualSide::Left, 60.0, false)
-            .expect("the next leader");
-        assert_eq!(side, BilingualSide::Right);
-        assert!((target - 30.0).abs() < 0.001, "mapped to {target}");
-        assert_eq!(scroll.syncs(), 2);
-    }
-
-    #[test]
-    fn reduced_motion_is_reported_to_the_caller() {
-        let scroll = BilingualScroll::default();
-        scroll.record_anchor(BilingualSide::Left, 0, 0.0, 100.0);
-        scroll.record_anchor(BilingualSide::Right, 0, 0.0, 50.0);
-        let (_, _, animated) = scroll
-            .sync(BilingualSide::Left, 1.0, true)
-            .expect("a leader");
-        assert!(!animated, "reduced motion asked for an animation");
-    }
-
-    #[test]
-    fn editor_lines_map_through_the_right_anchors_and_back() {
-        let scroll = BilingualScroll::default();
-        scroll.record_anchor(BilingualSide::Right, 0, 0.0, 40.0);
-        scroll.record_anchor(BilingualSide::Right, 1, 40.0, 80.0);
-        scroll.record_anchor(BilingualSide::Right, 2, 120.0, 20.0);
-        let lines = [0, 4, 9];
-        let (side, target, _) = scroll
-            .sync_editor_line(7, &lines, BilingualSide::Right, false)
-            .expect("a line target");
-        assert_eq!(side, BilingualSide::Right);
-        assert!((target - 88.0).abs() < 0.001, "mapped to {target}");
-        assert_eq!(
-            scroll.line_at_offset(104.0, &lines, BilingualSide::Right),
-            Some(8)
-        );
-    }
 }

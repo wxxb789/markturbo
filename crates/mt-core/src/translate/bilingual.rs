@@ -327,6 +327,3 @@ fn push_block(blocks: &mut Vec<BilingualBlock>, doc: &Document, range: std::ops:
         translatable,
     });
 }
-
-#[cfg(test)]
-mod tests;

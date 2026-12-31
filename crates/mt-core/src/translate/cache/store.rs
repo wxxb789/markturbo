@@ -35,11 +35,6 @@ const WAL_FRAME_HEADER: u64 = 24;
 /// Pages a fresh table, its index and the schema need before the first row.
 const SCHEMA_PAGES: u64 = 8;
 
-#[cfg(test)]
-type PreTruncateObserver = Arc<dyn Fn(u64) + Send + Sync>;
-#[cfg(test)]
-type BeforeCommitHook = Arc<dyn Fn() + Send + Sync>;
-
 /// The disk bound for one cache instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheBudget {
@@ -103,10 +98,6 @@ struct Shared {
     refusal: Option<Refusal>,
     disable_checkpoint_on_close: bool,
     state: Mutex<State>,
-    #[cfg(test)]
-    pre_truncate: Mutex<Option<PreTruncateObserver>>,
-    #[cfg(test)]
-    before_commit: Mutex<Option<BeforeCommitHook>>,
 }
 
 struct State {
@@ -129,25 +120,6 @@ impl TranslationCache {
             enabled,
             true,
         )
-    }
-
-    /// Open at an explicit data directory. Tests own this root; production
-    /// uses [`Self::open`], which resolves `$MARKTURBO_DATA_DIR`.
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
-    pub fn open_in(dir: &Path, budget: CacheBudget, enabled: bool) -> Self {
-        Self::build(budget, paths::cache_location_in(dir), enabled, true)
-    }
-
-    /// Open at an explicit directory without the production close checkpoint
-    /// disable. Test-only: the negative control must exercise this cache's
-    /// own open path, not a separately configured raw connection.
-    #[cfg(test)]
-    pub(crate) fn open_in_without_close_disable(
-        dir: &Path,
-        budget: CacheBudget,
-        enabled: bool,
-    ) -> Self {
-        Self::build(budget, paths::cache_location_in(dir), enabled, false)
     }
 
     fn build(
@@ -174,10 +146,6 @@ impl TranslationCache {
                     page_size: 4096,
                     failed: false,
                 }),
-                #[cfg(test)]
-                pre_truncate: Mutex::new(None),
-                #[cfg(test)]
-                before_commit: Mutex::new(None),
             }),
         }
     }
@@ -280,16 +248,6 @@ impl TranslationCache {
             if !self.shared.ensure_headroom(&mut state, &path, required) {
                 continue;
             }
-            #[cfg(test)]
-            if let Some(hook) = self
-                .shared
-                .before_commit
-                .lock()
-                .expect("the commit hook")
-                .clone()
-            {
-                hook();
-            }
             if !self.shared.verify(&mut state, &path) {
                 break;
             }
@@ -328,52 +286,6 @@ impl TranslationCache {
         }
         state.failed = false;
         true
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_pre_truncate_observer(&self, observer: impl Fn(u64) + Send + Sync + 'static) {
-        *self.shared.pre_truncate.lock().expect("the observer") = Some(Arc::new(observer));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_before_commit_hook(&self, hook: impl Fn() + Send + Sync + 'static) {
-        *self.shared.before_commit.lock().expect("the hook") = Some(Arc::new(hook));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn close_for_test(&self) {
-        self.shared.lock().connection = None;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_connection_for_test<R>(
-        &self,
-        f: impl FnOnce(&mut Connection) -> R,
-    ) -> Option<R> {
-        let mut state = self.shared.lock();
-        let path = self.shared.path.clone()?;
-        self.shared.connection(&mut state, &path, true).map(f)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn evict_lru_for_test(&self) -> bool {
-        let mut state = self.shared.lock();
-        let Some(path) = self.shared.path.clone() else {
-            return false;
-        };
-        self.shared.evict_lru(&mut state, &path)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn row_count_for_test(&self) -> i64 {
-        self.with_connection_for_test(|connection| {
-            connection
-                .query_row("SELECT COUNT(*) FROM translation_cache", [], |row| {
-                    row.get(0)
-                })
-                .unwrap_or(0)
-        })
-        .unwrap_or(0)
     }
 }
 
@@ -627,10 +539,6 @@ impl Shared {
             return false;
         }
         let observed = footprint_of(path);
-        #[cfg(test)]
-        if let Some(observer) = self.pre_truncate.lock().expect("the observer").clone() {
-            observer(observed);
-        }
         if observed > self.budget.cap_bytes {
             return false;
         }

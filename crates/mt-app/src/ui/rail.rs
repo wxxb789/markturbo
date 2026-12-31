@@ -9,8 +9,6 @@
 mod copy;
 mod palette;
 mod panel;
-#[cfg(test)]
-mod tests;
 
 use std::{cell::Cell, collections::HashSet, path::PathBuf};
 

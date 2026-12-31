@@ -21,7 +21,6 @@ url = "https://pypi.org/simple"
 [dependency-groups]
 dev = [
     "pyright==1.1.414",
-    "pyyaml==6.0.3",
     "ruff==0.17.6",
 ]
 

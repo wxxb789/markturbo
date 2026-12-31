@@ -53,7 +53,7 @@ jobs:
           #
           # `code` keeps the cheap Linux checks (clippy, core tests) for every
           # non-documentation change; `rust` additionally requires a path that
-          # can change what a Rust build produces, so the expensive app suites
+          # can change what a Rust build produces, so the expensive app tests
           # and the cross-platform builds stay off script-, installer- and
           # workflow-only changes. The nightly run covers those combinations.
           code=true
@@ -92,7 +92,7 @@ jobs:
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
 
   # Always-on and cheap: `check fast` covers whitespace over base..head, the
-  # Rust formatting check and the tooling suite, the same checks `check ci`
+  # Rust formatting check and the tooling tests, the same checks `check ci`
   # runs before it compiles anything. Every heavier job needs this job, so a
   # whitespace or formatting error fails in about two minutes instead of after
   # the workspace has compiled, and a draft pull request costs only this far.
@@ -142,8 +142,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: uv run --locked --project .harness .harness/mt.py check fast
 
-  # `mt.py check ci` runs fast - whitespace, formatting and the tooling suite -
-  # then clippy and the workspace suite in one process. CI splits those same
+  # `mt.py check ci` runs fast - whitespace, formatting and the tooling tests -
+  # then clippy and the workspace tests in one process. CI splits those same
   # commands into parallel jobs - no check is dropped and no tier inside
   # `.harness/` is relaxed - so the Linux wall clock is the slowest shard instead
   # of the sum. `check ci` remains the combined local command. The three shards
@@ -252,19 +252,16 @@ jobs:
           tool: nextest
 
       - name: Test
-        # `suite` links every tests/*.rs file into one binary instead of one
-        # per file; nextest still runs each test in its own process, which the
-        # environment-variable tests need.
-        run: cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite
+        run: cargo nextest run --locked --cargo-profile ci -p mt-app --no-tests=pass
 
   # Compatibility evidence for the arm64 build: the release binary and its Mach-O
-  # arm64 slice, plus the mt-core suite. The suite is here because macOS path
+  # arm64 slice, plus the mt-core tests. They are here because macOS path
   # aliasing (`/var` for `/private/var`) is exactly what a Linux-only job cannot
   # observe, so a Nightly-only regression never failed a pull request. The eight
   # concurrent-save failures the former per-pull-request macOS
   # test job reported (runs 43630038928 and 43631880761) were macOS 15's
   # `linkat` rejecting `AT_SYMLINK_NOFOLLOW_ANY`, fixed in #42 (commit 950bf6b),
-  # not a difference in test invocation; the app suites stay in the nightly
+  # not a difference in test invocation; the app tests stay in the nightly
   # workflow. The nightly also keeps this job's cache warm.
   macos-arm64-compatibility:
     name: macOS arm64 compatibility
@@ -316,7 +313,7 @@ jobs:
           fi
           lipo -archs target/release/markturbo | grep -qw arm64
 
-  # The app/UI suite on the only public-quality platform. The name is kept from
+  # The workspace tests on the only public-quality platform. The name is kept from
   # the former release-profile matrix so the check stays recognizable; the
   # workspace and release-profile runs now live in the nightly workflow.
   release-tests:
@@ -350,12 +347,7 @@ jobs:
           tool: nextest
 
       - name: Test
-        # `--test suite` links the mt-app files once but filters out mt-core's
-        # per-file tests, so mt-core runs separately; nextest gives each test
-        # its own process, which the environment-variable tests need.
-        run: |
-          cargo nextest run --locked --cargo-profile ci -p mt-core --features model-transport,test-support
-          cargo nextest run --locked --cargo-profile ci -p mt-app --lib --bins --test suite
+        run: cargo nextest run --locked --cargo-profile ci --workspace --no-tests=pass
 
       - name: Test Credential Manager in the disposable runner
         env:

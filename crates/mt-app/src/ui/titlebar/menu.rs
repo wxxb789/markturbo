@@ -135,11 +135,6 @@ impl MenuMotion {
     pub(super) fn close(self) {
         self.open.set(false);
     }
-
-    #[cfg(test)]
-    pub(super) async fn sample_values(self) -> (f32, f32) {
-        (self.opacity.value().await, self.scale.value().await)
-    }
 }
 
 pub(super) fn menu_anchor(

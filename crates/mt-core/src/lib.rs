@@ -20,10 +20,6 @@ pub mod rendering;
 pub mod review;
 pub mod runtime_paths;
 pub mod settings;
-#[cfg(test)]
-mod test_faults;
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_probe;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod text_diff;

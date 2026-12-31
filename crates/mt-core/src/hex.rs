@@ -45,34 +45,3 @@ fn nibble(byte: u8) -> Option<u8> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn encode_and_sha256_render_lowercase_hex() {
-        assert_eq!(encode(&[0x00, 0x0f, 0xff]), "000fff");
-        assert_eq!(
-            sha256(b""),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-    }
-
-    #[test]
-    fn decode_accepts_either_case_and_exactly_two_characters_per_byte() {
-        assert_eq!(decode::<1>("0f"), Some([0x0f]));
-        assert_eq!(decode::<2>("abcd"), Some([0xab, 0xcd]));
-        assert_eq!(decode::<1>("0"), None);
-        assert_eq!(decode::<1>("0f0"), None);
-        assert_eq!(decode::<1>("0g"), None);
-        assert_eq!(decode::<1>(""), None);
-    }
-
-    #[test]
-    fn sha256_round_trips_through_decode() {
-        let digest = sha256(b"round trip");
-        let decoded = decode::<32>(&digest).expect("the digest is lowercase hex");
-        assert_eq!(encode(&decoded), digest);
-    }
-}

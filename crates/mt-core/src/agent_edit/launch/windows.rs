@@ -202,40 +202,6 @@ fn start(
     Ok(contained(child, Containment { job: Arc::new(job) }))
 }
 
-#[cfg(test)]
-pub(crate) fn start_for_test(child: std::process::Child) -> Result<ContainedChild, AgentEditError> {
-    start(child, |_| Err(AgentEditError::ContainmentFailed))
-}
-
-/// Freeze the ancestors of `path` as the load path spells them, so a test can
-/// prove a real reparse component is refused at the handle boundary.
-#[cfg(test)]
-pub(crate) fn freeze_ancestors_for_test(path: &Path) -> Result<(), AgentEditError> {
-    let leaf = fs_primitives::open_entry_no_follow(path, FILE_SHARE_READ.0)
-        .map_err(|_| AgentEditError::ImagePathInvalid)?;
-    let volume = file_id(&leaf)?.VolumeSerialNumber;
-    freeze_ancestors(path, volume).map(|_| ())
-}
-
-/// Compare two live handles by the same volume serial + 128-bit file id the
-/// production verification uses, so a test can stage a same-path,
-/// different-object pair with real OS handles.
-#[cfg(test)]
-pub(crate) fn same_object_for_test(left: &File, right: &File) -> Result<bool, AgentEditError> {
-    Ok(same_file_id(&file_id(left)?, &file_id(right)?))
-}
-
-/// Whether `path` still names the frozen leaf's exact OS object.
-#[cfg(test)]
-pub(crate) fn same_object_at_path_for_test(
-    image: &FrozenImage,
-    path: &Path,
-) -> Result<bool, AgentEditError> {
-    let candidate =
-        fs_primitives::open_entry_no_follow(path, FILE_SHARE_READ.0).map_err(open_error)?;
-    Ok(same_file_id(&image.leaf_id, &file_id(&candidate)?))
-}
-
 fn create_job() -> Result<OwnedHandle, AgentEditError> {
     // SAFETY: default security attributes and no name.
     let handle =

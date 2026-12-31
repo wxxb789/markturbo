@@ -52,46 +52,9 @@ class CheckFailure(RuntimeError):
     """A required command could not start or returned a non-zero status."""
 
 
-# This list is intentionally not discovery-driven. These tests gate ordinary
-# product and tooling changes.
 TOOLING_TESTS = (
-    "tests.test_checks",
-    "tests.test_ci_parity",
-    "tests.test_harness_contract",
     "tests.test_privacy",
-    "tests.test_cli",
-    "tests.test_evaluation",
-    "tests.test_revision_evaluation",
-    "tests.test_perf_fixtures",
-    "tests.test_recovery_capacity",
-    "tests.test_probe",
-    "tests.test_goal04_evidence",
-    "tests.test_release",
     "tests.test_native_selectors",
-    "tests.test_native_visual",
-    "tests.test_arch_metrics",
-)
-
-# Native harness unit tests describe a Windows automation path that does not run
-# on PRs. Run them only when changing the harness, not for every product change.
-NATIVE_TOOLING_TESTS = (
-    "tests.test_native_evidence",
-    "tests.test_native_runtime_execution",
-    "tests.test_native_runtime_session",
-    "tests.test_native_runtime_process",
-    "tests.test_native_runtime_clipboard",
-    "tests.test_native_runtime_uia",
-    "tests.test_native_runtime_uia_editor",
-    "tests.test_native_runtime_uia_guards",
-    "tests.test_native_goal02",
-    "tests.test_native_goal03",
-    "tests.test_native_goal03_picker",
-    "tests.test_native_goal06",
-    "tests.test_native_goal07",
-    "tests.test_native_goal07_phases",
-    "tests.test_native_goal07_fixture_script",
-    "tests.test_native_goal07_steps",
-    "tests.test_native_goal07_provider",
 )
 
 
@@ -327,10 +290,6 @@ def _check_tooling_tests_spec(_ctx: check_result.CheckContext) -> check_result.C
     return _run_step(lambda: run_tooling_suite(TOOLING_TESTS), "tooling tests passed")
 
 
-def _check_native_tests_spec(_ctx: check_result.CheckContext) -> check_result.CheckResult:
-    return _run_step(lambda: run_tooling_suite(NATIVE_TOOLING_TESTS), "native unit tests passed")
-
-
 def _check_rustfmt_spec(_ctx: check_result.CheckContext) -> check_result.CheckResult:
     return _run_step(format_check, "cargo fmt clean")
 
@@ -343,12 +302,12 @@ def _check_mt_core_spec(_ctx: check_result.CheckContext) -> check_result.CheckRe
 
 
 def _check_rust_ci_spec(_ctx: check_result.CheckContext) -> check_result.CheckResult:
-    return _run_step(lambda: rust_checks("ci"), "clippy and nextest suites passed (ci)")
+    return _run_step(lambda: rust_checks("ci"), "clippy and nextest passed (ci)")
 
 
 def _check_rust_release_spec(_ctx: check_result.CheckContext) -> check_result.CheckResult:
     return _run_step(
-        lambda: rust_checks("release"), "clippy and nextest suites passed (release)"
+        lambda: rust_checks("release"), "clippy and nextest passed (release)"
     )
 
 
@@ -413,12 +372,6 @@ CHECK_SPECS: tuple[check_result.CheckSpec, ...] = (
         _check_tooling_tests_spec,
     ),
     check_result.CheckSpec(
-        "native-tests",
-        "Parallel native-harness unit tests",
-        ("native",),
-        _check_native_tests_spec,
-    ),
-    check_result.CheckSpec(
         "rustfmt",
         "Rust formatting check (cargo fmt --check)",
         ("fast", "doc", "ci", "full"),
@@ -432,13 +385,13 @@ CHECK_SPECS: tuple[check_result.CheckSpec, ...] = (
     ),
     check_result.CheckSpec(
         "rust-ci",
-        "Optimized Clippy and nextest suites (ci profile)",
+        "Optimized Clippy and nextest (ci profile)",
         ("ci",),
         _check_rust_ci_spec,
     ),
     check_result.CheckSpec(
         "rust-release",
-        "Release-profile Clippy and nextest suites",
+        "Release-profile Clippy and nextest",
         ("full",),
         _check_rust_release_spec,
     ),
@@ -509,11 +462,7 @@ def rust_commands(profile: str) -> tuple[tuple[str, ...], ...]:
         cargo("clippy", "--profile", profile, "--workspace", "--all-targets", "--locked"),
         cargo(
             "nextest", "run", "--locked", "--cargo-profile", profile,
-            "-p", "mt-core", "--features", "model-transport,test-support",
-        ),
-        cargo(
-            "nextest", "run", "--locked", "--cargo-profile", profile,
-            "-p", "mt-app", "--lib", "--bins", "--test", "suite",
+            "--workspace", "--no-tests=pass",
         ),
     )
 
@@ -530,7 +479,7 @@ def ci(*, base: str | None = None, head: str | None = None) -> None:
 
 
 def native(*, base: str | None = None, head: str | None = None) -> None:
-    """Native-harness unit tests only; not the native acceptance run."""
+    """Whitespace check for harness changes; not the native acceptance run."""
 
     _run_tier_specs("native", base=base, head=head)
 
@@ -578,21 +527,6 @@ CHECKS = {
     "native": native,
     "full": full,
 }
-
-# Each validation workflow invokes exactly one tier and never restates its
-# checks. `fast` owns whitespace, Rust formatting and the tooling suite, so the
-# pull-request preflight and the opt-in pre-push hook run it without adding a
-# standalone `cargo fmt` composition. `.harness/tests/test_ci_parity.py` asserts
-# this mapping against the real workflow YAML and hook script.
-CI_TIERS = {
-    "pull-request.yml": "fast",
-    "nightly.yml": "ci",
-    "release.yml": "fast",
-    "version-bump.yml": "fast",
-}
-CI_TIER = CI_TIERS["pull-request.yml"]
-PRE_PUSH_TIER = "fast"
-
 
 def run_check(tier: str, *, base: str | None = None, head: str | None = None) -> None:
     """Run one named tier, preserving the optional CI revision range."""

@@ -323,89 +323,44 @@ impl AppState {
             let path = tab.path.clone();
             let answer = blocking({
                 let path = path.clone();
-                move || {
-                    #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::wait_for_manual_reload(&path);
-                    let loaded = io::load(&path);
-                    #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::wait_for_commit(&path);
-                    loaded
-                }
+                move || io::load(&path)
             })
             .await;
             // A newer Reload took this tab's slot while the disk was read:
             // every answer, a failure included, belongs to the request the
             // user replaced and writes nothing.
             if !tab.reload.accepts(request) {
-                #[cfg(any(test, feature = "test-vault"))]
-                {
-                    crate::test_vault::note_superseded_reload(&path);
-                    crate::test_vault::note_manual_reload_answer(
-                        &path,
-                        crate::test_vault::ManualReloadAnswer::Superseded,
-                    );
-                }
                 return;
             }
             let loaded = match answer {
                 Ok(Ok(loaded)) => loaded,
                 Ok(Err(error)) => {
                     state.notify_failure(crate::i18n::Key::ReloadFailed, &error);
-                    #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::note_manual_reload_answer(
-                        &path,
-                        crate::test_vault::ManualReloadAnswer::Failed,
-                    );
                     return;
                 }
                 Err(error) => {
                     state.notify_failure(crate::i18n::Key::ReloadFailed, &error);
-                    #[cfg(any(test, feature = "test-vault"))]
-                    crate::test_vault::note_manual_reload_answer(
-                        &path,
-                        crate::test_vault::ManualReloadAnswer::Failed,
-                    );
                     return;
                 }
             };
             let Some(current) = state.tab(id) else {
-                #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::note_manual_reload_answer(
-                    &path,
-                    crate::test_vault::ManualReloadAnswer::Closed,
-                );
                 return;
             };
             // A disk event that moved this tab on while the read was in
             // flight — a delete, a move, another write — owns the tab now:
             // the answer predates it and must not clear its notice.
             if !current.disk_generation.accepts(confirmed_generation) {
-                #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::note_manual_reload_answer(
-                    &path,
-                    crate::test_vault::ManualReloadAnswer::DiskMoved,
-                );
                 return;
             }
             state.note_detected_target(&current, &loaded);
             if current.revision.get() != confirmed_revision {
                 state.note_conflict_of(&current, Some(&loaded.stamp));
                 state.focus_editor();
-                #[cfg(any(test, feature = "test-vault"))]
-                crate::test_vault::note_manual_reload_answer(
-                    &path,
-                    crate::test_vault::ManualReloadAnswer::KeptConflict,
-                );
                 return;
             }
             state.adopt_disk_version(&current, loaded);
             state.notify_named(crate::i18n::Key::Reloaded, &current.path);
             state.focus_editor();
-            #[cfg(any(test, feature = "test-vault"))]
-            crate::test_vault::note_manual_reload_answer(
-                &path,
-                crate::test_vault::ManualReloadAnswer::Applied,
-            );
         });
     }
 
@@ -602,20 +557,6 @@ impl AppState {
         EditorAnchor::capture(editor)
     }
 
-    /// A programmatic manual edit, for tests and probes that need the app's
-    /// own record-edit/note-edit path without the mounted editor.
-    #[cfg(test)]
-    pub(crate) fn write_model_text(&self, tab: &Tab, text: String) {
-        let before = tab.text.get_untracked();
-        if before.as_str() != text.as_str() {
-            self.record_edit(tab.id, &before, &text);
-        }
-        tab.text.set(SharedString::from(text));
-        tab.dirty.set(true);
-        tab.revision.update(|revision| *revision += 1);
-        self.note_edit(tab.id);
-    }
-
     /// The buffer write of a Revision decision: an accept records its own
     /// tagged step; a revert drops that step and rebases what was typed
     /// since, so `Mod+Z` after the ledger takes its decision back can never
@@ -696,8 +637,6 @@ impl AppState {
             Err(SaveError::Conflict) => {
                 match io::readable_regular_file(&tab.path) {
                     Ok(()) => {
-                        #[cfg(any(test, feature = "test-vault"))]
-                        crate::test_vault::keep_mine_probe_readable(&tab.path);
                         tab.disk_missing.set(false);
                         self.note_conflict(&tab);
                         self.request_overwrite(&tab);
@@ -788,10 +727,6 @@ impl AppState {
                     ["md", "markdown"],
                 )),
         ));
-        // Test-only: the picker was asked before this stop and the answer is
-        // not read until the test releases it.
-        #[cfg(any(test, feature = "test-vault"))]
-        let _ = blocking(crate::test_vault::wait_for_save_gate).await;
         match picked.await {
             Ok(Some(path)) => {
                 let path = mt_core::workspace::long_path(&path);

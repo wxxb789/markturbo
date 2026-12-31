@@ -38,8 +38,6 @@ impl AppState {
     /// Write idle or interval-due dirty buffers. Checkpoints are best effort:
     /// a failure is surfaced, never allowed to block editing or saving.
     pub fn checkpoint_tick(&self) {
-        #[cfg(any(test, feature = "test-vault"))]
-        crate::test_vault::note_checkpoint_tick();
         let Some(store) = self.recovery.as_ref() else {
             return;
         };
@@ -117,30 +115,6 @@ impl AppState {
 
     pub(super) fn retire_tab_recovery(&self, tab: &Tab) {
         self.retire_recovery_key(&tab.recovery_key);
-    }
-
-    /// Whether this state opened a recovery store: false off Windows, where
-    /// DPAPI is unavailable.
-    #[cfg(test)]
-    pub(crate) fn recovery_available_for_test(&self) -> bool {
-        self.recovery.is_some()
-    }
-
-    /// Write every dirty tab's checkpoint now; a test needs the record a
-    /// later save must retire.
-    #[cfg(test)]
-    pub(crate) fn checkpoint_dirty_now_for_test(&self) {
-        self.checkpoint_dirty_now();
-    }
-
-    /// Whether `key`'s checkpoint is on disk right now.
-    #[cfg(test)]
-    pub(crate) fn has_recovery_checkpoint_for_test(&self, key: &RecoveryKey) -> bool {
-        self.recovery.as_ref().is_some_and(|store| {
-            store
-                .recover()
-                .is_ok_and(|scan| scan.records.iter().any(|record| &record.record.key == key))
-        })
     }
 
     /// Forget `tab_id`'s checkpoint schedule: its tab is saved or gone.

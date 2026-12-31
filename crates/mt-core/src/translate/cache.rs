@@ -20,6 +20,3 @@ pub use self::paths::Refusal;
 pub use self::store::{
     CACHE_TTL_SECONDS, CacheBudget, CacheEntry, DEFAULT_CACHE_CAP_BYTES, TranslationCache,
 };
-
-#[cfg(test)]
-mod tests;

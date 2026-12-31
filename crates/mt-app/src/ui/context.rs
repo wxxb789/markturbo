@@ -326,6 +326,3 @@ fn danger_text(content: impl IntoReactive<SharedString>) -> impl IntoElement {
         .line_height(px(TYPE_UI_LINE))
         .text_color(move || tokens::palette().danger)
 }
-
-#[cfg(test)]
-mod tests;
