@@ -552,7 +552,7 @@ pub const FONT_SOURCE: &str = concat!(
 /// every list above.
 pub const FONT_CJK_COMPANION: &str = cjk_companion!();
 /// Text inputs: the UI list. Every platform's input resolves the whole list;
-/// nsh 0.9.0's Windows input finds registered faces too (its
+/// nsh 0.12.0's Windows input finds registered faces too (its
 /// `text::resolve_family` walks the list and the registered collection).
 pub const FONT_INPUT: &str = FONT_UI;
 

@@ -23,7 +23,7 @@ __SIGNING_STATE__
 - **Markdown opens in MarkTurbo.** The installer claims `.md`, `.markdown`,
   `.mdown`, and `.mkd`, runs a single instance, and a later launch or a
   system-opened file opens in the running window and brings it forward.
-- **Platform upgrade.** Every nsh crate is now 0.9.0, including the platform
+- **Platform upgrade.** Every nsh crate is now 0.12.0, including the platform
   fixes that release carries.
 - **Deeper modules.** The review, revision, settings, editor, and provider
   slices were consolidated behind narrower interfaces. No behavior change is

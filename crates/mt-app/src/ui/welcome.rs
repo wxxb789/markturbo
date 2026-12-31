@@ -20,7 +20,7 @@ use mt_core::{
     settings::{Language, RecentTarget, RecentTargetKind},
     workspace::tree,
 };
-use nsh_core::{Color, file_dialog::OpenDialog, prelude::*};
+use nsh_core::{Color, prelude::*};
 
 use crate::{
     app_paths,
@@ -413,14 +413,10 @@ pub(crate) fn choose_folder(state: AppState) {
     let folder_state = state.clone();
     state.spawn_task(async move {
         let picked = folder_state
-            .pick_with_focus(pick_paths(OpenDialog::folders().multiple(false)))
+            .pick_with_focus(file_dialog().open_folder())
             .await;
         match picked {
-            Ok(Some(paths)) => {
-                if let Some(path) = paths.into_iter().next() {
-                    folder_state.open_folder(path);
-                }
-            }
+            Ok(Some(path)) => folder_state.open_folder(path),
             Ok(None) => {}
             Err(why) => folder_state.notify_error(picker_failed(language, &why)),
         }

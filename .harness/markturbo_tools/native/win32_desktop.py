@@ -515,7 +515,7 @@ class Win32(ProcessApi):
     def task_dialogs(self, process_id: int, owner_hwnd: int | None = None) -> list[int]:
         """Visible task dialogs (`#32770`) of `process_id`.
 
-        nsh 0.9.0 gives the IFileSaveDialog the focused visible window as its
+        nsh 0.12.0 gives the IFileSaveDialog the focused visible window as its
         owner (`presenting::window_for`), so a picker is found by its
         process. `owner_hwnd` narrows the search to one owner, for the
         nested dialog the picker itself owns (its overwrite confirmation).
