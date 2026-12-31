@@ -54,9 +54,9 @@ pub const LOAD_LABEL_DELAY_MS: u64 = 100;
 pub const PREVIEW_REBUILD_MS: u64 = 80;
 /// How often the CJK companion font's download line reports its progress.
 pub const PROGRESS_TICK_MS: u64 = 150;
-const EASE_OUT_POINTS: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
+pub const EASE_OUT_POINTS: [f32; 4] = [0.23, 1.0, 0.32, 1.0];
 pub const EASE_OUT: Easing = {
-    let (x1, y1, x2, y2) = EASE_OUT_POINTS;
+    let [x1, y1, x2, y2] = EASE_OUT_POINTS;
     Easing::Bezier(x1, y1, x2, y2)
 };
 pub const EASE_IN_OUT: Easing = Easing::EaseInOut;
@@ -84,12 +84,12 @@ pub const CAMERA_TICK: std::time::Duration = std::time::Duration::from_micros(16
 pub const REDUCED_CROSSFADE_MS: f32 = 100.0;
 
 pub fn ease_out_layout(ms: f32) -> LayoutTransition {
-    let (x1, y1, x2, y2) = EASE_OUT_POINTS;
+    let [x1, y1, x2, y2] = EASE_OUT_POINTS;
     LayoutTransition::new(LayoutCurve::bezier(x1, y1, x2, y2), ms)
 }
 
 pub fn ease_out<T: Styled>(control: T) -> T {
-    let (x1, y1, x2, y2) = EASE_OUT_POINTS;
+    let [x1, y1, x2, y2] = EASE_OUT_POINTS;
     control.ease_bezier(x1, y1, x2, y2)
 }
 

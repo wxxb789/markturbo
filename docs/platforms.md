@@ -106,7 +106,8 @@ verifies; do not treat `codesign --verify` as a notarization check.
 > `nsh run crates/mt-app` (or `cargo run -p mt-app`) and package it with
 > `.harness/mt.py release package`. Only the `markturbo` executable opens the
 > platform credential store; under `nsh run` and `nsh test` keys stay in memory,
-> so develop against `cargo run -p mt-app`. The GPUI runtime, Wry host and
+> so develop against `cargo run -p mt-app` (TSX surfaces:
+> [docs/development.md](development.md#tsx-hot-reload)). The GPUI runtime, Wry host and
 > per-platform GPUI dependency notes below are historical.
 
 ## Where the support comes from

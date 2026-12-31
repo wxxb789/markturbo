@@ -14,7 +14,7 @@ from __future__ import annotations
 
 EDITOR_NAME = "Markdown source"
 
-# The title row and title menu (`ui/titlebar.rs`, `ui/shell.rs`).
+# The title row and title menu (`app/titlebar/`).
 MENU_BUTTON_AUTOMATION_ID = "title-settings"
 MENU_SAVE_AUTOMATION_ID = "title-menu-save"
 MENU_SAVE_AS_AUTOMATION_ID = "title-menu-save-as"

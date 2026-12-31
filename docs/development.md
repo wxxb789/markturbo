@@ -114,6 +114,20 @@ The release privacy scan takes its executable path from Cargo's build artifact
 messages, including custom target directories and target triples; it never falls
 back to a potentially stale `target/release/markturbo` binary.
 
+## TSX hot reload
+
+The shipped root is `crates/mt-app/App.tsx` (pattern: `crates/mt-app/app/README.md`).
+A build without a UI bundle has no TSX surfaces, so work on them against the
+app's own executable, which applies its WebView2 lockdown. Run in two terminals:
+
+```sh
+cd crates/mt-app && nsh dev App.tsx --server-only --host 127.0.0.1
+cargo run -p mt-app --features dev-server
+```
+
+TSX edits reload; Rust edits need a restart. `dev-server` adds the network and
+must never ship.
+
 ## Keep the test boundary honest
 
 Unit tests cover only the safety gates. New tests must be few and broad and

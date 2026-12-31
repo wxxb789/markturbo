@@ -21,7 +21,7 @@ use crate::{
     ui::{
         glow,
         motion::Heat,
-        prims, review, room, titlebar,
+        prims, review, room,
         tokens::{self, SPACE_3},
     },
 };
@@ -175,7 +175,7 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
             move || done_key_gate.revision_done_applies(),
             move || {
                 let state = done_key_state.clone();
-                effect(move || titlebar::bind_mod_enter(&state));
+                effect(move || room::bind_mod_enter(&state));
                 view().absolute().pointer_events(PointerEvents::None)
             },
         ))

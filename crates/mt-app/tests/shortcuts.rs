@@ -290,7 +290,7 @@ fn a_waiting_consent_card_keeps_the_room_shortcuts_inert() {
         |screen| screen.matches("id:consent-card").unwrap_or(false),
     );
     assert_eq!(
-        app.screen().matches("id:title-file"),
+        app.screen().matches(EDITOR),
         Ok(true),
         "the card's tab was closed: {:?}",
         app.screen().texts()

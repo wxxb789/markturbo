@@ -22,7 +22,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     state::{AppState, Tab},
-    ui::{agent_edit, glow, motion, notices, revision, settings, titlebar, tokens},
+    ui::{agent_edit, glow, motion, notices, revision, room, settings, tokens},
 };
 
 /// How far the new text arrives from on a clean reload ("about 6 px", Goal 22
@@ -107,7 +107,7 @@ fn source(state: AppState, tab: Tab) -> impl IntoElement {
     let keys_state = state.clone();
     effect(move || {
         focuses.get();
-        titlebar::bind_mod_enter(&keys_state);
+        room::bind_mod_enter(&keys_state);
     });
 
     let (slip_offset, slip_opacity) = attach_reload_slip(&state, tab.id);

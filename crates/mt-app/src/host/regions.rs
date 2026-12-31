@@ -20,7 +20,7 @@ pub(super) fn register(registry: &mut Registry) {
 /// The whole shell, for the Rust root.
 pub(crate) fn shell() -> impl IntoElement {
     shell_frame()
-        .child(title_bar())
+        .child(title_bar().child(ui::shell::title_strip(state())))
         .child(
             room()
                 .child(workspace().child(rail()).child(stage()))
@@ -45,10 +45,10 @@ pub fn ShellFrame(props: RegionProps) -> impl IntoElement {
     ui::shell::frame(state, props.children.get_untracked()).into_element()
 }
 
-/// The title row.
+/// The title row's place and its key bindings; the row goes in it.
 #[component]
-pub fn TitleBar() -> impl IntoElement {
-    ui::shell::title_region(state())
+pub fn TitleBar(props: RegionProps) -> impl IntoElement {
+    ui::shell::title_region(state(), props.children.get_untracked())
 }
 
 /// What is below the title row: the workspace and the settings layer.

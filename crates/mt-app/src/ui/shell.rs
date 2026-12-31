@@ -21,7 +21,7 @@ use nsh_core::{
 use crate::{
     state::{AppState, FieldSurface, View as DocumentView},
     ui::{
-        consent, notices, rail, room, settings, titlebar,
+        consent, notices, rail, room, settings,
         tokens::{self, Layout},
     },
 };
@@ -162,15 +162,30 @@ pub(crate) fn frame<M>(state: AppState, regions: impl IntoChild<M>) -> impl Into
 // own, and nsh wraps a component rooted in one. The wrappers below are those
 // views, styled to lay out and stack as their content would without them.
 
-pub(crate) fn title_region(state: AppState) -> impl IntoElement {
-    let language = language_of(&state);
+pub(crate) fn title_region<M>(state: AppState, row: impl IntoChild<M>) -> impl IntoElement {
+    room::bind_title_keys(&state);
     view()
         .relative()
         .z_index(5)
         .w_full()
         .flex_shrink_0()
         .flex_col()
-        .child(copy_region(state, language, titlebar::title_row))
+        .child(row)
+}
+
+/// A root without the UI bundle has no title row: only its height, which
+/// still moves the window.
+pub(crate) fn title_strip(state: AppState) -> impl IntoElement {
+    view()
+        .test_id("title-row")
+        .style_when(
+            move || state.fullscreen_reading.get(),
+            |style| style.hidden(),
+        )
+        .h(px(tokens::TITLE_ROW_H))
+        .w_full()
+        .bg(move || tokens::palette().room)
+        .window_drag(true)
 }
 
 pub(crate) fn room_region<M>(regions: impl IntoChild<M>) -> impl IntoElement {

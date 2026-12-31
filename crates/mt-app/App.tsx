@@ -11,6 +11,7 @@ import {
   TitleBar,
   Workspace,
 } from "app/native";
+import { TitleRow } from "./app/titlebar/TitleRow";
 
 mount(() => (
   <Window
@@ -23,7 +24,9 @@ mount(() => (
   >
     <Host />
     <ShellFrame>
-      <TitleBar />
+      <TitleBar>
+        <TitleRow />
+      </TitleBar>
       <Room>
         <Workspace>
           <Rail />

@@ -246,7 +246,7 @@ git, and shell tools read the files unchanged.
 Run locally with Cargo, or use the matching nsh CLI (0.12.0):
 
 ```sh
-cargo run --release -p mt-app                 # Rust entry point; no nsh CLI
+cargo run --release -p mt-app                 # Rust root only: no nsh CLI, no TSX surfaces
 nsh run crates/mt-app                         # this machine's native backend
 nsh run crates/mt-app --target macos          # macOS (AppKit)
 nsh run crates/mt-app --target linux          # Linux (GTK 4)

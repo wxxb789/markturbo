@@ -32,6 +32,13 @@ embedded-ui = [
     "nsh-platform-macos/js",
     "nsh-platform-windows/js",
 ]
+# Development only: the app's own executable, with its WebView2 lockdown,
+# loads `nsh dev App.tsx --server-only` for hot reload.
+dev-server = [
+    "nsh-platform-linux/dev",
+    "nsh-platform-macos/dev",
+    "nsh-platform-windows/dev",
+]
 
 [dependencies]
 mt-core.workspace = true
@@ -75,9 +82,9 @@ mt-app = { path = ".", features = ["test-vault"] }
 # No default features: `js` compiles a JS engine into the tests, and the tests
 # reach only `EngineConfig` and `Points`.
 nsh-engine = { version = "=0.12.0", default-features = false }
-# No default features: `live` adds a network for `nsh test` files, which the
-# tests do not use.
-nsh-testing = { version = "=0.12.0", default-features = false }
+# `bundle` builds `App.tsx` inside the test. No `live`: that adds a network
+# for `nsh test` files, which the tests do not use.
+nsh-testing = { version = "=0.12.0", default-features = false, features = ["bundle"] }
 serde_json.workspace = true
 tempfile.workspace = true
 # The preview tests parse what the app builds instead of matching substrings.

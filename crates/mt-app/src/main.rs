@@ -65,7 +65,8 @@ fn run_app() -> impl std::process::Termination {
 
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
-    feature = "embedded-ui"
+    feature = "embedded-ui",
+    not(feature = "dev-server")
 ))]
 fn app_source() -> platform::AppSource {
     platform::set_ui_sets(vec![nsh_base::registry(), mt_app::registry()]);
@@ -85,7 +86,8 @@ fn app_source() -> platform::AppSource {
 
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
-    not(feature = "embedded-ui")
+    not(feature = "embedded-ui"),
+    not(feature = "dev-server")
 ))]
 fn app_source() -> platform::AppSource {
     // Startup tokens travel with the root; reactive set_tokens requires the
@@ -100,6 +102,15 @@ fn app_source() -> platform::AppSource {
         root = root.font(face);
     }
     platform::AppSource::Rust(root)
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "dev-server"
+))]
+fn app_source() -> platform::AppSource {
+    platform::set_ui_sets(vec![nsh_base::registry(), mt_app::registry()]);
+    platform::AppSource::DevServer("ws://127.0.0.1:8790/ws".to_owned())
 }
 
 #[cfg(target_os = "windows")]

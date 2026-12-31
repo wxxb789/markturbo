@@ -4,13 +4,15 @@
 //! so a shortcut must not act behind it (the keymap still consumes the key).
 
 use nsh_core::{
+    element::KeyOptions,
     keymap::{OverFocused, When},
     prelude::*,
 };
 
 use crate::{
-    state::{AppState, ClosedLayer},
+    state::{AppState, ClosedLayer, View as DocumentView},
     ui::{
+        notices,
         rail::{Palette, PaletteMode},
         review,
         tokens::Layout,
@@ -184,6 +186,106 @@ fn editor_history_key() -> KeyOptions {
         over_focused: OverFocused::Always,
         ..KeyOptions::default()
     }
+}
+
+/// The title row's shortcuts: `Ctrl+Enter`, `Mod+E` and `Escape`.
+pub(super) fn bind_title_keys(state: &AppState) {
+    let review_state = state.clone();
+    effect(move || bind_mod_enter(&review_state));
+    let cycle_state = state.clone();
+    on_key("mod+e", move |_: &str| cycle_view(&cycle_state));
+
+    // Escape cancels an in-flight Translation unless consent or a higher layer owns it.
+    let translation_state = state.clone();
+    effect(move || {
+        if !translation_state.translation_busy() || translation_state.consent_open() {
+            return;
+        }
+        let keys_state = translation_state.clone();
+        on_key_with(
+            "escape",
+            KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                escape(&keys_state);
+            },
+        );
+    });
+
+    let escape_state = state.clone();
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: When::Always,
+            pass_through: true,
+            ..KeyOptions::default()
+        },
+        move |_: &str| {
+            escape(&escape_state);
+        },
+    );
+}
+
+/// Binds `Ctrl+Enter` (`mod+enter`; plus `ctrl+enter` on Apple keyboards) to
+/// [`mod_enter`]. Call inside an effect so bindings drop while a consent card
+/// is open and owns raw `KeyDown`/`KeyUp` hold events.
+pub(super) fn bind_mod_enter(state: &AppState) {
+    if state.consent_open() {
+        return;
+    }
+    let keys: &[&str] = if apple_keys() {
+        &["mod+enter", "ctrl+enter"]
+    } else {
+        &["mod+enter"]
+    };
+    for keystroke in keys {
+        let state = state.clone();
+        on_key_with(
+            keystroke,
+            KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            },
+            move |_: &str| mod_enter(&state),
+        );
+    }
+}
+
+fn mod_enter(state: &AppState) {
+    if state.consent_open() {
+        return;
+    }
+    if state.revision_done_applies() {
+        state.revision_done();
+        return;
+    }
+    if state.active.get().is_some()
+        && state.revision_hunks.get().is_empty()
+        && !notices::guard_is_open(state)
+        && !state.review_busy()
+        && !state.reopen_review()
+    {
+        state.start_review();
+    }
+}
+
+pub(crate) fn cycle_view(state: &AppState) {
+    if state.consent_open() {
+        return;
+    }
+    if state.fullscreen_reading.get_untracked() {
+        // One step out of reading and into the text, with the live preview.
+        state.edit_from_reading();
+        return;
+    }
+    let from_preview = state.active_view() == DocumentView::Preview;
+    state.cycle_view();
+    if from_preview && let Some(tab) = state.active_tab() {
+        state.hand_off_reading_line(tab.id);
+    }
+    state.focus_editor();
 }
 
 /// Escape: the state's fixed-order stack closes at most one layer; the
