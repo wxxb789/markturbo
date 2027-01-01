@@ -13,7 +13,11 @@ mod palette;
 
 use std::{cell::Cell, collections::HashSet, path::PathBuf};
 
-use nsh_core::{element::KeyOptions, keymap::When, prelude::*};
+use nsh_core::{
+    element::{KeyOptions, create_root},
+    keymap::When,
+    prelude::*,
+};
 
 use crate::{
     state::{AppState, TrackCurve, TrackTween},
