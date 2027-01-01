@@ -32,12 +32,13 @@ export function QuietAction(props: QuietProps) {
   );
 }
 
-export function PrimaryAction(props: { testID: string; label: string; onPress: () => void }) {
+export function PrimaryAction(props: { testID: string; label: string; disabled?: boolean; onPress: () => void }) {
   return (
     <Pressable
       testID={props.testID}
       accessibilityLabel={props.label}
-      class="border-ink-caption hover:border-ink focus-visible:border-ink"
+      disabled={props.disabled}
+      class="border-ink-caption hover:border-ink focus-visible:border-ink disabled:opacity-45"
       style={{ paddingHorizontal: ui.space3, paddingVertical: ui.space2, borderWidth: ui.hairline }}
       onPress={props.onPress}
     >
