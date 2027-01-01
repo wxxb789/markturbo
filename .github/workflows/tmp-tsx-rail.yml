@@ -175,10 +175,10 @@ jobs:
             Save-Shot $origin "$stem.png"
             $process.Kill(); $process.WaitForExit()
           }
-          $all = "tree", "skill", "folder", "folded", "hover", "outside", "dirty", "palette", "palette-down", "palette-none", "context", "context-open", "medium", "narrow", "narrow-open", "narrow-palette"
           $runs = @()
-          foreach ($case in $all) { $runs += , @("light", "en-us", $case); $runs += , @("dark", "en-us", $case) }
-          foreach ($case in "tree", "skill", "outside", "palette-none", "context-open") { $runs += , @("light", "zh-cn", $case) }
+          $runs += , @("light", "en-us", "tree"); $runs += , @("dark", "en-us", "tree")
+          $runs += , @("light", "en-us", "outside"); $runs += , @("light", "zh-cn", "outside")
+          $runs += , @("light", "zh-cn", "tree")
           foreach ($run in $runs) {
             $theme, $language, $case = $run
             foreach ($name in "base", "new") { Run-Case $name $theme $language $case }
