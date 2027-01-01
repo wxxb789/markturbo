@@ -119,7 +119,7 @@ fn the_tsx_root_drives_the_title_row() {
 
     open_menu(&mut app);
     app.press("id:title-menu-new-file").expect("new file");
-    shows(&mut app, "label:Show agent context for Untitled");
+    shows(&mut app, "label:Show agent context for Untitled 1");
 
     open_menu(&mut app);
     app.press("id:title-menu-settings").expect("settings");
