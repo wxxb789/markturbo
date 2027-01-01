@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 use mt_core::settings::Language;
 use nsh_core::prelude::*;
@@ -16,8 +16,6 @@ pub(super) fn register(registry: &mut Registry) {
 #[derive(Clone, PartialEq, Default, JsObject)]
 pub struct GuardModel {
     pub open: bool,
-    /// Counts the requests: Cancel takes the keyboard once for each.
-    pub serial: u32,
     /// `close`, `quit`, `reload` or `overwrite`.
     pub kind: String,
     /// `save`, `discard`, `cancel` or `confirm`.
@@ -65,16 +63,10 @@ impl Guard {
 
     pub fn model(_cx: &mut ModuleCx) -> Memo<GuardModel> {
         let state = crate::host::state();
-        let serial = Cell::new(0);
-        let seen = RefCell::new(None::<GuardRequest>);
         let last = RefCell::new(GuardModel::default());
         view_model(move || match state.guard.get() {
             Some(request) => {
-                if seen.borrow().as_ref() != Some(&request) {
-                    serial.set(serial.get() + 1);
-                    *seen.borrow_mut() = Some(request.clone());
-                }
-                let model = model(&state, &request, serial.get());
+                let model = model(&state, &request);
                 *last.borrow_mut() = model.clone();
                 model
             }
@@ -106,7 +98,7 @@ impl Guard {
     }
 }
 
-fn model(state: &AppState, request: &GuardRequest, serial: u32) -> GuardModel {
+fn model(state: &AppState, request: &GuardRequest) -> GuardModel {
     let language = state.settings.get().language;
     let pick = |english: &'static str, chinese: &'static str| {
         match language {
@@ -161,7 +153,6 @@ fn model(state: &AppState, request: &GuardRequest, serial: u32) -> GuardModel {
     };
     GuardModel {
         open: true,
-        serial,
         kind: kind.to_owned(),
         choice: choice.to_owned(),
         headline,

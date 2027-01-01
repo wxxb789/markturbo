@@ -1,4 +1,4 @@
-import { computed, effect, signal, Text, untracked, View, type ViewRef } from "nsh";
+import { Text, View } from "nsh";
 import { Guard, type GuardCommand } from "app/native";
 import { colorTiming, Pressable } from "../ui/Pressable";
 import { Line } from "../ui/Line";
@@ -6,13 +6,6 @@ import { ui, uiText } from "../ui/tokens";
 import { metrics, model } from "./bridge";
 
 export function GuardCard() {
-  const cancel = signal<ViewRef>();
-  const serial = computed(() => model().serial);
-  effect(() => {
-    serial();
-    const node = cancel();
-    if (untracked(() => model().open)) node?.focus();
-  });
   const closes = () => model().kind === "close" || model().kind === "quit";
   return (
     <View class="w-full" style={{ gap: ui.space4 }}>
@@ -32,13 +25,7 @@ export function GuardCard() {
         <If when={model().kind === "overwrite"}>
           <Control testID="guard-overwrite" command="overwrite" choice="confirm" label={model().confirm} danger />
         </If>
-        <Control
-          testID="guard-cancel"
-          command="cancel"
-          choice="cancel"
-          label={model().cancel}
-          onNode={(node) => cancel.set(node)}
-        />
+        <Control testID="guard-cancel" command="cancel" choice="cancel" label={model().cancel} />
       </View>
     </View>
   );
@@ -50,7 +37,6 @@ function Control(props: {
   choice: string;
   label: string;
   danger?: boolean;
-  onNode?: (node: ViewRef) => void;
 }) {
   return (
     <View
@@ -68,7 +54,6 @@ function Control(props: {
         }}
       >
         <Pressable
-          ref={(node: ViewRef) => props.onNode?.(node)}
           testID={props.testID}
           accessibilityLabel={props.label}
           disabled={!model().open}
