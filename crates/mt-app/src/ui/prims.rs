@@ -1,20 +1,18 @@
 //! Owner lane: foundation.
 //!
 //! The small primitives every surface composes: ink text at the spec's
-//! levels, quiet and primary actions, a text field, a hairline, emitter
-//! plates and `kbd` hints.
+//! levels, quiet actions, a hairline, emitter plates and `kbd` hints.
 //!
 //! Two rules live here, because every surface must obey them and neither is
 //! easy to check by eye:
 //!
-//! * Local actions never glow. [`quiet_action`] and [`primary_action`] step
-//!   their ink and draw the designed focus ring; no colour in them comes from
+//! * Local actions never glow. [`quiet_action`] and [`action`] step their
+//!   ink and draw the designed focus ring; no colour in them comes from
 //!   the heat scale.
 //! * Only model output and outbound data emit. [`bloom`], [`halo`] and
 //!   [`emitter_plate`] take a [`Heat`] and are the only ways to draw with the
 //!   hot/ember colours.
 
-use nsh_base::input;
 use nsh_core::{
     Color,
     element::{
@@ -28,13 +26,13 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ui::{
     motion::Heat,
-    tokens::{self, FONT_INPUT, FONT_SOURCE, FONT_UI, HAIRLINE, TYPE_UI, TYPE_UI_LINE},
+    tokens::{self, FONT_SOURCE, FONT_UI, HAIRLINE, TYPE_UI, TYPE_UI_LINE},
 };
 
 mod actions;
 
-pub use actions::{ActionOptions, ActionTone, action, danger_action, primary_action, quiet_action};
-pub(crate) use actions::{press_color_duration, press_feedback, press_feedback_with_duration};
+pub(crate) use actions::press_feedback;
+pub use actions::{ActionOptions, action, quiet_action};
 
 /// The native window controls' area, in points: their height (`top`) and the
 /// widths they take at the window's left and right edges. Zero while the
@@ -166,39 +164,6 @@ fn cjk_script(grapheme: &str) -> Option<bool> {
         Some(Script::Common | Script::Inherited) | None => None,
         Some(_) => Some(false),
     }
-}
-
-/// A text field per spec: no plate of its own, a 1px hairline under it, ink
-/// text at the UI size, and the field's ground transparent so the room shows
-/// through.
-pub fn text_field(
-    test_id: &str,
-    label: &'static str,
-    value: impl IntoReactive<String>,
-    placeholder: impl IntoReactive<String>,
-    on_change: impl Fn(&str) + 'static,
-    on_blur: impl Fn() + 'static,
-) -> impl ParentElement {
-    view()
-        .flex_col()
-        .child(
-            input()
-                .test_id(test_id)
-                .label(SharedString::from(label))
-                .value(value)
-                .auto_correct(false)
-                .placeholder(placeholder)
-                .font_family(FONT_INPUT)
-                .text_size(px(TYPE_UI))
-                // The field is one UI line box, its rule included; the
-                // intrinsic height is the platform's.
-                .h(px(TYPE_UI_LINE - HAIRLINE))
-                .bg(Color::TRANSPARENT)
-                .on_change(move |text: &str| on_change(text))
-                .on_blur(on_blur)
-                .w_full(),
-        )
-        .child(hairline())
 }
 
 /// The 1px 8% rule that is this direction's only divider.

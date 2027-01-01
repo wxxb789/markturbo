@@ -548,7 +548,6 @@ fn cancel_button(
     view().test_id("consent-cancel").child(prims::action(
         "consent-cancel-button",
         i18n::t(language, Key::Cancel),
-        prims::ActionTone::Quiet,
         prims::ActionOptions {
             disabled: Some((move || !is_open(&enabled)).into_reactive()),
             reference: Some(*ring.at(RingStop::Cancel)),

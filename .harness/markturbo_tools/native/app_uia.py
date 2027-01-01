@@ -26,8 +26,8 @@ from .win32 import (
 #
 # * AutomationId is the view's `.test_id(..)` (access/uia.rs), but only on a
 #   view that is itself a UIA element. Plain wrappers are looked through
-#   (access.rs `control_for` and `children`). `prims::quiet_action`/
-#   `primary_action` and the guard card's
+#   (access.rs `control_for` and `children`). `prims::quiet_action`
+#   and the TSX kit's `Pressable`
 #   actions are the pressable Button view itself, so each carries its own
 #   AutomationId (for example `guard-save`, `welcome-new-file`) and is found by
 #   it; anonymous name lookups do not see them.

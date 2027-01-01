@@ -225,18 +225,6 @@ impl Palette {
     pub fn ink_at(self, alpha: f32) -> Color {
         with_alpha(self.ink, alpha)
     }
-
-    /// The Shoji paper: the toned panel ground the sidebar and the drop
-    /// screen share, opaque so it covers what it slides over. It is the
-    /// prototype's `--shoji-paper-solid` — the dark room's card tone, and the
-    /// light room under one [`Palette::afterimage_plate`] layer.
-    pub fn shoji_paper(self) -> Color {
-        if self.is_dark {
-            hex(0x15161A)
-        } else {
-            hex(0xEAE8E3)
-        }
-    }
 }
 
 /// `color` at `alpha` (0..=1).
@@ -260,7 +248,6 @@ pub const SPACE_1: f32 = 4.0;
 pub const SPACE_2: f32 = 8.0;
 pub const SPACE_3: f32 = 16.0;
 pub const SPACE_4: f32 = 24.0;
-pub const SPACE_XL: f32 = SPACE_4;
 pub const SELECTION_UNDERLINE: f32 = SPACE_1 / 2.0;
 pub const SPACE_5: f32 = 40.0;
 pub const SPACE_6: f32 = 64.0;
