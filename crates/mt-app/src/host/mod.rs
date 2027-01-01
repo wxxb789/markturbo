@@ -18,7 +18,6 @@ use crate::{launch, state::AppState, ui};
 mod regions;
 pub(crate) use regions::shell;
 mod slots;
-#[allow(unused_imports)]
 pub(crate) use slots::{slot, slot_with};
 
 pub const CHECKPOINT_TICK: Duration = Duration::from_secs(1);
