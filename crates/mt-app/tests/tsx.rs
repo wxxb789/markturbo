@@ -126,6 +126,12 @@ fn the_tsx_root_drives_the_title_row() {
     shows(&mut app, "id:settings-page");
 }
 
+/// Lets the app's own timers run: the hold and the focus steps are timed.
+fn wait(app: &mut Headless, millis: u64) {
+    std::thread::sleep(Duration::from_millis(millis));
+    app.settle();
+}
+
 /// One raw key transition on the focused consent card.
 fn card_key(app: &mut Headless, key: &str, down: bool) {
     let id = app.screen().id("id:consent-card").expect("the card");
@@ -151,7 +157,7 @@ fn send_consent(app: &mut Headless) {
     app.settle();
     card_key(app, "Enter", false);
     card_key(app, "Enter", true);
-    app.run_for(Duration::from_millis(2_000)).expect("the hold");
+    wait(app, 2_000);
 }
 
 fn review_provider() -> mt_core::test_support::loopback::LoopbackEndpoint {
@@ -290,7 +296,7 @@ fn the_tsx_review_and_revision_fields_drive_the_keys() {
     app.press("id:review-skip").expect("skip");
     shows(&mut app, "Skipped");
     // The last skip moves the keyboard to `Prepare revision`.
-    app.run_for(Duration::from_millis(100)).expect("the focus");
+    wait(&mut app, 100);
     app.press_key("j").expect("next finding");
     shows(&mut app, "id:review-docked");
     app.press_key("k").expect("previous finding");
@@ -315,8 +321,7 @@ fn the_tsx_review_and_revision_fields_drive_the_keys() {
     }
     app.press("id:revision-accept").expect("accept");
     shows(&mut app, "id:revision-undo");
-    app.run_for(Duration::from_millis(300))
-        .expect("the advance");
+    wait(&mut app, 300);
     app.press_key("r").expect("reject");
     shows(&mut app, "2 of 2 decided");
     app.press_key("k").expect("previous hunk");
