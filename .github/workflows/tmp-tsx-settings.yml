@@ -52,6 +52,7 @@ jobs:
       - run: cargo clippy --profile ci -p mt-app --all-targets --features dev-server --locked
       - run: uv run --locked --project .harness .harness/mt.py ui-bundle
       - run: cargo clippy --profile ci -p mt-app --all-targets --features embedded-ui --locked
+      - run: cargo test --profile ci -p mt-app --test tsx --locked
 
   windows:
     needs: [lock, linux]
@@ -106,6 +107,7 @@ jobs:
             [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
             [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr window, int x, int y, int w, int h, bool repaint);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, int data, UIntPtr extra);
           }
           "@
           $env:MARKTURBO_CONFIG_DIR = "$env:RUNNER_TEMP/mt-config"
@@ -161,6 +163,12 @@ jobs:
             (Find-Id $window $id).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
           }
           function Send-Keys($keys) { [System.Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep -Seconds 2 }
+          function Move-Wheel($window, $notches) {
+            $r = (Find-Id $window "settings-scroll").Current.BoundingRectangle
+            [Probe]::SetCursorPos([int]($r.X + $r.Width - 40), [int]($r.Y + $r.Height / 2)) | Out-Null
+            foreach ($i in 1..$notches) { [Probe]::mouse_event(0x0800, 0, 0, -120, [UIntPtr]::Zero); Start-Sleep -Milliseconds 100 }
+            Start-Sleep -Seconds 2
+          }
           function Edit-Document($window) {
             $editor = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
               [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "Markdown source"))
@@ -176,7 +184,12 @@ jobs:
           $states = @(
             @{ name = "settings"; width = 1280; act = { param($w) Send-Keys "^," } }
             @{ name = "settings-narrow"; width = 900; act = { param($w) Send-Keys "^," } }
-            @{ name = "settings-provider"; width = 1100; act = { param($w) Send-Keys "^,"; Invoke-Id $w "settings-provider-anthropic"; Start-Sleep 2; Invoke-Id $w "usage-inspect" } }
+            @{ name = "settings-provider"; width = 1100; act = { param($w) Send-Keys "^,"; Invoke-Id $w "settings-provider-anthropic"; Start-Sleep 2 } }
+            @{ name = "settings-middle"; width = 1280; act = { param($w) Send-Keys "^,"; Move-Wheel $w 4 } }
+            @{ name = "settings-lower"; width = 1100; act = { param($w) Send-Keys "^,"; Move-Wheel $w 8 } }
+            @{ name = "settings-end"; width = 900; act = { param($w) Send-Keys "^,"; Move-Wheel $w 60 } }
+            @{ name = "usage-details"; width = 1280; act = { param($w) Send-Keys "^,"; Move-Wheel $w 60; Invoke-Id $w "usage-inspect"; Start-Sleep 1; Move-Wheel $w 20 } }
+            @{ name = "undo"; width = 1280; act = { param($w) Send-Keys "^,"; Move-Wheel $w 60; Invoke-Id $w "usage-clear" } }
             @{ name = "status-saved"; width = 1280; act = { param($w) Edit-Document $w; Send-Keys "^s" } }
             @{ name = "guard-close"; width = 1280; act = { param($w) Edit-Document $w; Send-Keys "^w" } }
             @{ name = "guard-arrow"; width = 900; act = { param($w) Edit-Document $w; Send-Keys "^w"; Send-Keys "{LEFT}" } }
