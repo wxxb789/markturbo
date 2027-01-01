@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use nsh_core::element::{Idiom, Os};
 use nsh_engine::{EngineConfig, Points};
 use nsh_testing::Headless;
@@ -43,8 +41,7 @@ fn open_menu(app: &mut Headless) {
 }
 
 fn menu_closes(app: &mut Headless) {
-    app.run_for(Duration::from_millis(400)).expect("the exit");
-    assert_eq!(app.screen().matches("id:title-menu"), Ok(false));
+    app.wait_for_gone("id:title-menu").expect("the menu exit");
 }
 
 #[test]
