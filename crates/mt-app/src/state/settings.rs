@@ -72,7 +72,6 @@ impl AppState {
     }
 
     pub fn open_settings(&self) {
-        self.settings_scroll_offset.set(0.0);
         self.refresh_usage_counts();
         self.close_sidebar_overlay();
         // The page covers a room that stays mounted (Goal 21's editor

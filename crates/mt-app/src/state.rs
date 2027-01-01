@@ -162,7 +162,6 @@ pub struct AppState {
     pub(crate) palette_open: Signal<bool>,
     /// The Settings page's scroll offset: a language or layout rebuild
     /// restores it instead of snapping back to the top.
-    pub(crate) settings_scroll_offset: Rc<Cell<f32>>,
     /// The window `App` declared as the app's main one, kept while its
     /// content renders; the close paths use it so they close that window
     /// instead of the hidden host.
@@ -554,7 +553,6 @@ impl AppState {
             guard_view: Rc::new(Cell::new(None)),
             compare_view: Rc::new(Cell::new(None)),
             palette_view: Rc::new(Cell::new(None)),
-            settings_scroll_offset: Rc::new(Cell::new(0.0)),
             folder_request: TicketSlot::new(),
             search_request: RequestSlot::new(),
             tree_refresh: TicketSlot::new(),
