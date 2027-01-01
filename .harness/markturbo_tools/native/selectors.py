@@ -27,7 +27,7 @@ MENU_CONTEXT_AUTOMATION_ID = "title-menu-context"
 MENU_SETTINGS_AUTOMATION_ID = "title-menu-settings"
 REVIEW_MENU_AUTOMATION_ID = "title-menu-review-selection"
 
-# The sidebar and its close control (`ui/rail.rs`, `ui/shell.rs`).
+# The sidebar and its close control (`app/rail/`).
 SIDEBAR_PANEL_AUTOMATION_ID = "sidebar-panel"
 SIDEBAR_ROW_AUTOMATION_ID = "sidebar-file"
 SIDEBAR_OUTSIDE_ROW_AUTOMATION_ID = "sidebar-outside-row"

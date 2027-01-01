@@ -4,7 +4,7 @@
 use mt_core::settings::Language;
 
 #[derive(Clone, Copy)]
-pub(super) enum S {
+pub(crate) enum S {
     FindFile,
     Close,
     NoFolder,
@@ -12,7 +12,7 @@ pub(super) enum S {
     UnlistedFiles,
 }
 
-pub(super) fn s(key: S, language: Language) -> &'static str {
+pub(crate) fn s(key: S, language: Language) -> &'static str {
     match language {
         Language::English => match key {
             S::FindFile => "Find a file",

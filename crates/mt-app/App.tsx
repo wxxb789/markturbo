@@ -13,6 +13,7 @@ import {
   Workspace,
 } from "app/native";
 import { renderSlot } from "./app/Slots";
+import { RailSurface } from "./app/rail/RailSurface";
 import { TitleRow } from "./app/titlebar/TitleRow";
 
 mount(() => (
@@ -32,7 +33,9 @@ mount(() => (
       </TitleBar>
       <Room>
         <Workspace>
-          <Rail />
+          <Rail>
+            <RailSurface />
+          </Rail>
           <Stage />
         </Workspace>
         <SettingsLayer />

@@ -3,13 +3,13 @@
 use mt_core::{Origin, settings::Language};
 
 #[derive(Clone, Copy)]
-pub(super) enum S {
+pub(crate) enum S {
     Title,
     ExpandSkill,
     CollapseSkill,
 }
 
-pub(super) fn s(key: S, language: Language) -> &'static str {
+pub(crate) fn s(key: S, language: Language) -> &'static str {
     match (key, language) {
         (S::Title, Language::English) => "Instructions & skills",
         (S::Title, Language::Chinese) => "指令与技能",
@@ -29,7 +29,7 @@ pub(crate) fn origin_label(origin: Origin, language: Language) -> &'static str {
     }
 }
 
-pub(super) fn skill_toggle_label(expanded: bool, name: &str, language: Language) -> String {
+pub(crate) fn skill_toggle_label(expanded: bool, name: &str, language: Language) -> String {
     let verb = if expanded {
         s(S::CollapseSkill, language)
     } else {
@@ -38,7 +38,7 @@ pub(super) fn skill_toggle_label(expanded: bool, name: &str, language: Language)
     format!("{verb} {name}")
 }
 
-pub(super) fn open_label(label: &str, origin: &str, harness: &str, language: Language) -> String {
+pub(crate) fn open_label(label: &str, origin: &str, harness: &str, language: Language) -> String {
     match language {
         Language::English => format!("Open {label} ({origin} \u{b7} {harness})"),
         Language::Chinese => format!("打开 {label}（{origin} · {harness}）"),

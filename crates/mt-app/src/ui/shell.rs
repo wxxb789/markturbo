@@ -217,26 +217,22 @@ pub(crate) fn workspace_region<M>(state: AppState, regions: impl IntoChild<M>) -
         .child(regions)
 }
 
-/// Only the rail re-keys, on the breakpoint or the language; the document
-/// stage stays mounted.
-pub(crate) fn rail_region(state: AppState) -> impl IntoElement {
-    let language = language_of(&state);
-    let layout = live_layout();
-    let palette = shared(&state).palette;
+/// The sidebar's place, motion and keys; the surface goes in it.
+pub(crate) fn rail_region<M>(state: AppState, surface: impl IntoChild<M>) -> impl IntoElement {
+    rail::bind(&state, live_layout(), palette(&state));
+    let width = rail::sidebar(&state).width;
     view()
         .relative()
         .z_index(4)
         .flex_shrink_0()
         .h(relative(1.0))
         .flex_col()
-        .child(each(
-            move || vec![(layout.get(), language.get())],
-            |(layout, language)| (layout_code(*layout), language_code(*language)),
-            move |row: ReadSignal<(Layout, Language)>, _| {
-                let (layout, language) = row.get_untracked();
-                rail::rail(state.clone(), language, layout, palette)
-            },
-        ))
+        .w(move || px(width.get()))
+        .child(surface)
+}
+
+pub(crate) fn palette(state: &AppState) -> rail::Palette {
+    shared(state).palette
 }
 
 pub(crate) fn stage_region(state: AppState) -> impl IntoElement {
@@ -336,14 +332,6 @@ pub(super) fn field_overlays_source(state: &AppState) -> bool {
         FieldSurface::None => false,
         FieldSurface::Preview => state.active_view() == DocumentView::Split,
         _ => true,
-    }
-}
-
-fn layout_code(layout: Layout) -> u8 {
-    match layout {
-        Layout::Wide => 0,
-        Layout::Medium => 1,
-        Layout::Narrow => 2,
     }
 }
 

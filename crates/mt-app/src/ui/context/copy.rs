@@ -3,7 +3,7 @@
 use mt_core::{diagnostic::Diagnostic, settings::Language};
 
 #[derive(Clone, Copy)]
-pub(super) enum S {
+pub(crate) enum S {
     Context,
     OrderCaption,
     LaterOverrides,
@@ -21,7 +21,7 @@ pub(super) enum S {
     ProfileRules,
 }
 
-pub(super) fn s(key: S, language: Language) -> &'static str {
+pub(crate) fn s(key: S, language: Language) -> &'static str {
     match (key, language) {
         (S::Context, Language::English) => "Agent Context",
         (S::Context, Language::Chinese) => "智能体上下文",
@@ -64,7 +64,7 @@ pub(super) fn s(key: S, language: Language) -> &'static str {
     }
 }
 
-pub(super) fn scope_under(language: Language, directory: &str) -> String {
+pub(crate) fn scope_under(language: Language, directory: &str) -> String {
     let directory = directory.trim_end_matches('/');
     match language {
         Language::English => format!("Applies under {directory}/"),
@@ -72,21 +72,21 @@ pub(super) fn scope_under(language: Language, directory: &str) -> String {
     }
 }
 
-pub(super) fn open_label(language: Language, path: &str) -> String {
+pub(crate) fn open_label(language: Language, path: &str) -> String {
     match language {
         Language::English => format!("Open {path}"),
         Language::Chinese => format!("打开 {path}"),
     }
 }
 
-pub(super) fn show_text_label(language: Language, path: &str) -> String {
+pub(crate) fn show_text_label(language: Language, path: &str) -> String {
     match language {
         Language::English => format!("Show the text of {path}"),
         Language::Chinese => format!("显示 {path} 的文本"),
     }
 }
 
-pub(super) fn hide_text_label(language: Language, path: &str) -> String {
+pub(crate) fn hide_text_label(language: Language, path: &str) -> String {
     match language {
         Language::English => format!("Hide the text of {path}"),
         Language::Chinese => format!("隐藏 {path} 的文本"),
@@ -95,7 +95,7 @@ pub(super) fn hide_text_label(language: Language, path: &str) -> String {
 
 /// Renders resolver diagnostic codes as localized templates so English resolver
 /// explanations never leak into Chinese UI; `{path}: {error}` preserves OS errors.
-pub(super) fn diagnostic_message(diagnostic: &Diagnostic, language: Language) -> String {
+pub(crate) fn diagnostic_message(diagnostic: &Diagnostic, language: Language) -> String {
     let raw = diagnostic.message.as_str();
     if language == Language::English {
         return match diagnostic.source.as_str() {

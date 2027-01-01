@@ -34,9 +34,7 @@ use crate::ui::{
 mod actions;
 
 pub use actions::{ActionOptions, ActionTone, action, danger_action, primary_action, quiet_action};
-pub(crate) use actions::{
-    hover_duration, press_color_duration, press_feedback, press_feedback_with_duration,
-};
+pub(crate) use actions::{press_color_duration, press_feedback, press_feedback_with_duration};
 
 /// The native window controls' area, in points: their height (`top`) and the
 /// widths they take at the window's left and right edges. Zero while the
