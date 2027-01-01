@@ -125,3 +125,205 @@ fn the_tsx_root_drives_the_title_row() {
     app.press("id:title-menu-settings").expect("settings");
     shows(&mut app, "id:settings-page");
 }
+
+/// One raw key transition on the focused consent card.
+fn card_key(app: &mut Headless, key: &str, down: bool) {
+    let id = app.screen().id("id:consent-card").expect("the card");
+    let mut event = nsh_core::KeyEvent::default();
+    event.key = nsh_core::element::SharedString::from(key.to_owned());
+    event.modifiers = nsh_core::keymap::Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    let kind = if down {
+        nsh_core::EventKind::KeyDown
+    } else {
+        nsh_core::EventKind::KeyUp
+    };
+    app.engine()
+        .control()
+        .dispatch_event(id, kind, nsh_core::EventPayload::Key(event));
+    app.settle();
+}
+
+fn send_consent(app: &mut Headless) {
+    shows(app, "id:consent-card");
+    app.settle();
+    card_key(app, "Enter", false);
+    card_key(app, "Enter", true);
+    app.run_for(Duration::from_millis(2_000)).expect("the hold");
+}
+
+fn review_provider() -> mt_core::test_support::loopback::LoopbackEndpoint {
+    use mt_core::review::{
+        ClarificationPriority, ClarificationQuestion, provider::revision_question_id,
+    };
+    use serde_json::json;
+
+    let questions: Vec<ClarificationQuestion> = serde_json::from_value(json!([
+        {"question": "Which word?", "priority": "high", "impact": "It changes the file."},
+        {"question": "Which owner?", "priority": "low", "impact": null},
+    ]))
+    .expect("the questions");
+    assert_eq!(questions[0].priority, ClarificationPriority::High);
+    let review = json!({
+        "schema_version": "review-v1",
+        "scope": {"kind": "document"},
+        "understood_intent": {
+            "stated_goal": "keep the intent",
+            "relevant_context": ["a note"],
+            "constraints": [],
+            "non_goals": [],
+            "expected_deliverable": "a reviewed note",
+            "success_evidence": [],
+            "inferred_assumptions": [],
+            "unresolved_decisions": []
+        },
+        "findings": [{
+            "kind": "inference",
+            "text": "Alpha is vague.",
+            "anchor": {"kind": "document_quote", "quote": "alpha"}
+        }],
+        "clarification_questions": &questions,
+    });
+    let group = |start: usize, old: &str, new: &str| {
+        json!({
+            "rationale": format!("Replace {old}."),
+            "edits": [{
+                "range": {"start": start, "end": start + old.len()},
+                "expected_source": old,
+                "replacement": new
+            }]
+        })
+    };
+    let revision = json!({
+        "schema_version": "revision-v1",
+        "groups": [group(0, "alpha", "one"), group(6, "beta", "two")],
+        "question_coverage": [
+            {
+                "question_index": 0,
+                "question_id": revision_question_id(0, &questions[0]),
+                "status": {"kind": "represented", "change_ids": [0]}
+            },
+            {
+                "question_index": 1,
+                "question_id": revision_question_id(1, &questions[1]),
+                "status": {"kind": "not_addressed"}
+            }
+        ]
+    });
+    mt_core::test_support::loopback::serve(2, move |count, _| {
+        let content = if count == 0 { &review } else { &revision };
+        mt_core::test_support::loopback::CannedResponse::json(
+            json!({
+                "id": "chatcmpl",
+                "object": "chat.completion",
+                "model": "review-model",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content.to_string()},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string(),
+        )
+    })
+}
+
+#[test]
+fn the_tsx_review_and_revision_fields_drive_the_keys() {
+    let home = tempfile::tempdir().expect("a home");
+    let document = home.path().join("plan.md");
+    std::fs::write(&document, "alpha\nbeta\n").expect("the document");
+    let provider = review_provider();
+    let base_url = provider.base_url();
+    let identity = mt_core::model::EndpointIdentity::parse(
+        mt_core::model::Provider::OpenAiChat,
+        Some(base_url),
+    )
+    .expect("endpoint")
+    .credential_target();
+    std::fs::create_dir(home.path().join("config")).expect("the config dir");
+    std::fs::write(
+        home.path().join("config/settings.toml"),
+        format!(
+            "model-provider = \"openai-chat\"\nmodel-name = \"review-model\"\nmodel-base-url = \"{base_url}\"\nmodel-environment-key-identity = \"{identity}\"\n"
+        ),
+    )
+    .expect("settings");
+    // SAFETY: nextest runs each test in its own process, and no app thread runs yet.
+    unsafe {
+        std::env::set_var("CODEX_HOME", home.path().join("codex"));
+        std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
+    }
+    let mut app = start(&document, home.path());
+
+    app.type_text(EDITOR, "").expect("focus the editor");
+    app.press_key("ctrl+enter").expect("review");
+    send_consent(&mut app);
+    for selector in [
+        "id:review-field",
+        "id:review-lens",
+        "id:review-intent",
+        "id:review-all-fields",
+        "id:review-questions",
+        "id:review-question",
+        "id:review-question-line",
+        "id:review-answer-input",
+        "id:review-answer-submit",
+        "id:review-skip",
+        "id:review-legend",
+        "id:review-findings-step",
+        "id:review-findings-back",
+        "id:review-prepare",
+        "id:review-close",
+    ] {
+        shows(&mut app, selector);
+    }
+    app.press("id:review-all-fields").expect("all fields");
+    shows(&mut app, "id:review-fields");
+
+    app.type_text("id:review-answer-input", "this one")
+        .expect("an answer");
+    app.press("id:review-answer-submit").expect("answer");
+    shows(&mut app, "Answered");
+    app.press("id:review-skip").expect("skip");
+    shows(&mut app, "Skipped");
+    // The last skip moves the keyboard to `Prepare revision`.
+    app.run_for(Duration::from_millis(100)).expect("the focus");
+    app.press_key("j").expect("next finding");
+    shows(&mut app, "id:review-docked");
+    app.press_key("k").expect("previous finding");
+    app.press_key("enter")
+        .expect("the focused Prepare revision");
+    send_consent(&mut app);
+
+    for selector in [
+        "id:revision-field",
+        "id:revision-rows",
+        "id:revision-proposal",
+        "id:revision-proposal-after",
+        "id:revision-accept",
+        "id:revision-reject",
+        "id:revision-done",
+        "id:revision-copy",
+        "id:revision-close",
+        "id:revision-keys",
+        "label:Revision hunk 2",
+    ] {
+        shows(&mut app, selector);
+    }
+    app.press("id:revision-accept").expect("accept");
+    shows(&mut app, "id:revision-undo");
+    app.run_for(Duration::from_millis(300))
+        .expect("the advance");
+    app.press_key("r").expect("reject");
+    shows(&mut app, "2 of 2 decided");
+    app.press_key("k").expect("previous hunk");
+    shows(&mut app, "label:Revision hunk 2");
+    app.press_key("j").expect("next hunk");
+    shows(&mut app, "label:Revision hunk 1");
+    app.press("id:revision-done").expect("done");
+    app.wait_for_gone("id:revision-proposal", Duration::from_secs(5))
+        .expect("the proposal leaves");
+}

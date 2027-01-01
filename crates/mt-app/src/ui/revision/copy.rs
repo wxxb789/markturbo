@@ -2,7 +2,7 @@ use mt_core::settings::Language;
 
 /// Exhaustive localized copy for the revision field.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum S {
+pub(crate) enum S {
     Accept,
     Reject,
     Accepted,
@@ -23,7 +23,7 @@ pub(super) enum S {
 }
 
 impl S {
-    pub(super) fn text(self, language: Language) -> String {
+    pub(crate) fn text(self, language: Language) -> String {
         match language {
             Language::English => match self {
                 S::Accept => "Accept".to_owned(),

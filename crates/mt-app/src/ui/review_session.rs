@@ -17,34 +17,34 @@ use crate::{
 
 /// What the field remembers between rebuilds. One per window.
 #[derive(Clone, Default, PartialEq)]
-pub(super) struct Session {
+pub(crate) struct Session {
     /// The result it belongs to; a new one resets the rest.
-    pub(super) view: Option<ReviewView>,
+    pub(crate) view: Option<ReviewView>,
     /// The question ordinals the user answered, and the ones they skipped.
-    pub(super) answered: Vec<usize>,
-    pub(super) skipped: Vec<usize>,
+    pub(crate) answered: Vec<usize>,
+    pub(crate) skipped: Vec<usize>,
     /// The finding `J`/`K` stepped to.
-    pub(super) focus: Option<usize>,
+    pub(crate) focus: Option<usize>,
     /// Whether the docked position is showing that finding rather than the
     /// question to answer.
-    pub(super) showing_finding: bool,
-    pub(super) showing_finding_before_revision: Option<bool>,
+    pub(crate) showing_finding: bool,
+    pub(crate) showing_finding_before_revision: Option<bool>,
     /// Whether the user expanded `All fields`.
-    pub(super) all_fields: bool,
+    pub(crate) all_fields: bool,
     /// Whether the user cancelled this run's wait.
-    pub(super) cancelled: bool,
+    pub(crate) cancelled: bool,
     /// Whether the run has been waiting long enough for the seconds hint.
-    pub(super) slow: bool,
+    pub(crate) slow: bool,
     /// Whether the shown result went stale: its emitters drain once, with the
     /// column's afterimage, and never ignite again.
-    pub(super) stale: bool,
+    pub(crate) stale: bool,
 }
 
 /// What takes the keyboard focus once, when its state is entered: the field
 /// asks for it here rather than through `autoFocus`, which would take the
 /// focus back on every rebuild — and steal it from `J`/`K`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Focus {
+pub(crate) enum Focus {
     /// The answer field of question `index`.
     Answer(usize),
     /// `Prepare revision`, once every question is answered or skipped.
@@ -53,25 +53,8 @@ pub(super) enum Focus {
     ReviewAgain,
 }
 
-pub(super) fn focus_request() -> Signal<Option<Focus>> {
+pub(crate) fn focus_request() -> Signal<Option<Focus>> {
     global::<Option<Focus>>()
-}
-
-/// A one-shot focus, kept alive until it fires: an effect runs before the
-/// commit that carries the control is in, so the ref reaches it only at the
-/// next step of the executor. `global` keys on the type, so this newtype
-/// gives the focus step a slot of its own; the UI timers once shared one
-/// `Option<Spawned<()>>` and one timer's write displaced another timer's
-/// handle.
-#[allow(
-    dead_code,
-    reason = "a keep-alive handle: the slot's occupancy is the whole contract"
-)]
-#[derive(Default)]
-pub(crate) struct FocusStep(pub(crate) Option<Spawned<()>>);
-
-pub(crate) fn focus_step() -> Signal<FocusStep> {
-    global::<FocusStep>()
 }
 
 /// A question never takes the keyboard from the source editor the user is
@@ -79,7 +62,7 @@ pub(crate) fn focus_step() -> Signal<FocusStep> {
 /// arriving while the user types must not yank the focus anywhere. Nor does
 /// it take the keyboard from an open consent card, which owns it while it is
 /// open.
-pub(super) fn arrival_focus(
+pub(crate) fn arrival_focus(
     stale: bool,
     current: Option<usize>,
     editor_focused: bool,
@@ -97,12 +80,7 @@ pub(super) fn arrival_focus(
     }
 }
 
-pub(super) fn focus_soon(reference: ElementRef) {
-    let step = set_timeout(Duration::from_millis(0), move || reference.focus());
-    focus_step().set(FocusStep(Some(step)));
-}
-
-pub(super) fn session() -> Signal<Session> {
+pub(crate) fn session() -> Signal<Session> {
     global::<Session>()
 }
 
@@ -112,7 +90,7 @@ pub(crate) fn mark_wait_cancelled() {
     session().update(|session| session.cancelled = true);
 }
 
-pub(super) fn prepare_revision(state: &AppState, session: Signal<Session>) {
+pub(crate) fn prepare_revision(state: &AppState, session: Signal<Session>) {
     session.update(|session| {
         session.showing_finding_before_revision = Some(session.showing_finding);
         session.showing_finding = false;
@@ -144,13 +122,13 @@ pub(crate) fn restore_showing_finding() {
 /// and the findings. Built once per result, so a rebuild binds the same
 /// emitters and an animation never restarts.
 #[derive(Clone, Default)]
-pub(super) struct Emitters {
-    pub(super) goal: Heat,
-    pub(super) questions: Vec<Heat>,
-    pub(super) findings: Vec<Heat>,
+pub(crate) struct Emitters {
+    pub(crate) goal: Heat,
+    pub(crate) questions: Vec<Heat>,
+    pub(crate) findings: Vec<Heat>,
 }
 
-pub(super) fn emitters() -> Signal<Emitters> {
+pub(crate) fn emitters() -> Signal<Emitters> {
     global::<Emitters>()
 }
 
@@ -169,7 +147,7 @@ pub(crate) fn hint_step() -> Signal<HintStep> {
     global::<HintStep>()
 }
 
-pub(super) fn observe(state: &AppState, session: Signal<Session>) {
+pub(crate) fn observe(state: &AppState, session: Signal<Session>) {
     let state = state.clone();
     effect(move || {
         let view = state.review_view.get();
@@ -259,7 +237,7 @@ pub(super) fn observe(state: &AppState, session: Signal<Session>) {
 }
 
 /// The seconds hint: after a full second of waiting, one resting line.
-pub(super) fn loading_hint(state: &AppState, session: Signal<Session>) {
+pub(crate) fn loading_hint(state: &AppState, session: Signal<Session>) {
     let busy_state = state.clone();
     let step = hint_step();
     effect(move || {
@@ -286,7 +264,7 @@ pub(super) fn loading_hint(state: &AppState, session: Signal<Session>) {
 /// field's surface). `J`/`K` fire only while no text input edits, so typing
 /// an answer never steps a finding, and while no consent card owns the
 /// keyboard.
-pub(super) fn keys(state: &AppState, session: Signal<Session>) {
+pub(crate) fn keys(state: &AppState, session: Signal<Session>) {
     // `Esc` fires wherever the focus is: the keymap counts it as one an
     // editor uses, and the spec's 'Esc cancels' must reach this handler
     // while the column's editor has the focus.
@@ -322,7 +300,7 @@ pub(super) fn keys(state: &AppState, session: Signal<Session>) {
     });
 }
 
-pub(super) fn step_finding(state: &AppState, session: Signal<Session>, delta: i32) {
+pub(crate) fn step_finding(state: &AppState, session: Signal<Session>, delta: i32) {
     let Some(view) = state.review_view.get_untracked() else {
         return;
     };
