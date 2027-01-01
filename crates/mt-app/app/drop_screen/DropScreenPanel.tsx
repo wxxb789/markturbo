@@ -1,4 +1,4 @@
-import { computed, createAnimatedValue, Easing, effect, reduceMotion, signal, Text, View } from "nsh";
+import { computed, createAnimatedValue, Easing, effect, reduceMotion, signal, Text, View, windowSize } from "nsh";
 import { Line } from "../ui/Line";
 import { ui } from "../ui/tokens";
 import { metrics, model } from "./bridge";
@@ -52,7 +52,7 @@ export function DropScreenPanel() {
         class="absolute bg-shoji-paper border-ink-caption"
         style={{
           top: 0,
-          bottom: 0,
+          height: windowSize().height,
           right: 0,
           width: SCREEN_W,
           pointerEvents: "none",
