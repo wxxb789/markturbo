@@ -1,10 +1,12 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { Scroll, signal, Text, View, windowSize } from "nsh";
+import { currentWindow } from "nsh/desktop";
 import { AgentContext } from "app/native";
 import { Pressable } from "../ui/Pressable";
 import { Line } from "../ui/Line";
 import { QuietAction } from "../ui/Quiet";
 import { Label } from "../ui/Text";
 import { ui, uiText } from "../ui/tokens";
+import { sizes } from "../rail/bridge";
 import { model, strings } from "./bridge";
 import { Inventory, Assumptions } from "./Inventory";
 import { Source } from "./Source";
@@ -12,8 +14,12 @@ import { Source } from "./Source";
 export function ContextField() {
   // By path, so a re-resolution never unfolds another file in the same slot.
   const unfolded = signal<string | null>(null);
+  const window = currentWindow();
+  // A slot's content sits in a view as tall as it is, so it cannot flex to
+  // the field: the height is spelled out, as the field's own is in Rust.
+  const height = () => windowSize().height - Math.max(ui.titleRowH, window.titleBar().height) - sizes.space5;
   return (
-    <>
+    <View style={{ width: "100%", height: Math.max(height(), 0), flexDirection: "column" }}>
       <View style={{ flexDirection: "column", flexShrink: 0, gap: ui.space1 }}>
         <Line class="text-ink">{strings().title}</Line>
         <If when={model().sourceCount > 0}>
@@ -100,7 +106,7 @@ export function ContextField() {
         <QuietAction testID="context-refresh" label={strings().refresh} onPress={() => AgentContext.refresh()} />
         <QuietAction testID="context-close" label={strings().close} onPress={() => AgentContext.close()} />
       </View>
-    </>
+    </View>
   );
 }
 
