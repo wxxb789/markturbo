@@ -75,8 +75,8 @@ pub(crate) fn status_line(
 }
 
 pub(crate) fn status_line_at(
-    _state: AppState,
-    _language: Language,
+    state: AppState,
+    language: Language,
     _presence: StatusPresence,
     surface: StatusSurface,
 ) -> impl IntoElement {
@@ -84,7 +84,17 @@ pub(crate) fn status_line_at(
         StatusSurface::Review => "status-review",
         _ => "status-editor",
     };
-    slot_with(name, |place| place.w_full().flex_col())
+    // The Rust root has no TSX line, and its safety tests read the notice.
+    let renderer = global::<Option<Renderer<SharedString>>>();
+    let (message, owner) = (state.status, state.status_surface);
+    view()
+        .w_full()
+        .flex_col()
+        .child(slot_with(name, |place| place.w_full().flex_col()))
+        .child(when(
+            move || renderer.get().is_none() && owner.get() == surface,
+            move || text(move || message.get().text_in(language)),
+        ))
 }
 
 pub(crate) fn undo_max_width(surface: StatusSurface) -> f32 {
