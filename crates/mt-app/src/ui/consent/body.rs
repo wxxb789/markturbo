@@ -556,7 +556,6 @@ fn cancel_button(
             })),
             on_blur: Some(Rc::new(move || blur.release())),
             underline_offset: Some(4.0),
-            ..Default::default()
         },
         move || cancel(&state, kind),
     ))

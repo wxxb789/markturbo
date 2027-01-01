@@ -16,8 +16,8 @@
 use nsh_core::{
     Color,
     element::{
-        Accessible, AdaptiveColor, AnimatedNode, IntoReactive, ParentElement, ReadSignal,
-        SharedString, Styled, Text,
+        AdaptiveColor, AnimatedNode, IntoReactive, ParentElement, ReadSignal, SharedString, Styled,
+        Text,
     },
     prelude::*,
 };
