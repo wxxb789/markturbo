@@ -15,7 +15,6 @@ export function Label(props: LabelProps) {
     <Text
       testID={props.testID}
       class={`transition-colors ${props.class}`}
-      numberOfLines={props.truncate ? 1 : 0}
       style={{
         ...uiText,
         ...colorTiming(),
@@ -23,6 +22,7 @@ export function Label(props: LabelProps) {
         flexBasis: props.grow ? 0 : "auto",
         flexShrink: props.truncate ? 1 : 0,
         minWidth: 0,
+        numberOfLines: props.truncate ? 1 : 0,
       }}
     >
       {props.children}
