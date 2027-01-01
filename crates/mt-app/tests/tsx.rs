@@ -125,3 +125,75 @@ fn the_tsx_root_drives_the_title_row() {
     app.press("id:title-menu-settings").expect("settings");
     shows(&mut app, "id:settings-page");
 }
+
+#[test]
+fn the_tsx_root_drives_settings_notices_and_the_guard() {
+    let home = tempfile::tempdir().expect("a home");
+    let document = home.path().join("note.md");
+    std::fs::write(&document, "Original\n").expect("the document");
+    let mut app = start(&document, home.path());
+    let gone = |app: &mut Headless, selector: &str| {
+        app.wait_for_gone(selector, Duration::from_secs(5))
+            .unwrap_or_else(|why| panic!("{selector}: {why}"));
+    };
+
+    app.press_key("ctrl+,").expect("the settings shortcut");
+    for id in [
+        "settings-close",
+        "settings-provider-best",
+        "settings-base-url",
+        "settings-model",
+        "api-key",
+        "settings-credential-session",
+        "settings-target-language",
+        "settings-language-chinese",
+        "settings-theme-dark",
+        "usage-toggle",
+        "usage-clear",
+    ] {
+        shows(&mut app, &format!("id:{id}"));
+    }
+    app.press("id:settings-provider-anthropic")
+        .expect("a provider");
+    app.type_text("id:api-key", "test-key").expect("a key");
+    app.press("id:settings-credential-session")
+        .expect("a session key");
+    shows(&mut app, "Key saved for this session only");
+    app.press("id:settings-credential-remove")
+        .expect("remove the key");
+    gone(&mut app, "id:settings-credential-remove");
+    shows(&mut app, "id:status-undo");
+    app.press("id:usage-inspect").expect("the usage details");
+    shows(&mut app, "id:usage-details");
+    app.press_key("escape").expect("escape");
+    gone(&mut app, "id:settings-close");
+
+    app.type_text(EDITOR, "unsaved ").expect("type");
+    app.press_key("ctrl+w").expect("close the tab");
+    for id in ["guard-save", "guard-dont-save", "guard-cancel"] {
+        shows(&mut app, &format!("id:{id}"));
+    }
+    app.settle();
+    app.press_key("enter").expect("the selected Cancel");
+    gone(&mut app, "id:guard-card");
+    app.press_key("ctrl+w").expect("close the tab");
+    shows(&mut app, "id:guard-cancel");
+    app.press_key("escape").expect("escape");
+    gone(&mut app, "id:guard-card");
+
+    std::fs::write(&document, "Changed elsewhere\n").expect("an external change");
+    shows(&mut app, "id:conflict-keep-mine");
+    for id in ["conflict-use-disk", "conflict-save-as"] {
+        shows(&mut app, &format!("id:{id}"));
+    }
+    app.press("id:conflict-compare >> nth=0")
+        .expect("the comparison");
+    shows(&mut app, "id:conflict-next");
+    shows(&mut app, "Difference 1 of 1");
+    app.press_key("escape").expect("escape");
+    gone(&mut app, "id:conflict-next");
+    app.press("id:conflict-keep-mine").expect("keep mine");
+    shows(&mut app, "id:guard-overwrite");
+    app.press("id:guard-overwrite").expect("overwrite");
+    gone(&mut app, "id:conflict-keep-mine");
+}
