@@ -1,5 +1,5 @@
 import { Text, untracked, View } from "nsh";
-import { Notices } from "app/native";
+import { Notices, type RecoveryRow } from "app/native";
 import { PrimaryAction, QuietAction } from "../ui/Quiet";
 import { ui, uiText } from "../ui/tokens";
 import { recovery } from "./bridge";
@@ -23,7 +23,7 @@ export function Recovery() {
           />
         </View>
       </If>
-      <Each of={recovery().rows} key={(item: { key: string }) => item.key}>
+      <Each of={recovery().rows} key={(item: RecoveryRow) => item.key}>
         {(item, position) => {
           const index = untracked(position);
           return (
