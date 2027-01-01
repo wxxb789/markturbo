@@ -7,32 +7,21 @@
 //! `Ctrl+Enter`).
 //!
 //! Contract: [`AppState::revision_field_open`] says the field belongs to the
-//! revision; [`field`] draws it; [`column_decorations`] draws the matching
+//! revision; [`field`] places it and `app/review` draws it; [`column_decorations`] draws the matching
 //! cold-struck ranges in the source column for `ui::document`. Every document
 //! mutation goes through `AppState`'s ledger; this surface never saves.
 
-use mt_core::settings::Language;
 use nsh_base::editor::EditorDecoration;
 use nsh_core::{PropertyValue, StyleKey, TextDecoration, element::Style, keymap::When, prelude::*};
 
 use crate::{
-    i18n::{self, Key},
+    host::slot_with,
     state::{AppState, RevisionDecisions, RevisionHunkView, Tab},
-    ui::{
-        glow,
-        motion::Heat,
-        prims, review, room,
-        tokens::{self, SPACE_3},
-    },
+    ui::{glow, motion::Heat, room, tokens},
 };
 
-mod copy;
-mod footer;
-mod proposal;
-
-use copy::S;
-use footer::decisions;
-use proposal::rows;
+pub(crate) mod copy;
+pub(crate) mod heat;
 
 /// Column marks for `tab`: every undecided hunk's removed range is struck cold
 /// using ledger coordinates (never text search). Reads signals only so the
@@ -81,27 +70,17 @@ pub(crate) fn removed_style() -> Style {
         )
 }
 
-/// The revision field.
-pub fn field(state: AppState, language: Language) -> impl IntoElement {
-    let hunks = state.revision_hunks;
-    let status = state.revision_status;
-    let busy_state = state.clone();
-    let now = state.revision_decisions;
+/// The revision field: the place, its keys and the docked hunk's heat.
+/// `app/review` draws what is in it.
+pub fn field(state: AppState) -> impl IntoElement {
     let heat = Heat::cold();
+    revision_heat().set(DockedHeat(heat.clone()));
 
     bind_keys(&state, heat.clone());
     bind_busy_escape(&state);
-    watch_heat(hunks, now, heat.clone());
+    watch_heat(state.revision_hunks, state.revision_decisions, heat);
 
-    let stale_state = state.clone();
-    let stale_action = state.clone();
     let done_key_state = state.clone();
-    let done_key_gate = state.clone();
-    let outcome_state = state.clone();
-    let rows_state = state.clone();
-    let decisions_state = state.clone();
-    let cancel_state = state.clone();
-
     view()
         .test_id("revision-field")
         .w_full()
@@ -109,70 +88,13 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
         .flex_shrink(1.0)
         .min_h(px(0.0))
         .flex_col()
-        .gap(px(SPACE_3))
-        .child(when(
-            move || {
-                !stale_state.revision_hunks.with(|hunks| hunks.is_empty())
-                    && stale_state.revision_is_stale()
-            },
-            move || {
-                let state = stale_action.clone();
-                view()
-                    .test_id("revision-stale")
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(SPACE_3))
-                    .child(prims::ink(S::OtherDocument.text(language)))
-                    .child(prims::primary_action(
-                        "revision-review-again",
-                        S::ReviewAgain.text(language),
-                        move || state.start_review(),
-                    ))
-            },
-        ))
-        .child(when(
-            move || status.get().is_some(),
-            move || outcome(outcome_state.clone(), language),
-        ))
-        .child(when(
-            move || busy_state.revision_busy(),
-            move || {
-                let state = cancel_state.clone();
-                view()
-                    .test_id("revision-busy")
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(SPACE_3))
-                    .child(prims::rest(i18n::t(language, Key::Revising)))
-                    .child(prims::quiet_action(
-                        "revision-cancel",
-                        i18n::t(language, Key::Cancel),
-                        move || {
-                            review::cancel_active_revision(&state);
-                            state.focus_editor();
-                        },
-                    ))
-                    .child(prims::kbd("Esc"))
-            },
-        ))
-        .child(when(
-            move || hunks.with(|hunks| !hunks.is_empty()),
-            move || rows(rows_state.clone(), language, hunks, now, heat.clone()),
-        ))
-        .child(when(
-            move || hunks.with(|hunks| !hunks.is_empty()),
-            move || decisions(decisions_state.clone(), language, hunks, now),
-        ))
-        .child(when(
-            move || hunks.with(|hunks| !hunks.is_empty()),
-            move || footer::key_hints(language),
-        ))
+        .child(slot_with("revision", |place| {
+            place.w_full().flex_col().flex_1().min_h(px(0.0))
+        }))
         // Re-bind `Ctrl+Enter` only while a proposal can apply so this binding
         // outranks Review's earlier binding; stays out of flex flow.
         .child(when(
-            move || done_key_gate.revision_done_applies(),
+            move || state.revision_done_applies(),
             move || {
                 let state = done_key_state.clone();
                 effect(move || room::bind_mod_enter(&state));
@@ -181,54 +103,16 @@ pub fn field(state: AppState, language: Language) -> impl IntoElement {
         ))
 }
 
-fn field_height() -> f32 {
-    (window().height.0 - tokens::TITLE_ROW_H).max(0.0)
+/// The heat of the mounted field's docked hunk.
+#[derive(Clone, Default)]
+pub(crate) struct DockedHeat(pub(crate) Heat);
+
+pub(crate) fn revision_heat() -> Signal<DockedHeat> {
+    global::<DockedHeat>()
 }
 
-fn outcome(state: AppState, language: Language) -> impl IntoElement {
-    let status_state = state.clone();
-    let condition_state = state.clone();
-    let close_state = state.clone();
-    let discarded = state.revision_not_applied;
-    let error = state.revision_status_error;
-    view()
-        .flex_row()
-        .items_center()
-        .flex_wrap()
-        .gap(px(SPACE_3))
-        .child(
-            prims::rest(move || status_state.revision_status.get().unwrap_or_default()).text_color(
-                move || {
-                    if error.get() {
-                        tokens::palette().danger
-                    } else {
-                        tokens::palette().ink_rest
-                    }
-                },
-            ),
-        )
-        .child(when(
-            move || discarded.get() > 0,
-            move || {
-                tokens::mono_count(prims::faint(move || {
-                    S::NotApplied(discarded.get()).text(language)
-                }))
-            },
-        ))
-        .child(when(
-            move || {
-                condition_state
-                    .revision_hunks
-                    .with(|hunks| hunks.is_empty())
-            },
-            move || {
-                let state = close_state.clone();
-                prims::quiet_action("revision-dismiss", S::Dismiss.text(language), move || {
-                    dismiss(&state);
-                    state.focus_editor();
-                })
-            },
-        ))
+fn field_height() -> f32 {
+    (window().height.0 - tokens::TITLE_ROW_H).max(0.0)
 }
 
 /// Bind `A`/`R`/`J`/`K`/`Mod+Z` while a proposal is visible and no consent
@@ -277,16 +161,10 @@ fn bind_busy_escape(state: &AppState) {
     });
 }
 
-pub(super) fn decide(state: &AppState, heat: &Heat, accepted: bool) {
+pub(crate) fn decide(state: &AppState, heat: &Heat, accepted: bool) {
     if state.revision_decide(accepted) {
         heat.extinguish();
     }
-}
-
-/// Consume the outcome text so a repeated identical failure opens the field again.
-fn dismiss(state: &AppState) {
-    state.revision_status.set(None);
-    state.revision_not_applied.set(0);
 }
 
 /// Pin heat on the docked undecided hunk and extinguish it once decided.

@@ -851,9 +851,9 @@ fn preview_banners(state: AppState, language: Language) -> impl IntoElement {
 
 fn draw_field(state: AppState, language: Language, want: FieldSurface) -> AnyElement {
     match want {
-        FieldSurface::Revision => revision::field(state, language).into_element(),
+        FieldSurface::Revision => revision::field(state).into_element(),
         FieldSurface::AgentEdit => agent_edit::field(state).into_element(),
-        FieldSurface::Review => review::field(state, language).into_element(),
+        FieldSurface::Review => review::field(state).into_element(),
         FieldSurface::Context => context::field(state, language).into_element(),
         FieldSurface::Preview | FieldSurface::None => unreachable!("not a docked field surface"),
     }

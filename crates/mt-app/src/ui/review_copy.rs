@@ -16,7 +16,7 @@ use crate::{
 /// merge hotspot): the match is exhaustive, so a missing translation is a
 /// compile error.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum S {
+pub(crate) enum S {
     Lens,
     Understood,
     AllFields,
@@ -51,7 +51,7 @@ pub(super) enum S {
     Empty,
 }
 
-pub(super) fn s(key: S, language: Language) -> &'static str {
+pub(crate) fn s(key: S, language: Language) -> &'static str {
     match language {
         Language::English => match key {
             S::Lens => "Lens",
@@ -134,7 +134,7 @@ pub(super) fn s(key: S, language: Language) -> &'static str {
 
 /// `Reviewing with api.openai.com…`: the configured endpoint's host, as the
 /// consent disclosure names it.
-pub(super) fn reviewing_with(state: &AppState, language: Language) -> SharedString {
+pub(crate) fn reviewing_with(state: &AppState, language: Language) -> SharedString {
     let settings = state.settings.get();
     let host = Provider::from_key(settings.model_provider.trim())
         .and_then(|provider| {
@@ -145,7 +145,7 @@ pub(super) fn reviewing_with(state: &AppState, language: Language) -> SharedStri
     SharedString::from(s(S::ReviewingWith, language).replace("{host}", &host))
 }
 
-pub(super) fn step_hint(findings: usize, language: Language) -> String {
+pub(crate) fn step_hint(findings: usize, language: Language) -> String {
     match language {
         Language::English => match findings {
             0 => "No findings".to_owned(),
@@ -162,7 +162,7 @@ pub(super) fn step_hint(findings: usize, language: Language) -> String {
 /// `Timed out after 120 s`: the seconds are the core's own request timeout,
 /// so the copy cannot drift from what actually happens. `Try again` is the
 /// button under it, not a second invitation in the sentence.
-pub(super) fn timed_out(language: Language) -> String {
+pub(crate) fn timed_out(language: Language) -> String {
     let seconds = REVIEW_REQUEST_TIMEOUT.as_secs();
     match language {
         Language::English => format!("Timed out after {seconds} s"),
@@ -171,7 +171,7 @@ pub(super) fn timed_out(language: Language) -> String {
 }
 
 /// `lines 14–16`.
-pub(super) fn lines_label(first: u64, last: u64) -> String {
+pub(crate) fn lines_label(first: u64, last: u64) -> String {
     if first == last {
         format!("line {first}")
     } else {
@@ -180,7 +180,7 @@ pub(super) fn lines_label(first: u64, last: u64) -> String {
 }
 
 /// The kind a finding's light says it has.
-pub(super) fn finding_kind(finding: &ReviewFindingView, language: Language) -> &'static str {
+pub(crate) fn finding_kind(finding: &ReviewFindingView, language: Language) -> &'static str {
     if finding.stated {
         s(S::StatedInTheText, language)
     } else {
@@ -189,7 +189,7 @@ pub(super) fn finding_kind(finding: &ReviewFindingView, language: Language) -> &
 }
 
 /// The localized priority word (the i18n keys the old panel used).
-pub(super) fn priority_label(priority: ClarificationPriority, language: Language) -> &'static str {
+pub(crate) fn priority_label(priority: ClarificationPriority, language: Language) -> &'static str {
     match priority {
         ClarificationPriority::Critical => i18n::t(language, Key::ReviewPriorityCritical),
         ClarificationPriority::High => i18n::t(language, Key::ReviewPriorityHigh),
@@ -199,7 +199,7 @@ pub(super) fn priority_label(priority: ClarificationPriority, language: Language
 }
 
 /// The lens kind, as the existing labels name it.
-pub(super) fn lens_label(lens: ArtifactLens, language: Language) -> &'static str {
+pub(crate) fn lens_label(lens: ArtifactLens, language: Language) -> &'static str {
     match lens {
         ArtifactLens::Prompt => i18n::t(language, Key::ReviewLensPrompt),
         ArtifactLens::Specification => i18n::t(language, Key::UsageLensSpecification),
