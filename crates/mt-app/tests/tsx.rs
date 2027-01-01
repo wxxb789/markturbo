@@ -164,7 +164,7 @@ fn the_tsx_root_drives_settings_notices_and_the_guard() {
     gone(&mut app, "id:settings-credential-remove");
     shows(&mut app, "id:status-undo");
     app.press("id:usage-inspect").expect("the usage details");
-    shows(&mut app, "id:usage-details");
+    shows(&mut app, "Hide details");
     app.press_key("escape").expect("escape");
     gone(&mut app, "id:settings-close");
 
