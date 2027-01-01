@@ -2,6 +2,7 @@ import { computed, List, signal, Text, View, type Accessor } from "nsh";
 import { Artifacts, type ArtifactLine } from "app/native";
 import { sizes } from "../rail/bridge";
 import { feedback, plate } from "../rail/feedback";
+import { Heading } from "../rail/Panel";
 import { Line } from "../ui/Line";
 import { ui, uiText } from "../ui/tokens";
 import { model } from "./bridge";
@@ -28,9 +29,7 @@ function Section() {
   });
   return (
     <View testID="sidebar-artifacts" style={{ width: "100%", flexDirection: "column", gap: ui.space1 }}>
-      <View style={{ paddingHorizontal: ui.space2, paddingBottom: ui.space1 }}>
-        <Line class="text-ink-caption">{model().heading ?? ""}</Line>
-      </View>
+      <Heading text={model().heading ?? ""} />
       <List
         each={lines()}
         keyExtractor={(line) => line.key}

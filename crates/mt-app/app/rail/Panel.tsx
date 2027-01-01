@@ -1,8 +1,7 @@
-import { Scroll, View, type Accessor } from "nsh";
+import { Scroll, Text, View, type Accessor } from "nsh";
 import { Sidebar, type SidebarTab } from "app/native";
 import { ArtifactsSection } from "../artifacts/Section";
-import { Line } from "../ui/Line";
-import { ui } from "../ui/tokens";
+import { ui, uiText } from "../ui/tokens";
 import { model, sizes, strings, tabs } from "./bridge";
 import { FileLine } from "./FileLine";
 import { Tree } from "./Tree";
@@ -54,11 +53,11 @@ export function Panel() {
   );
 }
 
-function Heading(props: { text: string }) {
+export function Heading(props: { text: string }) {
   return (
-    <View style={{ paddingHorizontal: ui.space2, paddingBottom: ui.space1 }}>
-      <Line class="text-ink-caption">{props.text}</Line>
-    </View>
+    <Text class="text-ink-caption" style={{ ...uiText, paddingHorizontal: ui.space2, paddingBottom: ui.space1 }}>
+      {props.text}
+    </Text>
   );
 }
 
