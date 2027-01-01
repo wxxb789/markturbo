@@ -14,6 +14,9 @@ A Rust region stays the slot and owns what is not drawing (key bindings, focus):
 `<TitleBar><TitleRow /></TitleBar>`. The Rust root (`src/app.rs`, builds without
 a bundle) has no TSX surfaces; keep only what its tests need.
 
+- Keyboard focus matches the Rust base: a TSX surface claims no focus the Rust code only intended.
+- Give slot content an explicit height, not `flex: 1`.
+
 ## Bridge
 
 - `model(cx) -> Memo<<Domain>Model>` through `view_model(..)`: one small
