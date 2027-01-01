@@ -22,35 +22,34 @@ use crate::state::AppState;
 use super::copy::{S, diagnostic_message, s, scope_under};
 
 #[derive(Clone, PartialEq)]
-pub(super) struct SourceRow {
-    pub(super) key: SharedString,
-    pub(super) index: usize,
-    pub(super) number: usize,
-    pub(super) path: PathBuf,
-    pub(super) path_label: SharedString,
-    pub(super) detail: SharedString,
-    pub(super) count: Option<SharedString>,
-    pub(super) includable: bool,
-    pub(super) preview: Option<SharedString>,
+pub(crate) struct SourceRow {
+    pub(crate) key: SharedString,
+    pub(crate) index: usize,
+    pub(crate) number: usize,
+    pub(crate) path: PathBuf,
+    pub(crate) path_label: SharedString,
+    pub(crate) detail: SharedString,
+    pub(crate) count: Option<SharedString>,
+    pub(crate) includable: bool,
+    pub(crate) preview: Option<SharedString>,
 }
 
 #[derive(Clone, PartialEq)]
-pub(super) struct InventoryRow {
-    pub(super) id: SharedString,
-    pub(super) key: SharedString,
-    pub(super) label: SharedString,
-    pub(super) origin: SharedString,
-    pub(super) path: PathBuf,
+pub(crate) struct InventoryRow {
+    pub(crate) key: SharedString,
+    pub(crate) label: SharedString,
+    pub(crate) origin: SharedString,
+    pub(crate) path: PathBuf,
 }
 
 #[derive(Clone, PartialEq)]
-pub(super) struct DiagnosticRow {
-    pub(super) key: SharedString,
-    pub(super) message: SharedString,
-    pub(super) severity: Severity,
+pub(crate) struct DiagnosticRow {
+    pub(crate) key: SharedString,
+    pub(crate) message: SharedString,
+    pub(crate) severity: Severity,
 }
 
-pub(super) fn source_rows(state: &AppState, language: Language) -> Vec<SourceRow> {
+pub(crate) fn source_rows(state: &AppState, language: Language) -> Vec<SourceRow> {
     state.context_resolved.with(|resolved| {
         let Some(resolved) = resolved.as_ref() else {
             return Vec::new();
@@ -101,7 +100,7 @@ impl SourceRow {
     }
 }
 
-pub(super) fn instruction_rows(state: &AppState) -> Vec<InventoryRow> {
+pub(crate) fn instruction_rows(state: &AppState) -> Vec<InventoryRow> {
     let applied = state
         .context_resolved
         .with(|resolved| resolved.as_ref().map(applied_paths).unwrap_or_default());
@@ -109,9 +108,7 @@ pub(super) fn instruction_rows(state: &AppState) -> Vec<InventoryRow> {
         instructions
             .iter()
             .filter(|instruction| !is_applied(&applied, instruction))
-            .enumerate()
-            .map(|(index, instruction)| InventoryRow {
-                id: SharedString::from(format!("context-instruction-{index}")),
+            .map(|instruction| InventoryRow {
                 key: SharedString::from(format!("instruction:{}", instruction.path.display())),
                 label: SharedString::from(instruction.label()),
                 origin: SharedString::from(instruction.origin.label()),
@@ -121,13 +118,11 @@ pub(super) fn instruction_rows(state: &AppState) -> Vec<InventoryRow> {
     })
 }
 
-pub(super) fn skill_rows(state: &AppState) -> Vec<InventoryRow> {
+pub(crate) fn skill_rows(state: &AppState) -> Vec<InventoryRow> {
     state.harness_skills.with(|skills| {
         skills
             .iter()
-            .enumerate()
-            .map(|(index, skill)| InventoryRow {
-                id: SharedString::from(format!("context-skill-{index}")),
+            .map(|skill| InventoryRow {
                 key: SharedString::from(format!("skill:{}", skill.entry.display())),
                 label: SharedString::from(skill.name.clone()),
                 origin: SharedString::from(skill.origin.label()),
@@ -137,7 +132,7 @@ pub(super) fn skill_rows(state: &AppState) -> Vec<InventoryRow> {
     })
 }
 
-pub(super) fn diagnostic_rows(state: &AppState, language: Language) -> Vec<DiagnosticRow> {
+pub(crate) fn diagnostic_rows(state: &AppState, language: Language) -> Vec<DiagnosticRow> {
     state.context_resolved.with(|resolved| {
         let Some(resolved) = resolved.as_ref() else {
             return Vec::new();

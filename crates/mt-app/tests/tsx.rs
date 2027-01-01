@@ -125,3 +125,94 @@ fn the_tsx_root_drives_the_title_row() {
     app.press("id:title-menu-settings").expect("settings");
     shows(&mut app, "id:settings-page");
 }
+
+#[test]
+fn the_tsx_root_drives_the_sidebar_palette_and_context() {
+    let home = tempfile::tempdir().expect("a home");
+    let vault = home.path().join("vault");
+    let skill = vault.join(".claude/skills/demo");
+    std::fs::create_dir_all(&skill).expect("the skill");
+    std::fs::create_dir_all(vault.join("docs")).expect("a folder");
+    for (path, text) in [
+        ("note.md", "Original\n"),
+        ("other.md", "Other\n"),
+        ("docs/deep.md", "Deep\n"),
+        ("AGENTS.md", "# Rules\n\nKeep it small.\n"),
+        (
+            ".claude/skills/demo/SKILL.md",
+            "---\nname: demo\ndescription: A demo.\n---\n",
+        ),
+        (".claude/skills/demo/guide.md", "Guide\n"),
+    ] {
+        std::fs::write(vault.join(path), text).expect("a file");
+    }
+    let mut app = start(&vault.join("note.md"), home.path());
+    let gone = |app: &mut Headless, selector: &str| {
+        app.wait_for_gone(selector, Duration::from_secs(5))
+            .unwrap_or_else(|why| panic!("{selector}: {why}"));
+    };
+
+    for selector in [
+        "id:sidebar",
+        "id:sidebar-panel-clip",
+        "id:sidebar-panel",
+        "id:sidebar-tree",
+        "id:sidebar-tree-open",
+        "id:sidebar-file >> nth=0",
+        "id:rail-close",
+        "id:sidebar-artifacts",
+        "id:artifact-origin >> nth=0",
+        "id:artifact-row >> nth=0",
+        "label:deep.md",
+    ] {
+        shows(&mut app, selector);
+    }
+
+    app.press("id:sidebar-folder >> nth=0").expect("a folder");
+    app.settle();
+    app.press("id:sidebar-folder >> nth=0").expect("a folder");
+    app.settle();
+    app.press("id:artifact-skill-toggle").expect("the skill");
+    shows(&mut app, "label:Collapse skill demo");
+
+    app.press("label:other.md").expect("a tree file");
+    shows(&mut app, "label:Show agent context for other.md");
+
+    app.press_key("ctrl+b").expect("fold the sidebar");
+    gone(&mut app, "id:sidebar-panel");
+    shows(&mut app, "id:sidebar-strip");
+    shows(&mut app, "id:rail-file-row >> nth=0");
+    app.press_key("ctrl+b").expect("unfold the sidebar");
+    shows(&mut app, "id:sidebar-panel");
+
+    app.press_key("ctrl+p").expect("the palette");
+    shows(&mut app, "id:palette-line");
+    app.type_text("id:palette-input", "zzz").expect("a query");
+    shows(&mut app, "id:palette-notice");
+    app.press_key("escape").expect("escape");
+    gone(&mut app, "id:palette");
+    app.press_key("ctrl+p").expect("the palette");
+    app.type_text("id:palette-input", "deep").expect("a query");
+    shows(&mut app, "id:palette-row");
+    app.press_key("down").expect("step");
+    app.press_key("enter").expect("open the row");
+    gone(&mut app, "id:palette");
+    shows(&mut app, "label:Show agent context for deep.md");
+
+    app.press("id:title-file").expect("the context field");
+    for selector in [
+        "id:context-field",
+        "id:context-source-0",
+        "id:context-include-0",
+        "id:context-review",
+        "id:context-refresh",
+        "id:context-close",
+    ] {
+        shows(&mut app, selector);
+    }
+    app.press("label:Show the text of AGENTS.md")
+        .expect("the source text");
+    shows(&mut app, "id:context-open-0");
+    app.press("id:context-close").expect("close");
+    gone(&mut app, "id:context-field");
+}

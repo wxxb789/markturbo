@@ -63,10 +63,10 @@ pub fn Workspace(props: RegionProps) -> impl IntoElement {
     ui::shell::workspace_region(state(), props.children.get_untracked())
 }
 
-/// The sidebar.
+/// The sidebar's place and its key bindings; the surface goes in it.
 #[component]
-pub fn Rail() -> impl IntoElement {
-    ui::shell::rail_region(state())
+pub fn Rail(props: RegionProps) -> impl IntoElement {
+    ui::shell::rail_region(state(), props.children.get_untracked())
 }
 
 /// The source column and the docked surface.

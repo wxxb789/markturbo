@@ -4,7 +4,7 @@
 //! and [`primary_action`] step their ink and draw the designed focus ring
 //! without touching the heat scale.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use nsh_core::{
@@ -320,36 +320,6 @@ pub(crate) fn press_color_duration() -> Signal<f32> {
             .replace(Some(is_dark))
             .is_some_and(|appearance| appearance != is_dark)
         {
-            duration.set(0.0);
-        }
-    });
-    duration
-}
-
-/// The timing of a label whose colour follows both the pointer and state that
-/// must stay instant: [`HOVER_MS`] for the pointer, `0` on the frame the
-/// value `state` reports changes (a keyboard highlight, the active row) or the
-/// theme switches, so stepping a list never crossfades. Only the rows whose
-/// own value changed pay for it. The control around the label restores
-/// [`HOVER_MS`] on pointer enter and leave through
-/// [`press_feedback_with_duration`].
-pub(crate) fn hover_duration<T: PartialEq + 'static>(
-    state: impl Fn() -> T + 'static,
-) -> Signal<f32> {
-    let duration = signal(HOVER_MS);
-    let previous = RefCell::new(None::<(T, bool)>);
-    effect(move || {
-        let key = (state(), tokens::palette().is_dark);
-        let recorded = previous.borrow();
-        // The first run only records the state, so a control starts on the
-        // hover token rather than snapping its first pointer step.
-        let first = recorded.is_none();
-        let changed = recorded.as_ref().is_some_and(|before| before != &key);
-        drop(recorded);
-        if first || changed {
-            *previous.borrow_mut() = Some(key);
-        }
-        if changed {
             duration.set(0.0);
         }
     });
