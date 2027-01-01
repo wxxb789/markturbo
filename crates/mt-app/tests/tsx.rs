@@ -180,7 +180,7 @@ fn the_tsx_root_drives_the_welcome_reading_and_agent_edit_surfaces() {
     }
     app.on_open_dialog(vec![folder.clone()])
         .expect("file dialogs");
-    app.press_key("enter").expect("the focused Open folder");
+    app.press("id:welcome-open-folder").expect("Open folder");
     for id in ["name", "file", "find"] {
         shows(&mut app, &format!("id:workspace-home-{id}"));
     }

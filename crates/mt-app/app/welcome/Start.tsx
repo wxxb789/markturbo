@@ -1,4 +1,4 @@
-import { effect, signal, Text, View, type ViewRef } from "nsh";
+import { Text, View } from "nsh";
 import { Welcome } from "app/native";
 import { Line } from "../ui/Line";
 import { Pressable } from "../ui/Pressable";
@@ -31,11 +31,8 @@ export function Start() {
 }
 
 function OpenFolder() {
-  const node = signal<ViewRef>();
-  effect(() => node()?.focus());
   return (
     <Pressable
-      ref={(view: ViewRef) => node.set(view)}
       testID="welcome-open-folder"
       accessibilityLabel={strings().openFolder}
       class="border-ink-caption hover:border-ink focus-visible:border-ink"
