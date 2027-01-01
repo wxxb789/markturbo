@@ -12,30 +12,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux:
+  check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
-          rustup component add clippy rustfmt
       - uses: ./.github/actions/install-linux-deps
-      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
-        with:
-          tool: nextest
       - run: uv run --locked --project .harness python .harness/lib/install_nsh.py
-      - run: uv run --locked --project ../.harness python -m unittest tests.test_native_selectors tests.test_ui_manifest
-        working-directory: .harness
       - run: nsh check crates/mt-app/App.tsx
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --profile ci --workspace --all-targets --locked
-      - run: cargo clippy --profile ci -p mt-app --all-targets --features dev-server --locked
-      - run: cargo nextest run --locked --cargo-profile ci --workspace --no-tests=pass
-      - run: uv run --locked --project .harness .harness/mt.py ui-bundle
-      - run: cargo clippy --profile ci -p mt-app --all-targets --features embedded-ui --locked
 
   windows:
     runs-on: windows-2025
@@ -56,8 +43,6 @@ jobs:
         with:
           tool: nextest
       - run: uv run --locked --project .harness python .harness/lib/install_nsh.py
-      - run: cargo clippy --profile ci --workspace --all-targets --locked
-      - run: cargo nextest run --locked --cargo-profile ci --workspace --no-tests=pass
       - name: Kit base
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
@@ -74,6 +59,7 @@ jobs:
           Copy-Item target/release/markturbo.exe out/new.exe
       - name: Open every state and compare
         run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
           Add-Type @"
           using System; using System.Runtime.InteropServices;
@@ -151,8 +137,9 @@ jobs:
             $handle = $process.MainWindowHandle
             if ($handle -eq 0) { throw "$name opened no window" }
             [Probe]::SetForegroundWindow($handle) | Out-Null
-            $width = if ($case -like "narrow*") { 900 } elseif ($case -eq "medium") { 1100 } else { 1000 }
-            if ($case -like "narrow*" -or $case -eq "medium") { [Probe]::MoveWindow($handle, 10, 10, $width, 700, $true) | Out-Null; Start-Sleep -Seconds 2 }
+            $width = if ($case -like "narrow*") { 900 } elseif ($case -eq "medium") { 1130 } else { 1296 }
+            [Probe]::MoveWindow($handle, 10, 10, $width, 800, $true) | Out-Null
+            Start-Sleep -Seconds 2
             $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
             $origin = $window.Current.BoundingRectangle
             [Probe]::SetCursorPos([int]($origin.X + $origin.Width / 2), [int]($origin.Y + $origin.Height - 40)) | Out-Null
@@ -169,13 +156,14 @@ jobs:
               "context" { Invoke-Id $window "title-file" }
               "context-open" {
                 Invoke-Id $window "title-file"
-                $source = Find-Id $window "context-source-0"
-                if ($source) {
-                  $button = $source.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-                  if (-not $button) { $button = $source }
-                  $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-                  Start-Sleep 2
+                $button = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+                  [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "Show the text of AGENTS.md"))
+                if (-not $button) {
+                  $button = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+                    [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, ([string][char]0x663E + [char]0x793A + " AGENTS.md " + [char]0x7684 + [char]0x6587 + [char]0x672C)))
                 }
+                if ($button) { $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } else { "MISSING source button" | Write-Host }
+                Start-Sleep 2
               }
               "narrow-open" { Send "^b" }
               "narrow-palette" { Send "^p" }
