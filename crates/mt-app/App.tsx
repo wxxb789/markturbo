@@ -7,10 +7,12 @@ import {
   Room,
   SettingsLayer,
   ShellFrame,
+  Slots,
   Stage,
   TitleBar,
   Workspace,
 } from "app/native";
+import { renderSlot } from "./app/Slots";
 import { TitleRow } from "./app/titlebar/TitleRow";
 
 mount(() => (
@@ -23,6 +25,7 @@ mount(() => (
     closeOnPress={false}
   >
     <Host />
+    <Slots render={renderSlot} />
     <ShellFrame>
       <TitleBar>
         <TitleRow />
