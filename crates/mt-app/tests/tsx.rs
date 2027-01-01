@@ -1,4 +1,8 @@
-use std::time::Duration;
+use std::{
+    cell::OnceCell,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use nsh_core::element::{Idiom, Os};
 use nsh_engine::{EngineConfig, Points};
@@ -7,7 +11,12 @@ use nsh_testing::Headless;
 const EDITOR: &str = "label:Markdown source";
 
 fn start(document: &std::path::Path, home: &std::path::Path) -> Headless {
-    // SAFETY: this test binary holds one test, and no app thread runs yet.
+    static ENV: Mutex<()> = Mutex::new(());
+    thread_local!(static HELD: OnceCell<MutexGuard<'static, ()>> = const { OnceCell::new() });
+    HELD.with(|held| {
+        held.get_or_init(|| ENV.lock().unwrap_or_else(PoisonError::into_inner));
+    });
+    // SAFETY: each test holds ENV for as long as its thread and app live.
     unsafe {
         std::env::set_var("MARKTURBO_CONFIG_DIR", home.join("config"));
         std::env::set_var("MARKTURBO_DATA_DIR", home.join("data"));
