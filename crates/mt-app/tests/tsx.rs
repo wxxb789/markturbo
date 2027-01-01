@@ -218,21 +218,39 @@ fn review_provider() -> mt_core::test_support::loopback::LoopbackEndpoint {
             }
         ]
     });
-    mt_core::test_support::loopback::serve(2, move |count, _| {
-        let content = if count == 0 { &review } else { &revision };
-        mt_core::test_support::loopback::CannedResponse::json(
+    use mt_core::test_support::loopback::{CannedResponse, serve};
+    serve(2, move |count, _| {
+        let reply = |object: &str, part: &str, content: String, finish: Option<&str>| {
             json!({
                 "id": "chatcmpl",
-                "object": "chat.completion",
+                "object": object,
+                "created": 1,
                 "model": "review-model",
                 "choices": [{
                     "index": 0,
-                    "message": {"role": "assistant", "content": content.to_string()},
-                    "finish_reason": "stop"
+                    part: {"role": "assistant", "content": content},
+                    "finish_reason": finish
                 }]
             })
-            .to_string(),
-        )
+            .to_string()
+        };
+        // A Review asks for one document, a Revision streams.
+        if count == 0 {
+            CannedResponse::json(reply(
+                "chat.completion",
+                "message",
+                review.to_string(),
+                Some("stop"),
+            ))
+        } else {
+            let chunk = reply(
+                "chat.completion.chunk",
+                "delta",
+                revision.to_string(),
+                Some("stop"),
+            );
+            CannedResponse::sse(format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+        }
     })
 }
 

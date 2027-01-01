@@ -77,10 +77,13 @@ class Provider:
                 if n == 0:
                     time.sleep(6)
                 content = "not json" if provider.bad else (review() if n == 0 else revision())
-                body = json.dumps({"id": "x", "object": "chat.completion", "model": "review-model", "choices": [
-                    {"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]}).encode()
+                stream = n > 0
+                kind, part = ("chat.completion.chunk", "delta") if stream else ("chat.completion", "message")
+                text = json.dumps({"id": "x", "object": kind, "created": 1, "model": "review-model", "choices": [
+                    {"index": 0, part: {"role": "assistant", "content": content}, "finish_reason": "stop"}]})
+                body = (f"data: {text}\n\ndata: [DONE]\n\n" if stream else text).encode()
                 self.send_response(200)
-                self.send_header("content-type", "application/json")
+                self.send_header("content-type", "text/event-stream" if stream else "application/json")
                 self.send_header("content-length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
