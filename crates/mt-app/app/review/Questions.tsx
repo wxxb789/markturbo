@@ -1,4 +1,4 @@
-import { View, type ViewRef } from "nsh";
+import { View } from "nsh";
 import { Input } from "nsh/base";
 import { Review, ReviewHeatLine, ReviewPriority, ReviewVoice } from "app/native";
 import { Line } from "../ui/Line";
@@ -6,7 +6,6 @@ import { Pressable } from "../ui/Pressable";
 import { QuietAction } from "../ui/Quiet";
 import { ui, uiText } from "../ui/tokens";
 import { model, strings } from "./bridge";
-import { claimFocus } from "./claimFocus";
 import { Primary } from "./Primary";
 
 export function Questions() {
@@ -66,7 +65,6 @@ function Current(props: { question: Question }) {
 }
 
 function Answer(props: { question: Question }) {
-  const claim = claimFocus(() => `answer:${props.question.index}`);
   return (
     <View
       testID="review-answer"
@@ -74,7 +72,7 @@ function Answer(props: { question: Question }) {
       style={{ padding: 2, borderWidth: ui.hairline }}
     >
       <Input
-        ref={(node: ViewRef) => claim(node)}
+       
         testID="review-answer-input"
         accessibilityLabel={props.question.question}
         value={props.question.answer}

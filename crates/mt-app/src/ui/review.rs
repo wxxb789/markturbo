@@ -121,7 +121,6 @@ pub(crate) fn reopen_question(session: Signal<Session>, order: &[usize], index: 
     }
     question_heat(&emitters, order, index).ignite_hold();
     glow::focus_finding(None);
-    focus_request().set(Some(Focus::Answer(index)));
 }
 
 pub(crate) fn answer_question(
@@ -180,8 +179,4 @@ fn advance_question(session: Signal<Session>, order: &[usize], index: usize) {
     if let Some(next) = next {
         question_heat(&emitters, order, next).ignite_hold();
     }
-    focus_request().set(Some(match next {
-        Some(index) => Focus::Answer(index),
-        None => Focus::Prepare,
-    }));
 }

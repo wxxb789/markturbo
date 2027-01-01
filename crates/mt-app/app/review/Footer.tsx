@@ -1,4 +1,4 @@
-import { Text, View, type ViewRef } from "nsh";
+import { Text, View } from "nsh";
 import { Review } from "app/native";
 import { Kbd } from "../ui/Kbd";
 import { Line } from "../ui/Line";
@@ -6,7 +6,6 @@ import { Pressable } from "../ui/Pressable";
 import { QuietAction } from "../ui/Quiet";
 import { ui } from "../ui/tokens";
 import { model, strings } from "./bridge";
-import { claimFocus } from "./claimFocus";
 import { Mono } from "./Mono";
 import { Primary } from "./Primary";
 
@@ -104,13 +103,12 @@ function Actions() {
 }
 
 function PrepareNext() {
-  const claim = claimFocus(() => "prepare");
   return (
     <Primary
       testID="review-prepare"
       label={strings().prepareRevision}
       disabled={model().revisionWaiting}
-      ref={(node: ViewRef) => claim(node)}
+     
       onPress={() => Review.prepare()}
     />
   );

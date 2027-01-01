@@ -7,7 +7,7 @@ use crate::{
     state::{AppState, RequestKind, ReviewFailure, ReviewUnavailable, ReviewView, flow_copy},
     ui::{
         glow,
-        review::{self, Focus, review_copy::*},
+        review::{self, review_copy::*},
     },
 };
 
@@ -80,12 +80,6 @@ pub struct ReviewModel {
 }
 
 #[derive(Clone, PartialEq, JsObject)]
-pub struct ReviewFocus {
-    /// `answer:<ordinal>`, `prepare`, `again` or empty.
-    pub token: String,
-}
-
-#[derive(Clone, PartialEq, JsObject)]
 pub struct ReviewStrings {
     pub lens: String,
     pub understood: String,
@@ -130,25 +124,6 @@ impl Review {
     pub fn strings(_cx: &mut ModuleCx) -> Memo<ReviewStrings> {
         let state = crate::host::state();
         view_model(move || strings(state.settings.get().language))
-    }
-
-    /// The control that should take the keyboard once.
-    pub fn focus(_cx: &mut ModuleCx) -> Memo<ReviewFocus> {
-        view_model(|| ReviewFocus {
-            token: token(review::focus_request().get()),
-        })
-    }
-
-    /// Takes the pending focus request; whether the caller should focus.
-    pub fn claim_focus(wanted: String, _cx: &mut ModuleCx) -> bool {
-        let request = review::focus_request().get_untracked();
-        if request.is_none() || token(request) != wanted {
-            return false;
-        }
-        review::focus_request().set(None);
-        // An answer never takes the keyboard from the source editor.
-        !matches!(request, Some(Focus::Answer(_)))
-            || !crate::host::state().source_editor_focused.get_untracked()
     }
 
     pub fn toggle_all_fields(_cx: &mut ModuleCx) {
@@ -220,15 +195,6 @@ impl Review {
         let state = crate::host::state();
         state.close_review();
         state.focus_editor();
-    }
-}
-
-fn token(focus: Option<Focus>) -> String {
-    match focus {
-        Some(Focus::Answer(index)) => format!("answer:{index}"),
-        Some(Focus::Prepare) => "prepare".to_owned(),
-        Some(Focus::ReviewAgain) => "again".to_owned(),
-        None => String::new(),
     }
 }
 

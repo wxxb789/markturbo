@@ -1,4 +1,4 @@
-//! Review UI session: focus scheduling, result observation, stale drain,
+//! Review UI session: result observation, stale drain,
 //! keyboard shortcuts and revision handoff.
 
 use std::time::Duration;
@@ -38,46 +38,6 @@ pub(crate) struct Session {
     /// Whether the shown result went stale: its emitters drain once, with the
     /// column's afterimage, and never ignite again.
     pub(crate) stale: bool,
-}
-
-/// What takes the keyboard focus once, when its state is entered: the field
-/// asks for it here rather than through `autoFocus`, which would take the
-/// focus back on every rebuild — and steal it from `J`/`K`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Focus {
-    /// The answer field of question `index`.
-    Answer(usize),
-    /// `Prepare revision`, once every question is answered or skipped.
-    Prepare,
-    /// `Review again`, on a result that is already stale.
-    ReviewAgain,
-}
-
-pub(crate) fn focus_request() -> Signal<Option<Focus>> {
-    global::<Option<Focus>>()
-}
-
-/// A question never takes the keyboard from the source editor the user is
-/// typing in — a stale result's `Review again` included: a background result
-/// arriving while the user types must not yank the focus anywhere. Nor does
-/// it take the keyboard from an open consent card, which owns it while it is
-/// open.
-pub(crate) fn arrival_focus(
-    stale: bool,
-    current: Option<usize>,
-    editor_focused: bool,
-    consent_open: bool,
-) -> Option<Focus> {
-    if editor_focused || consent_open {
-        return None;
-    }
-    if stale {
-        return Some(Focus::ReviewAgain);
-    }
-    match current {
-        Some(index) => Some(Focus::Answer(index)),
-        None => Some(Focus::Prepare),
-    }
 }
 
 pub(crate) fn session() -> Signal<Session> {
@@ -217,19 +177,9 @@ pub(crate) fn observe(state: &AppState, session: Signal<Session>) {
                 // until `J`/`K` (or the stepper) steps to a finding.
                 glow::focus_finding(None);
                 level_finding(&state, view.tab_id, 0, true);
-                // A result must not take the keyboard from the source
-                // editor: while the user is typing there, the question waits
-                // for a press instead.
-                focus_request().set(arrival_focus(
-                    view.stale,
-                    current,
-                    state.source_editor_focused.get_untracked(),
-                    state.consent_open(),
-                ));
             }
             None => {
                 emitters.set(Emitters::default());
-                focus_request().set(None);
             }
         }
         session.set(next);

@@ -1,11 +1,10 @@
-import { computed, Scroll, View, windowSize, type JSX, type ViewRef } from "nsh";
+import { computed, Scroll, View, windowSize, type JSX } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { Review, ReviewBloom, ReviewVoice } from "app/native";
 import { Line } from "../ui/Line";
 import { QuietAction } from "../ui/Quiet";
 import { ui } from "../ui/tokens";
 import { model, strings } from "./bridge";
-import { claimFocus } from "./claimFocus";
 import { Primary } from "./Primary";
 import { Questions } from "./Questions";
 
@@ -34,12 +33,11 @@ export function Result(props: { children: JSX.Element }) {
 }
 
 function StaleBanner() {
-  const claim = claimFocus(() => "again");
   return (
     <View testID="review-stale" class="w-full" style={{ gap: ui.space2 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
         <Line class="text-ink">{strings().stale}</Line>
-        <Primary testID="review-again" label={strings().reviewAgain} ref={(node: ViewRef) => claim(node)} onPress={() => Review.reviewAgain()} />
+        <Primary testID="review-again" label={strings().reviewAgain} onPress={() => Review.reviewAgain()} />
       </View>
     </View>
   );

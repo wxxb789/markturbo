@@ -1,4 +1,4 @@
-import { Text, type ViewRef } from "nsh";
+import { Text } from "nsh";
 import { colorTiming, Pressable } from "../ui/Pressable";
 import { ui, uiText } from "../ui/tokens";
 
@@ -7,12 +7,10 @@ export function Primary(props: {
   label: string;
   disabled?: boolean;
   dim?: "45" | "50";
-  ref?: (node: ViewRef) => void;
   onPress: () => void;
 }) {
   return (
     <Pressable
-      ref={(node: ViewRef) => props.ref?.(node)}
       testID={props.testID}
       accessibilityLabel={props.label}
       disabled={props.disabled}

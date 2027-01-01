@@ -313,13 +313,10 @@ fn the_tsx_review_and_revision_fields_drive_the_keys() {
     shows(&mut app, "Answered");
     app.press("id:review-skip").expect("skip");
     shows(&mut app, "Skipped");
-    // The last skip moves the keyboard to `Prepare revision`.
-    wait(&mut app, 100);
     app.press_key("j").expect("next finding");
     shows(&mut app, "id:review-docked");
     app.press_key("k").expect("previous finding");
-    app.press_key("enter")
-        .expect("the focused Prepare revision");
+    app.press("id:review-prepare").expect("prepare");
     send_consent(&mut app);
 
     for selector in [
