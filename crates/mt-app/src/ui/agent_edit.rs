@@ -75,19 +75,23 @@ pub fn AgentEditDiff() -> impl IntoElement {
     let state = crate::host::state();
     let shown = computed({
         let state = state.clone();
-        move || state.agent_edit_active_view()
+        move || {
+            state
+                .agent_edit_active_view()
+                .map(|view| (view.before, view.after))
+        }
     });
     let before = move || {
         SharedString::from(
             shown
-                .with(|view| view.as_ref().map(|view| view.before.clone()))
+                .with(|view| view.as_ref().map(|view| view.0.clone()))
                 .unwrap_or_default(),
         )
     };
     let after = move || {
         SharedString::from(
             shown
-                .with(|view| view.as_ref().map(|view| view.after.clone()))
+                .with(|view| view.as_ref().map(|view| view.1.clone()))
                 .unwrap_or_default(),
         )
     };
