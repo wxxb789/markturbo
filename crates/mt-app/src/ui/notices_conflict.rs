@@ -14,36 +14,20 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{S, banner_rule, s};
+use super::banner_rule;
 use crate::{
-    i18n::{self, Key},
+    host::slot_with,
     state::{AppState, Tab},
     ui::{
-        prims, room, settings, shell,
+        room, settings, shell,
         tokens::{self, HAIRLINE, SPACE_2, SPACE_3, SPACE_4},
     },
 };
 
 /// Whether the active tab's file is gone from disk: no disk version is left to
 /// compare with or take.
-fn disk_missing(state: &AppState) -> bool {
+pub(crate) fn disk_missing(state: &AppState) -> bool {
     state.active_tab().is_some_and(|tab| tab.disk_missing.get())
-}
-
-/// 'Difference 2 of 5', one-based for the reader.
-fn difference_text(index: usize, total: usize, language: Language) -> String {
-    match language {
-        Language::English => format!("Difference {index} of {total}"),
-        Language::Chinese => format!("第 {index} 个差异，共 {total} 个"),
-    }
-}
-
-/// '… 4 more lines' under a region the panel had to cut.
-fn more_lines_text(hidden: usize, language: Language) -> String {
-    match language {
-        Language::English => format!("… {hidden} more lines"),
-        Language::Chinese => format!("…… 另有 {hidden} 行"),
-    }
 }
 
 /// How many lines of a disk difference the comparison shows before it
@@ -94,23 +78,6 @@ pub(crate) fn has_conflict(state: &AppState) -> bool {
         .is_some_and(|tab| tab.conflict.get() || tab.disk_missing.get())
 }
 
-/// The banner's leading line: a vanished file says so, and a file still there
-/// is simply a different version. Reactive, so it follows whichever state the
-/// active tab is in.
-fn line_for(state: &AppState, language: Language) -> impl Fn() -> SharedString + 'static {
-    let state = state.clone();
-    move || {
-        SharedString::from(s(
-            if disk_missing(&state) {
-                S::MovedOrDeleted
-            } else {
-                S::ChangedOnDisk
-            },
-            language,
-        ))
-    }
-}
-
 /// The external-change banner: your file is not what it was on disk. A file
 /// that is still there offers the comparison and the three ways out: keep your
 /// text, take the disk's, or write your text to a new file (`save_as_active`,
@@ -119,12 +86,9 @@ fn line_for(state: &AppState, language: Language) -> impl Fn() -> SharedString +
 /// Close.
 pub(crate) fn conflict_banner(
     state: AppState,
-    language: Language,
+    _language: Language,
     on_reflow: impl Fn(f32) + Clone + 'static,
 ) -> impl IntoElement {
-    let keep_state = state.clone();
-    let disk_state = state.clone();
-    let save_as_state = state.clone();
     let panel_state = state.clone();
     // The comparison lives outside this view's owner: the panel outlives the
     // renders that build it (it stays mounted through its exit), and a signal
@@ -162,8 +126,6 @@ pub(crate) fn conflict_banner(
             // comparison intact until its parent banner finishes fading.
         }
     });
-    let disabled_state = state.clone();
-    let disabled = move || !has_conflict(&disabled_state);
     effect({
         let keys_state = state.clone();
         move || {
@@ -180,88 +142,7 @@ pub(crate) fn conflict_banner(
         .w_full()
         .flex_col()
         .pt(px(SPACE_4))
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(SPACE_3))
-                .child(
-                    view()
-                        .test_id("conflict-label")
-                        .flex_1()
-                        .min_w(px(tokens::CONFLICT_LABEL_MIN_W))
-                        .child(prims::ink(line_for(&state, language))),
-                )
-                .child(when(
-                    {
-                        let state = state.clone();
-                        move || !disk_missing(&state)
-                    },
-                    {
-                        let state = state.clone();
-                        let disabled = disabled.clone();
-                        move || compare_action(&state, language, disabled.clone()).into_element()
-                    },
-                ))
-                .child(
-                    prims::quiet_action(
-                        "conflict-keep-mine",
-                        s(S::KeepMine, language),
-                        move || keep_state.overwrite_active(),
-                    )
-                    .disabled(disabled.clone()),
-                )
-                .child(when(
-                    {
-                        let state = state.clone();
-                        move || !disk_missing(&state)
-                    },
-                    {
-                        let disk_state = disk_state.clone();
-                        let disabled = disabled.clone();
-                        move || {
-                            let disk_state = disk_state.clone();
-                            prims::quiet_action(
-                                "conflict-use-disk",
-                                s(S::UseDiskVersion, language),
-                                move || disk_state.reload_active(),
-                            )
-                            .disabled(disabled.clone())
-                            .into_element()
-                        }
-                    },
-                ))
-                .child(
-                    prims::quiet_action(
-                        "conflict-save-as",
-                        i18n::t(language, Key::SaveAsPicker),
-                        move || save_as_state.save_as_active(),
-                    )
-                    .disabled(disabled),
-                )
-                .child(when(
-                    {
-                        let state = state.clone();
-                        move || disk_missing(&state)
-                    },
-                    {
-                        let state = state.clone();
-                        move || {
-                            prims::quiet_action("conflict-close", i18n::t(language, Key::Close), {
-                                let state = state.clone();
-                                move || {
-                                    if let Some(tab) = state.active_tab() {
-                                        state.request_close_tab(tab.id);
-                                    }
-                                }
-                            })
-                            .into_element()
-                        }
-                    },
-                )),
-        )
+        .child(slot_with("conflict", |place| place.w_full().flex_col()))
         // The comparison rides the banner's own slot: its open and close
         // animate the height, and its content fades with the slot.
         .child(shell::banner_slot(
@@ -274,7 +155,7 @@ pub(crate) fn conflict_banner(
                 let panel_state = panel_state.clone();
                 dynamic(move || {
                     if shown().is_some() {
-                        compare_panel(panel_state.clone(), language).into_element()
+                        compare_panel(panel_state.clone()).into_element()
                     } else {
                         view().into_element()
                     }
@@ -289,61 +170,15 @@ pub(crate) fn conflict_banner(
 /// asked for *and* its disk text is there to show. The text is read when the
 /// comparison opens and dropped when a new conflict is noticed, so an old
 /// read can never reopen, or be shown as, this conflict's disk version.
-fn compare_open(state: &AppState) -> Option<Tab> {
+pub(crate) fn compare_open(state: &AppState) -> Option<Tab> {
     let tab = state.active_tab()?;
     let asked = tab.conflict.get() && state.conflict_compare.get() == Some(tab.id);
     (asked && disk_text(state, &tab).is_some()).then_some(tab)
 }
 
-fn compare_action(
-    state: &AppState,
-    language: Language,
-    disabled: impl Fn() -> bool + Clone + 'static,
-) -> impl IntoElement {
-    let label_state = state.clone();
-    let press_state = state.clone();
-    let bound_state = state.clone();
-    prims::press_feedback(view())
-        .test_id("conflict-compare")
-        .role(AccessibilityRole::Button)
-        .optional_label(move || Some(SharedString::from(compare_label(&label_state, language))))
-        .window_drag(false)
-        .disabled(disabled)
-        .px(px(tokens::SPACE_3))
-        .py(px(tokens::SPACE_2))
-        .border(px(HAIRLINE))
-        .border_color(move || tokens::palette().ink_caption)
-        .hover(|s| s.border_color(|| tokens::palette().ink))
-        .focus_visible(|s| s.border_color(|| tokens::palette().ink))
-        .cursor_pointer()
-        .on_press(move || toggle_compare(&press_state))
-        .child({
-            dynamic(move || {
-                let line = text(SharedString::from(compare_label(&bound_state, language)))
-                    .font_family(tokens::FONT_UI)
-                    .text_size(px(tokens::TYPE_UI))
-                    .line_height(px(tokens::TYPE_UI_LINE))
-                    .text_color(move || tokens::palette().ink);
-                if compare_open(&bound_state).is_some() {
-                    line.underline().into_element()
-                } else {
-                    line.into_element()
-                }
-            })
-        })
-}
-
-fn compare_label(state: &AppState, language: Language) -> String {
-    if compare_open(state).is_some() {
-        s(S::HideComparison, language).to_owned()
-    } else {
-        s(S::Compare, language).to_owned()
-    }
-}
-
 /// A disk read that fails reports why and leaves the panel closed: Compare
 /// is never a silent no-op (decision 10).
-fn toggle_compare(state: &AppState) {
+pub(crate) fn toggle_compare(state: &AppState) {
     let Some(tab) = state.active_tab() else {
         return;
     };
@@ -385,7 +220,7 @@ fn disk_text(state: &AppState, tab: &Tab) -> Option<String> {
 }
 
 /// Walk to the next (`delta` +1) or previous (−1) difference, wrapping.
-fn step_difference(state: &AppState, delta: isize) {
+pub(crate) fn step_difference(state: &AppState, delta: isize) {
     let Some(tab) = compare_open(state) else {
         return;
     };
@@ -403,13 +238,10 @@ fn step_difference(state: &AppState, delta: isize) {
 }
 
 // Keyboard bindings follow the logical comparison, not its fading view.
-fn compare_panel(state: AppState, language: Language) -> impl IntoElement {
-    let back_state = state.clone();
-    let forward_state = state.clone();
+fn compare_panel(state: AppState) -> impl IntoElement {
     // The panel is a layer: a close of one above hands the keyboard to it.
     let reference = element_ref();
     state.attach_compare_view(reference);
-    let hidden = move || shown().map_or(0, |content| content.hidden);
     view()
         .test_id("conflict-compare")
         .focusable(true)
@@ -418,40 +250,9 @@ fn compare_panel(state: AppState, language: Language) -> impl IntoElement {
         .flex_col()
         .gap(px(SPACE_2))
         .pt(px(SPACE_4))
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(SPACE_2))
-                .child(
-                    text(move || {
-                        shown()
-                            .and_then(|content| content.current)
-                            .map_or_else(String::new, |(index, total)| {
-                                difference_text(index + 1, total, language)
-                            })
-                    })
-                    .font_family(tokens::FONT_SOURCE)
-                    .text_size(px(tokens::TYPE_UI))
-                    .line_height(px(tokens::TYPE_UI_LINE))
-                    .text_color(move || tokens::palette().ink_rest),
-                )
-                .child(view().flex_1())
-                .child(prims::kbd("J"))
-                .child(prims::kbd("K"))
-                .child(prims::quiet_action(
-                    "conflict-previous",
-                    s(S::Previous, language),
-                    move || step_difference(&back_state, -1),
-                ))
-                .child(prims::quiet_action(
-                    "conflict-next",
-                    s(S::Next, language),
-                    move || step_difference(&forward_state, 1),
-                )),
-        )
+        .child(slot_with("compare-header", |place| {
+            place.w_full().flex_col()
+        }))
         .child(
             scroll()
                 .test_id("conflict-compare-lines")
@@ -475,11 +276,14 @@ fn compare_panel(state: AppState, language: Language) -> impl IntoElement {
             view()
                 .test_id("conflict-compare-more")
                 .h(px(tokens::TYPE_UI_LINE))
-                .child(when(
-                    move || hidden() > 0,
-                    move || prims::faint(more_lines_text(hidden(), language)),
-                )),
+                .child(slot_with("compare-more", |place| place.w_full().flex_col())),
         )
+}
+
+/// The difference shown, of how many, and the lines cut from it, as the panel
+/// draws them now.
+pub(crate) fn compared_summary() -> (Option<(usize, usize)>, usize) {
+    shown().map_or((None, 0), |content| (content.current, content.hidden))
 }
 
 /// One line of the disk region: source type, ink glyphs, and a dashed

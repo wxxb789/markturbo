@@ -4,17 +4,16 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use mt_core::settings::Language;
 use nsh_core::{
-    Color, EllipsizeMode,
-    element::{AnimatedValue, untracked},
+    element::{AnimatedValue, Owner, create_root, untracked},
     prelude::*,
 };
 
 use crate::{
-    state::AppState,
+    host::slot_with,
+    state::{AppState, StatusSurface},
     ui::{
         motion::{self, reduced_motion},
-        prims, shell,
-        tokens::{self, SPACE_2, SPACE_3},
+        shell, tokens,
     },
 };
 
@@ -47,13 +46,24 @@ pub(crate) struct StatusPresence {
 
 impl StatusPresence {
     pub(crate) fn new(state: AppState) -> Self {
-        let presence = Self {
-            opacity: animated_value(0.0),
-            rise: animated_value(motion::CARD_RISE_PX),
-        };
+        let (opacity, rise) = status_motion();
+        let presence = Self { opacity, rise };
         observe_status(state, presence);
         presence
     }
+}
+
+/// The status line's opacity and rise. The TSX line binds the values the
+/// observer drives, whichever of the two asks first.
+pub(crate) fn status_motion() -> (AnimatedValue, AnimatedValue) {
+    let slot = global::<Option<(AnimatedValue, AnimatedValue)>>();
+    if let Some(values) = slot.get_untracked() {
+        return values;
+    }
+    let (_, values) = Owner::detached()
+        .run(|| create_root(|| (animated_value(0.0), animated_value(motion::CARD_RISE_PX))));
+    slot.set(Some(values));
+    values
 }
 
 pub(crate) fn status_line(
@@ -61,141 +71,35 @@ pub(crate) fn status_line(
     language: Language,
     presence: StatusPresence,
 ) -> impl IntoElement {
-    status_line_at(
-        state,
-        language,
-        presence,
-        crate::state::StatusSurface::Editor,
-    )
+    status_line_at(state, language, presence, StatusSurface::Editor)
 }
 
 pub(crate) fn status_line_at(
     state: AppState,
     language: Language,
-    presence: StatusPresence,
-    surface: crate::state::StatusSurface,
+    _presence: StatusPresence,
+    surface: StatusSurface,
 ) -> impl IntoElement {
-    let error = state.status_error;
-    let message = state.status;
-    let owner = state.status_surface;
-    let undo_state = state;
-    let undo_message = message;
-    let line = view()
-        .w_full()
-        .h(px(tokens::TYPE_UI_LINE))
-        .bind_opacity(&presence.opacity);
-    let line = if reduced_motion() {
-        line
-    } else {
-        line.bind_translate_y(&presence.rise)
+    let name = match surface {
+        StatusSurface::Review => "status-review",
+        _ => "status-editor",
     };
-    view().test_id("status").w_full().pt(px(SPACE_3)).child(
-        line.flex_row()
-            .justify_end()
-            .items_center()
-            .gap(px(SPACE_2))
-            .child(
-                text(move || {
-                    if owner.get() != surface {
-                        return SharedString::default();
-                    }
-                    message.get().text_in(language)
-                })
-                .font_family(tokens::FONT_UI)
-                .text_size(px(tokens::TYPE_UI))
-                .line_height(px(tokens::TYPE_UI_LINE))
-                .number_of_lines(1)
-                // A long notice ellipsizes instead of pushing its Undo off
-                // the line: the action must stay reachable.
-                .flex_1()
-                .min_w(px(0.0))
-                .text_overflow(EllipsizeMode::Tail)
-                .text_color(move || {
-                    if error.get() {
-                        tokens::palette().danger
-                    } else {
-                        tokens::palette().ink_rest
-                    }
-                })
-                .child(tokens::mono_count(text(move || {
-                    if owner.get() == surface {
-                        message.get().count.clone().unwrap_or_default()
-                    } else {
-                        SharedString::default()
-                    }
-                }))),
-            )
-            .child(when(
-                move || owner.get() == surface && undo_message.get().action.is_some(),
-                move || status_undo(undo_state.clone(), language, surface),
-            )),
-    )
-}
-
-fn status_undo(
-    state: AppState,
-    language: Language,
-    surface: crate::state::StatusSurface,
-) -> impl IntoElement {
-    let duration = prims::press_color_duration();
-    let label_state = state.clone();
-    let press_state = state;
+    // The Rust root has no TSX line, and its safety tests read the notice.
+    let renderer = global::<Option<Renderer<SharedString>>>();
+    let (message, owner) = (state.status, state.status_surface);
     view()
-        .flex_row()
-        .items_center()
-        .gap(px(SPACE_2))
-        .max_w(move || px(undo_max_width(surface)))
-        .child(prims::faint("\u{00b7}"))
-        .child(
-            prims::press_feedback_with_duration(
-                view()
-                    .test_id("status-undo")
-                    .role(AccessibilityRole::Button)
-                    .optional_label({
-                        let label_state = label_state.clone();
-                        move || {
-                            label_state
-                                .status
-                                .get()
-                                .action
-                                .map(|action| SharedString::from((action.label)(language)))
-                        }
-                    })
-                    .window_drag(false)
-                    .cursor_pointer()
-                    .bg(Color::TRANSPARENT)
-                    .group()
-                    .flex_shrink(1.0)
-                    .on_press(move |_: &PressEvent| press_state.undo_last()),
-                duration,
-            )
-            .child(motion::ease_out(
-                text(move || {
-                    label_state
-                        .status
-                        .get()
-                        .action
-                        .map(|action| SharedString::from((action.label)(language)))
-                        .unwrap_or_default()
-                })
-                .test_id("status-action")
-                .font_family(tokens::FONT_UI)
-                .text_size(px(tokens::TYPE_UI))
-                .line_height(px(tokens::TYPE_UI_LINE))
-                .number_of_lines(1)
-                .text_overflow(EllipsizeMode::Tail)
-                .text_color(move || tokens::palette().ink_rest)
-                .transition_colors()
-                .duration(move || duration.get())
-                .group_hover(|s| s.text_color(|| tokens::palette().ink).underline())
-                .group_focus_visible(|s| s.text_color(|| tokens::palette().ink).underline()),
-            )),
-        )
+        .w_full()
+        .flex_col()
+        .child(slot_with(name, |place| place.w_full().flex_col()))
+        .child(when(
+            move || renderer.get().is_none() && owner.get() == surface,
+            move || text(move || message.get().text_in(language)),
+        ))
 }
 
-fn undo_max_width(surface: crate::state::StatusSurface) -> f32 {
+pub(crate) fn undo_max_width(surface: StatusSurface) -> f32 {
     let width = shell::client_width_now();
-    if surface == crate::state::StatusSurface::Editor {
+    if surface == StatusSurface::Editor {
         tokens::Layout::of(width)
             .column_width(width)
             .min(shell::stage_width())

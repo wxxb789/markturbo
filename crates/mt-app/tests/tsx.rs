@@ -1,4 +1,9 @@
-use std::{sync::Mutex, time::Duration};
+use std::{
+    cell::OnceCell,
+    path::Path,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use nsh_core::element::{Idiom, Os};
 use nsh_engine::{EngineConfig, Points};
@@ -6,16 +11,26 @@ use nsh_testing::Headless;
 
 const EDITOR: &str = "label:Markdown source";
 
-/// Serializes the launches: each reads its directories from the environment.
-static LAUNCH: Mutex<()> = Mutex::new(());
+/// Every launch reads its directories from the environment, so a test owns the
+/// environment for as long as its thread and app live.
+fn lock_env() {
+    static ENV: Mutex<()> = Mutex::new(());
+    thread_local!(static HELD: OnceCell<MutexGuard<'static, ()>> = const { OnceCell::new() });
+    HELD.with(|held| {
+        held.get_or_init(|| ENV.lock().unwrap_or_else(PoisonError::into_inner));
+    });
+}
 
-fn start(document: &std::path::Path, home: &std::path::Path) -> Headless {
-    let _launch = LAUNCH.lock().unwrap_or_else(|held| held.into_inner());
-    // SAFETY: `LAUNCH` is held until the app has read these.
+fn launch(home: &Path, document: Option<&Path>, ready: &str) -> Headless {
+    lock_env();
+    // SAFETY: `lock_env` is held, and this test's earlier apps are gone.
     unsafe {
         std::env::set_var("MARKTURBO_CONFIG_DIR", home.join("config"));
         std::env::set_var("MARKTURBO_DATA_DIR", home.join("data"));
-        std::env::set_var("MARKTURBO_OPEN", document);
+        match document {
+            Some(document) => std::env::set_var("MARKTURBO_OPEN", document),
+            None => std::env::remove_var("MARKTURBO_OPEN"),
+        }
     }
     let ui_sets = vec![nsh_base::registry(), mt_app::registry()];
     let entry = concat!(env!("CARGO_MANIFEST_DIR"), "/App.tsx");
@@ -30,9 +45,13 @@ fn start(document: &std::path::Path, home: &std::path::Path) -> Headless {
     let mut app = Headless::start(engine).expect("start the app");
     app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
         .expect("viewport");
-    app.wait_for(EDITOR).expect("the source editor");
+    app.wait_for(ready).expect("the first surface");
     app.settle();
     app
+}
+
+fn start(document: &Path, home: &Path) -> Headless {
+    launch(home, Some(document), EDITOR)
 }
 
 fn shows(app: &mut Headless, selector: &str) {
@@ -130,30 +149,8 @@ fn the_tsx_root_drives_the_title_row() {
     shows(&mut app, "id:settings-page");
 }
 
-fn start_bare(home: &std::path::Path) -> Headless {
-    let _launch = LAUNCH.lock().unwrap_or_else(|held| held.into_inner());
-    // SAFETY: `LAUNCH` is held until the app has read these.
-    unsafe {
-        std::env::set_var("MARKTURBO_CONFIG_DIR", home.join("config"));
-        std::env::set_var("MARKTURBO_DATA_DIR", home.join("data"));
-        std::env::remove_var("MARKTURBO_OPEN");
-    }
-    let ui_sets = vec![nsh_base::registry(), mt_app::registry()];
-    let entry = concat!(env!("CARGO_MANIFEST_DIR"), "/App.tsx");
-    let bundle = nsh_testing::compile_tsx(entry, &ui_sets).expect("bundle App.tsx");
-    let mut engine = EngineConfig {
-        ui_sets,
-        ..EngineConfig::new(bundle)
-    };
-    engine.environment.os = Os::Windows;
-    engine.environment.idiom = Idiom::Desktop;
-    engine.environment.reduce_motion = true;
-    let mut app = Headless::start(engine).expect("start the app");
-    app.set_viewport(nsh_core::Size::new(Points(1440.0), Points(900.0)))
-        .expect("viewport");
-    app.wait_for("id:welcome").expect("the welcome");
-    app.settle();
-    app
+fn start_bare(home: &Path) -> Headless {
+    launch(home, None, "id:welcome")
 }
 
 fn gone(app: &mut Headless, selector: &str) {
@@ -386,7 +383,8 @@ fn the_tsx_review_and_revision_fields_drive_the_keys() {
         ),
     )
     .expect("settings");
-    // SAFETY: nextest runs each test in its own process, and no app thread runs yet.
+    lock_env();
+    // SAFETY: `lock_env` is held, and no app thread of this test runs yet.
     unsafe {
         std::env::set_var("CODEX_HOME", home.path().join("codex"));
         std::env::set_var("OPENAI_API_KEY", "loopback-test-key");
@@ -480,10 +478,6 @@ fn the_tsx_root_drives_the_sidebar_palette_and_context() {
         std::fs::write(vault.join(path), text).expect("a file");
     }
     let mut app = start(&vault.join("note.md"), home.path());
-    let gone = |app: &mut Headless, selector: &str| {
-        app.wait_for_gone(selector, Duration::from_secs(5))
-            .unwrap_or_else(|why| panic!("{selector}: {why}"));
-    };
 
     for selector in [
         "id:sidebar",
@@ -551,4 +545,72 @@ fn the_tsx_root_drives_the_sidebar_palette_and_context() {
     shows(&mut app, "id:context-open-0");
     app.press("id:context-close").expect("close");
     gone(&mut app, "id:context-field");
+}
+
+#[test]
+fn the_tsx_root_drives_settings_notices_and_the_guard() {
+    let home = tempfile::tempdir().expect("a home");
+    let document = home.path().join("note.md");
+    std::fs::write(&document, "Original\n").expect("the document");
+    let mut app = start(&document, home.path());
+
+    app.press_key("ctrl+,").expect("the settings shortcut");
+    for id in [
+        "settings-close",
+        "settings-provider-best",
+        "settings-base-url",
+        "settings-model",
+        "api-key",
+        "settings-credential-session",
+        "settings-target-language",
+        "settings-language-chinese",
+        "settings-theme-dark",
+        "usage-toggle",
+        "usage-clear",
+    ] {
+        shows(&mut app, &format!("id:{id}"));
+    }
+    app.press("id:settings-provider-anthropic")
+        .expect("a provider");
+    app.type_text("id:api-key", "test-key").expect("a key");
+    app.press("id:settings-credential-session")
+        .expect("a session key");
+    shows(&mut app, "Key saved for this session only");
+    app.press("id:settings-credential-remove")
+        .expect("remove the key");
+    gone(&mut app, "id:settings-credential-remove");
+    shows(&mut app, "id:status-undo");
+    app.press("id:usage-inspect").expect("the usage details");
+    shows(&mut app, "Hide details");
+    app.press_key("escape").expect("escape");
+    gone(&mut app, "id:settings-close");
+
+    app.type_text(EDITOR, "unsaved ").expect("type");
+    app.press_key("ctrl+w").expect("close the tab");
+    for id in ["guard-save", "guard-dont-save", "guard-cancel"] {
+        shows(&mut app, &format!("id:{id}"));
+    }
+    app.settle();
+    app.press_key("enter").expect("the selected Cancel");
+    gone(&mut app, "id:guard-card");
+    app.press_key("ctrl+w").expect("close the tab");
+    shows(&mut app, "id:guard-cancel");
+    app.press_key("escape").expect("escape");
+    gone(&mut app, "id:guard-card");
+
+    std::fs::write(&document, "Changed elsewhere\n").expect("an external change");
+    shows(&mut app, "id:conflict-keep-mine");
+    for id in ["conflict-use-disk", "conflict-save-as"] {
+        shows(&mut app, &format!("id:{id}"));
+    }
+    app.press("id:conflict-compare >> nth=0")
+        .expect("the comparison");
+    shows(&mut app, "id:conflict-next");
+    shows(&mut app, "Difference 1 of 1");
+    app.press_key("escape").expect("escape");
+    gone(&mut app, "id:conflict-next");
+    app.press("id:conflict-keep-mine").expect("keep mine");
+    shows(&mut app, "id:guard-overwrite");
+    app.press("id:guard-overwrite").expect("overwrite");
+    gone(&mut app, "id:conflict-keep-mine");
 }
