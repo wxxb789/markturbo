@@ -2,7 +2,7 @@ use mt_core::settings::Language;
 
 /// Exhaustive localized copy for the inline agent field.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum S {
+pub(crate) enum S {
     AcceptHint,
     RejectHint,
     DismissHint,
@@ -14,7 +14,7 @@ pub(super) enum S {
 }
 
 impl S {
-    pub(super) fn text(self, language: Language) -> &'static str {
+    pub(crate) fn text(self, language: Language) -> &'static str {
         match language {
             Language::English => match self {
                 S::AcceptHint => "accept",

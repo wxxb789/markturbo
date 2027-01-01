@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     state::AppState,
-    ui::{consent, drop_screen, motion, notices, shell::surface_pointer, tokens},
+    ui::{consent, motion, notices, shell::surface_pointer, tokens},
 };
 
 /// The overlay layer: consent card, notices guard, and file-drop screen.
@@ -60,7 +60,12 @@ pub(in crate::ui) fn overlay_layer(state: AppState, language: Language) -> impl 
             },
             move || notices::guard(guard_state.clone(), language),
         ))
-        .child(drop_screen::screen(state, language))
+        .child(crate::host::slot_with("drop-screen", |place| {
+            place
+                .absolute()
+                .inset_0()
+                .pointer_events(PointerEvents::None)
+        }))
 }
 
 /// Mount at the banner's current height; only changes to a mounted slot

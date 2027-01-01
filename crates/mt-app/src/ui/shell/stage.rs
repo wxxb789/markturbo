@@ -9,14 +9,12 @@ use nsh_core::{Points, TouchEvent, TouchPhase, prelude::*};
 use crate::{
     state::{AppState, FieldSurface, StatusSurface, View as DocumentView},
     ui::{
-        agent_edit, context, document, motion, notices, preview, reading, review, revision,
-        settings,
+        agent_edit, context, document, motion, notices, preview, review, revision, settings,
         shell::{
             banner_slot, client_width_now, copy_region, field_overlays_source, sidebar_width_now,
             stage_width, surface_pointer,
         },
         tokens::{self, Layout},
-        welcome,
     },
 };
 
@@ -93,7 +91,6 @@ pub(super) fn stage(
     });
     let fullscreen_state = state.clone();
     let fullscreen = computed(move || reading_fullscreen(&fullscreen_state));
-    let exit_state = state.clone();
     let overlay_open = state.sidebar_overlay;
     let divider_state = state.clone();
     let source_fade = screen_fade(&state, |state| (!state.shows_full_preview()).then_some(()));
@@ -164,8 +161,12 @@ pub(super) fn stage(
         .child(when(
             move || fullscreen.get(),
             move || {
-                copy_region(exit_state.clone(), language, |state, language| {
-                    reading::exit_control(state, language)
+                crate::host::slot_with("reading", |place| {
+                    place
+                        .absolute()
+                        .top(px(tokens::SPACE_3))
+                        .right(px(tokens::SPACE_3))
+                        .z_index(6)
                 })
             },
         ))
@@ -529,11 +530,7 @@ fn column_content(
                     let state = state.clone();
                     move || document::column(state.clone()).into_element()
                 })
-                .otherwise(move || {
-                    copy_region(state.clone(), language, |state, language| {
-                        welcome::welcome(state, language).into_element()
-                    })
-                }),
+                .otherwise(|| crate::host::slot("welcome")),
             )
             .into_element(),
     ]
@@ -855,7 +852,7 @@ fn preview_banners(state: AppState, language: Language) -> impl IntoElement {
 fn draw_field(state: AppState, language: Language, want: FieldSurface) -> AnyElement {
     match want {
         FieldSurface::Revision => revision::field(state, language).into_element(),
-        FieldSurface::AgentEdit => agent_edit::field(state, language).into_element(),
+        FieldSurface::AgentEdit => agent_edit::field(state).into_element(),
         FieldSurface::Review => review::field(state, language).into_element(),
         FieldSurface::Context => context::field(state, language).into_element(),
         FieldSurface::Preview | FieldSurface::None => unreachable!("not a docked field surface"),
