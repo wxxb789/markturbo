@@ -199,6 +199,9 @@ fn the_tsx_root_drives_the_sidebar_palette_and_context() {
     gone(&mut app, "id:palette");
     shows(&mut app, "label:Show agent context for deep.md");
 
+    app.press("label:other.md")
+        .expect("a file beside AGENTS.md");
+    shows(&mut app, "label:Show agent context for other.md");
     app.press("id:title-file").expect("the context field");
     for selector in [
         "id:context-field",

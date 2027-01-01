@@ -38,7 +38,6 @@ jobs:
       - run: cargo clippy --profile ci -p mt-app --all-targets --features embedded-ui --locked
 
   windows:
-    needs: linux
     runs-on: windows-2025
     timeout-minutes: 150
     defaults:
